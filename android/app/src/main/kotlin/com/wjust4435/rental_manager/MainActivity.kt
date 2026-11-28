@@ -37,7 +37,7 @@ class MainActivity : FlutterActivity() {
     private fun setAppIcon(iconKey: String?) {
         val pm = packageManager
 
-        if (iconKey == null || iconKey == "default") {
+        if (iconKey == null || iconKey == "default" || iconKey == "icon2") {
             // Enable default MainActivity, disable all aliases
             pm.setComponentEnabledSetting(
                 ComponentName(this, defaultAlias),

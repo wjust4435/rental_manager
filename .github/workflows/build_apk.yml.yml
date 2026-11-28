@@ -22,7 +22,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.3' # Closest to your 3.41.3 specification based on current stable branch
+          flutter-version: '3.41.3'
           channel: 'stable'
 
       - name: Decode Keystore

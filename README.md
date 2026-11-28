@@ -9,8 +9,8 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `2.8.5`
-- **Database Schema:** `v37`
+- **App Version:** `2.8.6`
+- **Database Schema:** `v38`
 - **Platform:** Android (Flutter)
 
 ---
@@ -25,7 +25,7 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ## Key Features
 
 ### 📊 Dashboard
-Real-time metrics: inventory, active rentals, overdue alerts, pending collections, revenue stats, Top 5 customers by revenue.
+Real-time metrics (total items, active rental items & invoice counts, returned lines, customers), customizable Quick Actions (up to 6 shortcuts), order-grouped overdue rental alerts, pending collections, revenue stats, and Top 5 customers by revenue.
 
 ### 🏢 Multi-Business Management
 Account switcher, separate databases per business, tax configuration (GST/VAT/Sales Tax), UPI QR code generation, fiscal year setup.
@@ -34,7 +34,7 @@ Account switcher, separate databases per business, tax configuration (GST/VAT/Sa
 Item tracking with categories, supplier linking, availability checks, depreciation tracking, maintenance logs, search & filter.
 
 ### 👥 Customers & Parties
-Customer profiles, supplier management, blacklist flags, lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
+Customer profiles, supplier management, auto-generated Customer IDs (`C0001`, etc.) & Supplier IDs (`S0001`, etc.) with customizable prefixes/sequences, blacklist flags, lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
 
 ### 🛒 Rental Orders
 Multi-item orders, walk-in or saved customers, full/partial returns, damaged/lost tracking, penalty fees, order cancellation, automatic inventory restoration.
@@ -65,11 +65,11 @@ Write-off tracking, recovery workflow, dedicated losses screen, customer lifetim
 **PDF Features:** A4/57mm thermal formats, tax modes (Exclusive/Inclusive), business branding, UPI QR codes, itemized breakdowns, preview/share/print.
 
 ### 🔔 Smart Notifications
-Overdue rental alerts, pending payment reminders, daily summary digest (fires once per day max), individual toggles.
+Overdue rental alerts, pending payment reminders, daily summary digest (fires once per day max), custom notification icon matching app branding, individual toggles.
 
 ### ⚙️ Settings
-**Appearance:** Light/Dark/System theme, 4 app icon variants, card density, font size (90%/100%/115%).  
-**Business:** Currency symbol, overdue threshold, PDF signature toggles, invoice editing permissions.  
+**Appearance:** Light/Dark/System theme, 3 app icon variants (`icon2` default), card density, font size (90%/100%/115%).  
+**Business:** Currency symbol, overdue threshold, Customer Auto-ID & Supplier Auto-ID prefixes/sequences, PDF signature toggles, invoice editing permissions.  
 **Dashboard:** Top customers toggle, payment timestamp toggle.  
 **Regional:** Date format, time format (12h/24h), language (English).
 

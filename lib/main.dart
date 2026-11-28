@@ -242,7 +242,7 @@ class NotificationService {
   static const int _idSummary     = 3;
 
   static Future<void> initialize() async {
-    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const android = AndroidInitializationSettings('@drawable/ic_notification');
     const ios     = DarwinInitializationSettings(
       requestAlertPermission: true,
       requestBadgePermission: true,
@@ -340,7 +340,9 @@ class NotificationService {
         channelDescription: 'Rental manager alerts and reminders',
         importance: Importance.high,
         priority:   Priority.high,
-        icon: '@mipmap/ic_launcher',
+        icon: '@drawable/ic_notification',
+        color: Color(0xFFFFB300),
+        largeIcon: DrawableResourceAndroidBitmap('ic_notification_large'),
       ),
     );
     await _plugin.show(id, title, body, details);
@@ -5513,6 +5515,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
     }
 
     if (processedItems.isEmpty) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please add at least one valid item line.')));
       return;
     }
@@ -7409,7 +7412,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const Divider(height: 1),
 
         _hdr('ABOUT'),
-        const ListTile(leading: Icon(Icons.construction, color: Colors.amber), title: Text('Rental Manager', style: TextStyle(fontWeight: FontWeight.bold)), subtitle: Text('Version 2.8.5  |  Database v37')),
+        const ListTile(leading: Icon(Icons.construction, color: Colors.amber), title: Text('Rental Manager', style: TextStyle(fontWeight: FontWeight.bold)), subtitle: Text('Version 2.8.6  |  Database v38')),
         _tile(i: Icons.privacy_tip_outlined, t: 'Privacy & Data', s: 'Offline-first data handling', onTap: _showPrivacyDialog),
         _tile(i: Icons.share, t: 'Tell a Friend', s: 'Share the app with others', onTap: () => Share.share('Check out Rental Manager, a great offline tool for tracking inventory and invoices: https://gitlab.com/wjust4435/rental_manager')),
         const SizedBox(height: 40),

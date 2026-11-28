@@ -45,3 +45,26 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# AI Agent Instructions & Local Skills (keep local-only)
+GEMINI.md
+AGENTS.md
+.gemini/
+.agents/
+
+# Security & Signing Keys (Android Release & Secrets)
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+local.properties
+google-services.json
+GoogleService-Info.plist
+
+# Local Test Databases & Backups
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
