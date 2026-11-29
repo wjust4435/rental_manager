@@ -49,6 +49,7 @@ app.*.map.json
 # AI Agent Instructions & Local Skills (keep local-only)
 GEMINI.md
 AGENTS.md
+TODO.md
 .gemini/
 .agents/
 
