@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rental Manager — Offline-First Rental, Inventory &amp; Accounting for Android</title>
+  <meta name="description" content="Professional offline-first Android app to manage rental inventory, orders, proformas, final invoices, POs, A/R & A/P ledgers, PDFs, and financial reports locally in SQLite." />
+  <link rel="icon" type="image/png" href="assets/app_icon.png" />
+  <style>
+    :root {
+      --bg: #0e1117;
+      --bg-elev: #151a24;
+      --bg-subtle: #1c2230;
+      --border: #252d3b;
+      --text: #f3f5f9;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --accent-fg: #111318;
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --blue: #38bdf8;
+      --blue-soft: rgba(56, 189, 248, 0.14);
+      --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      --radius: 14px;
+    }
+
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-elev: #ffffff;
+      --bg-subtle: #eef2f6;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #d97706;
+      --accent-soft: rgba(217, 119, 6, 0.12);
+      --accent-fg: #ffffff;
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.12);
+      --blue: #0284c7;
+      --blue-soft: rgba(2, 132, 199, 0.12);
+      --shadow: 0 18px 40px rgba(15, 23, 42, 0.10);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      width: 100%;
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Navbar */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(14, 17, 23, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    [data-theme="light"] .nav {
+      background: rgba(248, 250, 252, 0.88);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 800;
+      font-size: 1.08rem;
+      letter-spacing: -0.02em;
+    }
+    .brand img {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--accent); }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text);
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--accent);
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    .btn-primary:hover {
+      filter: brightness(1.06);
+    }
+    .btn-icon {
+      padding: 8px 11px;
+      font-size: 0.88rem;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 44px;
+      border-bottom: 1px solid var(--border);
+      background:
+        radial-gradient(600px 300px at 15% 10%, rgba(245, 158, 11, 0.10), transparent 70%),
+        radial-gradient(500px 300px at 85% 20%, rgba(56, 189, 248, 0.08), transparent 70%);
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 44px;
+      align-items: center;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--muted);
+    }
+    .pill.accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+    .pill.green {
+      background: var(--green-soft);
+      color: var(--green);
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3.1rem);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      font-weight: 850;
+      margin-bottom: 16px;
+    }
+    h1 span { color: var(--accent); }
+    .hero-sub {
+      font-size: 1.06rem;
+      color: var(--muted);
+      max-width: 580px;
+      margin-bottom: 26px;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      max-width: 540px;
+    }
+    .stat-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .stat-val {
+      font-weight: 800;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+    .stat-lbl {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    /* Hero Phone Showcase */
+    .phone-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .phone-frame {
+      position: relative;
+      width: min(300px, 82vw);
+      padding: 10px;
+      border-radius: 34px;
+      background: #0a0c10;
+      border: 2px solid #2c3545;
+      box-shadow: var(--shadow);
+    }
+    .phone-frame img {
+      width: 100%;
+      display: block;
+      border-radius: 24px;
+      aspect-ratio: 9 / 20;
+      object-fit: cover;
+      cursor: zoom-in;
+    }
+    .stage-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .stage-label {
+      font-weight: 700;
+      color: var(--text);
+      min-width: 150px;
+      text-align: center;
+    }
+
+    /* Sections */
+    section { padding: 64px 0; }
+    .sec-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    .sec-title {
+      font-size: clamp(1.45rem, 2.5vw, 2rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .sec-desc {
+      color: var(--muted);
+      max-width: 620px;
+      margin-top: 6px;
+      font-size: 0.96rem;
+    }
+
+    /* Filter Pills */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .filter-btn {
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .filter-btn.active,
+    .filter-btn:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+
+    /* Screenshot Grid */
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+      gap: 20px;
+    }
+    .shot-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+      cursor: pointer;
+    }
+    .shot-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--accent);
+    }
+    .shot-card.hidden { display: none; }
+    .shot-thumb {
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #090b10;
+    }
+    .shot-thumb img {
+      width: 100%;
+      display: block;
+      aspect-ratio: 9 / 20;
+      object-fit: cover;
+    }
+    .shot-meta h3 {
+      font-size: 0.95rem;
+      font-weight: 800;
+      margin-bottom: 3px;
+    }
+    .shot-meta p {
+      font-size: 0.82rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Feature Grid */
+    .feat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+      gap: 16px;
+    }
+    .feat-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .feat-tag {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .feat-card h3 {
+      font-size: 1rem;
+      font-weight: 800;
+      margin-bottom: 6px;
+    }
+    .feat-card p {
+      font-size: 0.87rem;
+      color: var(--muted);
+    }
+
+    /* Download & Mirrors */
+    .download-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 24px;
+      align-items: center;
+    }
+    .abi-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    .abi-table th,
+    .abi-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    .abi-table th {
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--bg-subtle);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.84em;
+      border: 1px solid var(--border);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 40px;
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+    .foot-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+    }
+    .foot-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+    .foot-links a:hover { color: var(--accent); }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(6, 8, 12, 0.92);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lightbox.open { display: flex; }
+    .lb-panel {
+      position: relative;
+      max-width: 92vw;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .lb-panel img {
+      max-height: 80vh;
+      max-width: 88vw;
+      border-radius: 18px;
+      border: 1px solid #334155;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.7);
+    }
+    .lb-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      color: #f3f5f9;
+      font-size: 0.92rem;
+      font-weight: 700;
+    }
+
+    @media (max-width: 880px) {
+      .hero-grid,
+      .download-box {
+        grid-template-columns: 1fr;
+      }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <img src="assets/app_icon.png" data-fallback="../assets/icon/app_icon.png" alt="Rental Manager icon" />
+        <span>Rental Manager</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light / Dark</button>
+        <a class="btn btn-primary" href="#download">Get APK</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="badge-row">
+            <span class="pill accent">v2.8.9 &bull; SQLite v45</span>
+            <span class="pill green">100% Offline &amp; Private</span>
+            <span class="pill">GPL-3.0-or-later</span>
+          </div>
+          <h1>Manage any <span>rental business</span> offline with CPA-grade precision.</h1>
+          <p class="hero-sub">
+            Track any rentable inventory, customers, suppliers, active rentals, proformas, final invoices,
+            purchase orders, A/R &amp; A/P ledgers, A4 &amp; 57mm thermal PDFs, and financial statements —
+            stored 100% locally on your Android device with zero cloud dependency or telemetry.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="https://github.com/wjust4435/rental_manager/releases/latest" target="_blank" rel="noopener">
+              Download from GitHub
+            </a>
+            <a class="btn" href="https://gitlab.com/wjust4435/rental_manager/-/releases" target="_blank" rel="noopener">
+              Download from GitLab
+            </a>
+            <a class="btn" href="#screenshots">Browse 12 Screens</a>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-card">
+              <div class="stat-val">A/R &harr; A/P</div>
+              <div class="stat-lbl">Mirrored Customer &amp; Supplier Ledgers</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-val">A4 &amp; 57mm</div>
+              <div class="stat-lbl">GST / VAT / Tax PDFs &amp; QR Codes</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-val">.ZIP + SHA-256</div>
+              <div class="stat-lbl">Verified Backups &amp; Attachments</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="phone-stage">
+          <div class="phone-frame">
+            <img id="heroPreviewImg" src="assets/screenshots/01_dashboard.png" data-fallback="../fastlane/metadata/android/en-US/images/phoneScreenshots/01_dashboard.png" alt="Rental Manager Dashboard screenshot" />
+          </div>
+          <div class="stage-controls">
+            <button class="btn btn-icon" id="heroPrev" type="button" aria-label="Previous screen">&larr;</button>
+            <span class="stage-label" id="heroLabel">Dashboard</span>
+            <button class="btn btn-icon" id="heroNext" type="button" aria-label="Next screen">&rarr;</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">Inside the App</h2>
+            <p class="sec-desc">Every screen captured on Android using the built-in isolated Demo Business sandbox. Click any screen to inspect full-size.</p>
+          </div>
+          <div class="filter-bar" role="tablist" aria-label="Screenshot categories">
+            <button class="filter-btn active" data-filter="all" type="button">All (12)</button>
+            <button class="filter-btn" data-filter="core" type="button">Core Tabs</button>
+            <button class="filter-btn" data-filter="ops" type="button">Drawer &amp; Ops</button>
+            <button class="filter-btn" data-filter="finance" type="button">Finance &amp; Reports</button>
+            <button class="filter-btn" data-filter="settings" type="button">Settings</button>
+          </div>
+        </div>
+
+        <div class="shot-grid" id="shotGrid"></div>
+      </div>
+    </section>
+
+    <section id="features" style="border-top: 1px solid var(--border);">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">Built for Daily Operations &amp; Accounting</h2>
+            <p class="sec-desc">Suitable for any rental workflow — equipment, tools, props, storage bays, vehicles, events, or cameras.</p>
+          </div>
+        </div>
+        <div class="feat-grid">
+          <article class="feat-card">
+            <span class="feat-tag">Operations</span>
+            <h3>Flexible Daily &amp; Monthly Rentals</h3>
+            <p>Multi-item orders with daily rates or calendar-anniversary monthly proration, walk-in or saved customers, partial returns, damage/loss tracking, and penalties.</p>
+          </article>
+          <article class="feat-card">
+            <span class="feat-tag">A/R &amp; A/P Mirror</span>
+            <h3>Unified Ledgers &amp; Bulk FIFO Settle</h3>
+            <p>Record lump-sum customer collections or supplier payments across multiple open invoices/POs in FIFO order, including refunds, tolerance auto-clear, and reversals.</p>
+          </article>
+          <article class="feat-card">
+            <span class="feat-tag">Procurement</span>
+            <h3>Purchase Orders &amp; Vendor Bills</h3>
+            <p>Track pending POs, due-today/overdue deliveries, 3-field partial receiving (Accepted, Damaged, Deduct), automatic inventory updates, and vendor payment logs.</p>
+          </article>
+          <article class="feat-card">
+            <span class="feat-tag">CPA Reports</span>
+            <h3>P&amp;L, Aging, Tax Liability &amp; ROI</h3>
+            <p>Income Statement, 4-bucket A/R &amp; A/P Aging (0-30/31-60/61-90/90+ days), output vs ITC tax liability by slab, and SLM/WDV asset depreciation &amp; ROI.</p>
+          </article>
+          <article class="feat-card">
+            <span class="feat-tag">Documents</span>
+            <h3>A4 &amp; 57mm Thermal PDF Engine</h3>
+            <p>Instant Proformas, Final Invoices, Purchase Orders, and Vendor Bills with CGST/SGST/IGST/VAT slabs, HSN codes, business logo, bank details, and UPI/Payment QR.</p>
+          </article>
+          <article class="feat-card">
+            <span class="feat-tag">Data Safety</span>
+            <h3>Multi-Business &amp; Demo Sandbox</h3>
+            <p>Switch between separate SQLite business databases or explore the dynamic-date Demo Business sandbox. Export/restore self-contained .zip bundles with SHA-256 checks.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" style="border-top: 1px solid var(--border);">
+      <div class="container">
+        <div class="download-box">
+          <div>
+            <span class="pill accent" style="margin-bottom: 12px;">Latest Release &bull; v2.8.9</span>
+            <h2 class="sec-title">Download Rental Manager for Android</h2>
+            <p class="sec-desc" style="margin-bottom: 20px;">
+              Split-ABI release APKs are published automatically on both GitHub and GitLab Releases.
+              Pick the build matching your device architecture (most phones from 2017+ use <code>arm64-v8a</code>).
+            </p>
+            <div class="hero-cta" style="margin-bottom: 0;">
+              <a class="btn btn-primary" href="https://github.com/wjust4435/rental_manager/releases/latest" target="_blank" rel="noopener">
+                GitHub Releases
+              </a>
+              <a class="btn" href="https://gitlab.com/wjust4435/rental_manager/-/releases" target="_blank" rel="noopener">
+                GitLab Releases
+              </a>
+              <a class="btn" href="https://github.com/wjust4435/rental_manager" target="_blank" rel="noopener">
+                GitHub Repo
+              </a>
+              <a class="btn" href="https://gitlab.com/wjust4435/rental_manager" target="_blank" rel="noopener">
+                GitLab Repo
+              </a>
+            </div>
+          </div>
+          <div>
+            <table class="abi-table">
+              <thead>
+                <tr>
+                  <th>Device Type</th>
+                  <th>ABI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Modern Android Phones &amp; Tablets</td>
+                  <td><code>arm64-v8a</code></td>
+                </tr>
+                <tr>
+                  <td>Older 32-bit Android Phones</td>
+                  <td><code>armeabi-v7a</code></td>
+                </tr>
+                <tr>
+                  <td>Android Emulators / x86_64 PCs</td>
+                  <td><code>x86_64</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div>
+        <strong>Rental Manager</strong> &mdash; Licensed under GNU GPL v3.0 or later.
+        All business data stays locally in SQLite on your device.
+      </div>
+      <div class="foot-links">
+        <a href="https://github.com/wjust4435/rental_manager" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://gitlab.com/wjust4435/rental_manager" target="_blank" rel="noopener">GitLab</a>
+        <a href="https://github.com/wjust4435/rental_manager/blob/main/PRIVACY.md" target="_blank" rel="noopener">Privacy &amp; Terms</a>
+        <a href="https://github.com/wjust4435/rental_manager/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 License</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <div class="lb-panel">
+      <img id="lbImg" src="" alt="" />
+      <div class="lb-bar">
+        <button class="btn btn-icon" id="lbPrev" type="button">&larr; Prev</button>
+        <span id="lbCaption"></span>
+        <button class="btn btn-icon" id="lbNext" type="button">Next &rarr;</button>
+        <button class="btn btn-icon" id="lbClose" type="button">Close &times;</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SCREENS = [
+      { file: '01_dashboard.png', title: 'Dashboard', cat: 'core', desc: 'KPI cards, A/R & A/P summary banners, customizable Quick Actions, and overdue alerts.' },
+      { file: '11_navigation_drawer.png', title: 'Hamburger Menu (Drawer)', cat: 'ops', desc: 'Account switcher (including Demo Business sandbox), Management, Accounting, and .zip Backup tools.' },
+      { file: '02_inventory.png', title: 'Inventory', cat: 'core', desc: 'Item stock counts (Total, Out, Free, Lost), categories, daily/monthly rates, and tax slabs.' },
+      { file: '03_rentals.png', title: 'Active Rentals', cat: 'core', desc: 'Live orders with daily & calendar-monthly proration, advances, and 1-tap Return.' },
+      { file: '04_history.png', title: 'Rental History', cat: 'core', desc: 'Settled, Receivable, and Cancelled invoices with itemized tax, penalties, and discounts.' },
+      { file: '05_parties.png', title: 'Parties (Customers & Suppliers)', cat: 'ops', desc: 'Unified directory with auto-generated IDs (C0001 / S0001), balances, and quick contact.' },
+      { file: '06_purchase_orders.png', title: 'POs & Vendor Bills', cat: 'ops', desc: 'Supplier Purchase Orders & received Vendor Bills with full or 3-field partial receiving.' },
+      { file: '07_payment_ledger.png', title: 'Payment Ledger (A/R & A/P)', cat: 'finance', desc: 'Receivables, Payables, Pending Refunds, and Bulk FIFO Settle with immutable history.' },
+      { file: '08_document_center.png', title: 'Document Center', cat: 'finance', desc: 'Unified Sales Docs (A/R) & Purchase Docs (A/P) with A4/57mm PDF preview, share & attachments.' },
+      { file: '09_financial_reports.png', title: 'Financial Reports', cat: 'finance', desc: 'Profit & Loss, 4-bucket A/R & A/P Aging Summary, GST/ITC Tax Liability, and Asset ROI.' },
+      { file: '10_settings.png', title: 'Settings (Appearance & Business)', cat: 'settings', desc: 'Theme, App Icon variants, Compact UI density, font styling, Auto-IDs, and PDF options.' },
+      { file: '12_settings_regional.png', title: 'Settings (Regional, Alerts & About)', cat: 'settings', desc: 'Overdue & pending reminders, daily digest, number/date/time formats, and update check.' }
+    ];
+
+    function primarySrc(file) {
+      return 'assets/screenshots/' + file;
+    }
+    function fallbackSrc(file) {
+      return '../fastlane/metadata/android/en-US/images/phoneScreenshots/' + file;
+    }
+    function wireFallback(img) {
+      img.addEventListener('error', function onErr() {
+        if (img.dataset.fallback && !img.dataset.triedFallback) {
+          img.dataset.triedFallback = '1';
+          img.src = img.dataset.fallback;
+        }
+      });
+    }
+    document.querySelectorAll('img[data-fallback]').forEach(wireFallback);
+
+    const grid = document.getElementById('shotGrid');
+    SCREENS.forEach((s, idx) => {
+      const card = document.createElement('article');
+      card.className = 'shot-card';
+      card.dataset.cat = s.cat;
+      card.innerHTML = `
+        <div class="shot-thumb">
+          <img loading="lazy" src="${primarySrc(s.file)}" data-fallback="${fallbackSrc(s.file)}" alt="${s.title} screenshot" />
+        </div>
+        <div class="shot-meta">
+          <h3>${s.title}</h3>
+          <p>${s.desc}</p>
+        </div>
+      `;
+      wireFallback(card.querySelector('img'));
+      card.addEventListener('click', () => openLightbox(idx));
+      grid.appendChild(card);
+    });
+
+    // Category filter
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const f = btn.dataset.filter;
+        document.querySelectorAll('.shot-card').forEach(c => {
+          c.classList.toggle('hidden', f !== 'all' && c.dataset.cat !== f);
+        });
+      });
+    });
+
+    // Hero preview switcher
+    let heroIdx = 0;
+    const heroImg = document.getElementById('heroPreviewImg');
+    const heroLabel = document.getElementById('heroLabel');
+    function updateHero() {
+      const s = SCREENS[heroIdx];
+      delete heroImg.dataset.triedFallback;
+      heroImg.dataset.fallback = fallbackSrc(s.file);
+      heroImg.src = primarySrc(s.file);
+      heroImg.alt = s.title + ' screenshot';
+      heroLabel.textContent = `${heroIdx + 1}/${SCREENS.length} • ${s.title}`;
+    }
+    document.getElementById('heroPrev').addEventListener('click', () => {
+      heroIdx = (heroIdx - 1 + SCREENS.length) % SCREENS.length;
+      updateHero();
+    });
+    document.getElementById('heroNext').addEventListener('click', () => {
+      heroIdx = (heroIdx + 1) % SCREENS.length;
+      updateHero();
+    });
+    heroImg.addEventListener('click', () => openLightbox(heroIdx));
+    updateHero();
+
+    // Lightbox
+    let lbIdx = 0;
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lbImg');
+    const lbCap = document.getElementById('lbCaption');
+    wireFallback(lbImg);
+    function openLightbox(i) {
+      lbIdx = i;
+      const s = SCREENS[lbIdx];
+      delete lbImg.dataset.triedFallback;
+      lbImg.dataset.fallback = fallbackSrc(s.file);
+      lbImg.src = primarySrc(s.file);
+      lbImg.alt = s.title;
+      lbCap.textContent = `${s.title} (${lbIdx + 1}/${SCREENS.length})`;
+      lb.classList.add('open');
+    }
+    document.getElementById('lbPrev').addEventListener('click', () => openLightbox((lbIdx - 1 + SCREENS.length) % SCREENS.length));
+    document.getElementById('lbNext').addEventListener('click', () => openLightbox((lbIdx + 1) % SCREENS.length));
+    document.getElementById('lbClose').addEventListener('click', () => lb.classList.remove('open'));
+    lb.addEventListener('click', (e) => { if (e.target === lb) lb.classList.remove('open'); });
+    document.addEventListener('keydown', (e) => {
+      if (!lb.classList.contains('open')) return;
+      if (e.key === 'Escape') lb.classList.remove('open');
+      if (e.key === 'ArrowLeft') openLightbox((lbIdx - 1 + SCREENS.length) % SCREENS.length);
+      if (e.key === 'ArrowRight') openLightbox((lbIdx + 1) % SCREENS.length);
+    });
+
+    // Theme toggle
+    document.getElementById('themeToggle').addEventListener('click', () => {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    });
+  </script>
+</body>
+</html>

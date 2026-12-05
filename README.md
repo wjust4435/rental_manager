@@ -9,16 +9,33 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `2.8.8`
+- **App Version:** `2.8.9`
 - **Database Schema:** `v45`
 - **Platform:** Android (Flutter)
+- **Showcase Website:** [GitHub Pages](https://wjust4435.github.io/rental_manager/) • [GitLab Pages](https://wjust4435.gitlab.io/rental_manager/)
 
 ---
 
 ## Core Philosophy
 - **100% Offline** – Offline-first architecture, complete data privacy
-- **Multi-Business Support** – Manage multiple rental accounts
+- **Multi-Business Support** – Manage multiple rental accounts plus an isolated **Demo Business** sandbox
 - **Professional Invoicing** – A4 and 57mm thermal PDF formats
+
+---
+
+## Screenshots
+
+| Dashboard | Inventory | Active Rentals | Rental History |
+| :---: | :---: | :---: | :---: |
+| ![Dashboard](fastlane/metadata/android/en-US/images/phoneScreenshots/01_dashboard.png) | ![Inventory](fastlane/metadata/android/en-US/images/phoneScreenshots/02_inventory.png) | ![Active Rentals](fastlane/metadata/android/en-US/images/phoneScreenshots/03_rentals.png) | ![Rental History](fastlane/metadata/android/en-US/images/phoneScreenshots/04_history.png) |
+
+| Navigation Drawer | Parties (A/R & A/P) | POs & Vendor Bills | Payment Ledger |
+| :---: | :---: | :---: | :---: |
+| ![Navigation Drawer](fastlane/metadata/android/en-US/images/phoneScreenshots/11_navigation_drawer.png) | ![Parties](fastlane/metadata/android/en-US/images/phoneScreenshots/05_parties.png) | ![POs & Vendor Bills](fastlane/metadata/android/en-US/images/phoneScreenshots/06_purchase_orders.png) | ![Payment Ledger](fastlane/metadata/android/en-US/images/phoneScreenshots/07_payment_ledger.png) |
+
+| Document Center | Financial Reports | Settings (Appearance & Biz) | Settings (Regional & About) |
+| :---: | :---: | :---: | :---: |
+| ![Document Center](fastlane/metadata/android/en-US/images/phoneScreenshots/08_document_center.png) | ![Financial Reports](fastlane/metadata/android/en-US/images/phoneScreenshots/09_financial_reports.png) | ![Settings Appearance & Business](fastlane/metadata/android/en-US/images/phoneScreenshots/10_settings.png) | ![Settings Regional & About](fastlane/metadata/android/en-US/images/phoneScreenshots/12_settings_regional.png) |
 
 ---
 
@@ -41,7 +58,7 @@ Multi-item orders, walk-in or saved customers, daily or monthly calendar-anniver
 
 ### 💰 Payments & Ledgers
 **Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, configurable underpayment tolerance auto-clear, discounts, bad debt write-offs.  
-**History Tab:** Complete transaction log for both customers and vendors, batch payment & reference tags (`PAY`/`VPAY`), payment method tracking, timestamp display, search & filter.
+**History Tab:** Complete immutable transaction log for both customers and vendors with entry/batch reversal support, batch payment & reference tags (`PAY`/`VPAY`), payment method tracking, timestamp display, search & filter.
 
 ### 📋 POs & Bills
 Supplier Purchase Orders & Vendor Bills, pending PO vs received Vendor Bill workflow, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct`), vendor payment logs, inventory integration, PO cancellation, attachments.

@@ -31,9 +31,10 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
+import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.8.8';
+const String kAppVersion = '2.8.9';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -906,6 +907,46 @@ class DatabaseHelper {
           $where
           ORDER BY v.paidAt DESC, v.id DESC
         ''', args);
+  }
+
+  static Future<String> getActiveDbFile() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
+  }
+
+  static Future<void> loadOrResetDemoBusiness({bool reset = false}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await closeDatabase();
+    final dir = await getApplicationDocumentsDirectory();
+    final demoFile = File('${dir.path}/${DemoBusinessSeeder.dbFileName}');
+    final mediaDir = await getBusinessMediaDir(DemoBusinessSeeder.dbFileName);
+
+    if (reset) {
+      for (final suffix in ['', '-wal', '-shm', '-journal']) {
+        final f = File('${demoFile.path}$suffix');
+        if (await f.exists()) {
+          try { await f.delete(); } catch (_) {}
+        }
+      }
+      if (await mediaDir.exists()) {
+        try { await mediaDir.delete(recursive: true); } catch (_) {}
+      }
+    }
+
+    _activeDbFile = DemoBusinessSeeder.dbFileName;
+    await prefs.setString('active_db_file', DemoBusinessSeeder.dbFileName);
+    await prefs.setString('display_name_${DemoBusinessSeeder.dbFileName}', DemoBusinessSeeder.displayName);
+
+    final db = await getDatabase();
+    final itemCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM items')) ?? 0;
+    final partyCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM customers')) ?? 0;
+    final bizRows = await db.query('business_info', columns: ['name'], where: 'id = 1');
+    final bizName = bizRows.isNotEmpty ? (bizRows.first['name'] as String? ?? '').trim() : '';
+
+    if (reset || (itemCount == 0 && partyCount == 0 && bizName.isEmpty)) {
+      await DemoBusinessSeeder.seedDatabase(db, mediaDir);
+    }
+    await getBusinessInfo();
   }
 
   static Future<void> closeDatabase() async {
@@ -1796,10 +1837,14 @@ class DatabaseHelper {
     final db = await getDatabase();
     final cutoff = isoDate(DateTime.now().subtract(Duration(days: overdueDays)));
     return db.rawQuery('''
-      SELECT rentals.orderId, rentals.contractor, rentals.checkoutDate,
+      SELECT rentals.orderId,
+             MIN(rentals.id) as fallbackRentalId,
+             MAX(COALESCE(o.proformaNumber, '')) as proformaNumber,
+             rentals.contractor, rentals.checkoutDate,
              MAX(COALESCE(rentals.expectedReturnDate, '')) as expectedReturnDate,
              COUNT(rentals.id) as itemCount 
       FROM rentals 
+      LEFT JOIN orders o ON rentals.orderId = o.id
       WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0
         AND (
           (COALESCE(expectedReturnDate, '') != '' AND date(expectedReturnDate) < date('now', 'localtime'))
@@ -1901,11 +1946,10 @@ class DatabaseHelper {
           "FROM rentals JOIN items ON rentals.itemId=items.id "
           "LEFT JOIN customers ON customers.name=rentals.contractor "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE COALESCE(rentals.isCancelled, 0) = 0 "
           "ORDER BY rentals.checkoutDate ASC, rentals.id ASC",
     );
 
-    var groups = groupRentalsByInvoice(lines).where((g) => !g.isCancelled).toList();
+    var groups = groupRentalsByInvoice(lines);
 
     final trimmedSearch = search.trim();
     final digitsOnly = trimmedSearch.replaceAll(RegExp(r'[^0-9]'), '');
@@ -1918,18 +1962,18 @@ class DatabaseHelper {
     if (scopedGroupId != null) {
       groups = groups.where((g) => _ledgerGroupIdOf(g) == scopedGroupId).toList();
       // Ensure we do not show fully paid/settled records in the Outstanding tab.
-      groups = groups.where((g) => !g.isSettled && g.balance.abs() > 0.01).toList();
+      groups = groups.where((g) => !g.isSettled && (g.isCancelled ? g.balance < -0.01 : g.balance.abs() > 0.01)).toList();
       return groups;
     }
 
-    // Global Outstanding view rules.
-    groups = groups.where((g) => g.isFullyReturned && !g.isSettled).toList();
+    // Global Outstanding view rules (includes cancelled invoices with orphaned unrefunded advances).
+    groups = groups.where((g) => (g.isFullyReturned || g.isCancelled) && !g.isSettled).toList();
     if (filterMode == 'Amount Due') {
-      groups = groups.where((g) => g.balance > 0.01).toList();
+      groups = groups.where((g) => !g.isCancelled && g.balance > 0.01).toList();
     } else if (filterMode == 'Refund Due') {
       groups = groups.where((g) => g.balance < -0.01).toList();
     } else {
-      groups = groups.where((g) => g.balance.abs() > 0.01).toList();
+      groups = groups.where((g) => (!g.isCancelled && g.balance > 0.01) || g.balance < -0.01).toList();
     }
 
     if (trimmedSearch.isNotEmpty) {
@@ -2521,6 +2565,8 @@ class DatabaseHelper {
   static Future<void> cancelRentalGroup(List<int> rentalIds) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
+      final Set<int> touchedOrders = {};
+      final Set<int> touchedStandalone = {};
       for (final id in rentalIds) {
         // Fetch current rental state to handle inventory
         final List<Map<String, dynamic>> result = await txn.query('rentals', where: 'id=?', whereArgs: [id]);
@@ -2530,6 +2576,7 @@ class DatabaseHelper {
           final int qty = rental['qty'] as int;
           final int returned = rental['returned'] as int? ?? 0;
           final int wasCancelled = rental['isCancelled'] as int? ?? 0;
+          final int? orderId = rental['orderId'] as int?;
 
           if (wasCancelled == 0) {
             // Reclaim inventory if the item was still "Out"
@@ -2539,7 +2586,23 @@ class DatabaseHelper {
             // Mark as cancelled
             await txn.rawUpdate('UPDATE rentals SET isCancelled=1 WHERE id=?', [id]);
           }
+          if (orderId != null) {
+            touchedOrders.add(orderId);
+          } else {
+            touchedStandalone.add(id);
+          }
         }
+      }
+      // Keep cancelled groups with orphaned advances open (isSettled=0) so Refund Due surfaces in Ledger.
+      for (final oid in touchedOrders) {
+        final rows = await txn.query('rentals', columns: ['advanceDeposit'], where: 'orderId=?', whereArgs: [oid]);
+        final totalAdv = rows.fold<double>(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
+        await txn.rawUpdate('UPDATE rentals SET isSettled=? WHERE orderId=?', [totalAdv > 0.01 ? 0 : 1, oid]);
+      }
+      for (final rid in touchedStandalone) {
+        final rows = await txn.query('rentals', columns: ['advanceDeposit'], where: 'id=?', whereArgs: [rid]);
+        final totalAdv = rows.fold<double>(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
+        await txn.rawUpdate('UPDATE rentals SET isSettled=? WHERE id=?', [totalAdv > 0.01 ? 0 : 1, rid]);
       }
     });
   }
@@ -2652,7 +2715,12 @@ class DatabaseHelper {
 
     // Stats are computed per grouped invoice to avoid double counting line items.
     for (final g in groups) {
-      if (g.isCancelled) continue;
+      if (g.isCancelled) {
+        if (!g.isSettled && g.balance < -0.01) {
+          refundBalance += g.balance.abs();
+        }
+        continue;
+      }
       totalSpent += g.calculateTotalCost();
       badDebtTotal += g.badDebt;
       if (!g.isFullyReturned) activeRentals += g.items.where((r) => r['returned'] == 0 && (r['isCancelled'] as int? ?? 0) == 0).length;
@@ -2696,10 +2764,13 @@ class DatabaseHelper {
 
     for (final po in pos) {
       final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-      if (isCancelled) continue;
+      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+      if (isCancelled) {
+        if (ap > 0.01) overpaidBal += ap;
+        continue;
+      }
 
       final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
       final bal = gt - ap;
       final isReceived = (po['isReceived'] as int? ?? 1) == 1;
 
@@ -5878,22 +5949,7 @@ class _MainShellState extends State<MainShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: EdgeInsets.all(isCompact ? 5 : 6),
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
-              ),
-              child: Icon(Icons.construction_rounded, size: isCompact ? 16 : 18, color: cs.primary),
-            ),
-            const SizedBox(width: 10),
-            const Text('Rental Manager'),
-          ],
-        ),
+        title: const Text('Rental Manager'),
         actions: [
           IconButton(
             icon: const Icon(Icons.settings_outlined),
@@ -6026,6 +6082,7 @@ class _MainShellState extends State<MainShell> {
     future: Future.wait([
       DatabaseHelper.getBusinessInfo(),
       DatabaseHelper.getVerifiedBusinessLogoBytes(),
+      DatabaseHelper.getActiveDbFile(),
     ]),
     builder: (context, snapshot) {
       final info = (snapshot.data != null && snapshot.data!.isNotEmpty)
@@ -6034,6 +6091,10 @@ class _MainShellState extends State<MainShell> {
       final logoBytes = (snapshot.data != null && snapshot.data!.length > 1)
           ? snapshot.data![1] as Uint8List?
           : null;
+      final activeDb = (snapshot.data != null && snapshot.data!.length > 2)
+          ? snapshot.data![2] as String
+          : 'rental_manager_v1.db';
+      final isDemo = activeDb == DemoBusinessSeeder.dbFileName;
       final bizName = info['name'] as String? ?? '';
       final displayBizName = bizName.trim().isEmpty ? 'Rental Manager' : bizName;
       final cs = Theme.of(context).colorScheme;
@@ -6069,7 +6130,7 @@ class _MainShellState extends State<MainShell> {
                       decoration: BoxDecoration(
                         color: logoBytes != null ? Colors.white : cs.surfaceContainerHighest,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: cs.primary, width: 1.5),
+                        border: Border.all(color: isDemo ? Colors.amber : cs.primary, width: 1.5),
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: logoBytes != null
@@ -6083,7 +6144,7 @@ class _MainShellState extends State<MainShell> {
                         width: 14,
                         height: 14,
                         decoration: BoxDecoration(
-                          color: Colors.greenAccent[400],
+                          color: isDemo ? Colors.amber : Colors.greenAccent[400],
                           shape: BoxShape.circle,
                           border: Border.all(color: bgColor, width: 2),
                         ),
@@ -6097,17 +6158,24 @@ class _MainShellState extends State<MainShell> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(
-                        displayBizName,
-                        style: TextStyle(color: cs.primary, fontSize: isCompact ? 16 : 18, fontWeight: FontWeight.bold),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              displayBizName,
+                              style: TextStyle(color: cs.primary, fontSize: isCompact ? 16 : 18, fontWeight: FontWeight.bold),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isDemo) AppUI.tag('DEMO', Colors.amber, fontSize: 9.5, radius: 4, margin: const EdgeInsets.only(left: 6)),
+                        ],
                       ),
                       const SizedBox(height: 3),
                       Row(
                         children: [
                           Text(
-                            'Admin  •  Switch A/C',
+                            isDemo ? 'Sandbox Mode  •  Switch A/C' : 'Admin  •  Switch A/C',
                             style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: isCompact ? 11.5 : 12.5, fontWeight: FontWeight.w500),
                           ),
                           const SizedBox(width: 4),
@@ -6144,8 +6212,12 @@ class _MainShellState extends State<MainShell> {
   Future<void> _showAccountSwitchDialog() async {
     final prefs = await SharedPreferences.getInstance();
     // Rebranded default file identity to Rental Manager
-    final List<String> accountFiles = prefs.getStringList('registered_accounts') ?? ['rental_manager_v1.db'];
+    final List<String> accountFiles = (prefs.getStringList('registered_accounts') ?? ['rental_manager_v1.db'])
+        .where((f) => f != DemoBusinessSeeder.dbFileName)
+        .toList();
+    if (accountFiles.isEmpty) accountFiles.add('rental_manager_v1.db');
     final String currentActive = prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
+    final bool isDemoActive = currentActive == DemoBusinessSeeder.dbFileName;
 
     if (!mounted) return;
 
@@ -6155,79 +6227,130 @@ class _MainShellState extends State<MainShell> {
         title: const Text('Switch Business A/C'),
         content: SizedBox(
           width: double.maxFinite,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Select an account to load its inventory and ledgers.', style: TextStyle(fontSize: 12)),
-              const SizedBox(height: 10),
-              ...accountFiles.map((fileName) {
-                final String cachedName = prefs.getString('display_name_$fileName') ?? '';
-                final String displayName = cachedName.isNotEmpty
-                    ? cachedName
-                    : fileName.replaceAll('.db', '').replaceAll('_', ' ').replaceAll('v1', '').replaceAll('v3', '').trim().toUpperCase();
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Select an account to load its inventory and ledgers.', style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 10),
+                ...accountFiles.map((fileName) {
+                  final String cachedName = prefs.getString('display_name_$fileName') ?? '';
+                  final String displayName = cachedName.isNotEmpty
+                      ? cachedName
+                      : fileName.replaceAll('.db', '').replaceAll('_', ' ').replaceAll('v1', '').replaceAll('v3', '').trim().toUpperCase();
 
-                return ListTile(
-                  leading: Icon(Icons.account_balance, color: fileName == currentActive ? Theme.of(ctx).colorScheme.primary : Theme.of(ctx).textTheme.bodySmall?.color),
-                  title: Text(displayName),
-                  subtitle: fileName == currentActive ? const Text('Active', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)) : null,
-                  onTap: fileName == currentActive ? null : () async {
-                    await DatabaseHelper.closeDatabase();
-                    await prefs.setString('active_db_file', fileName);
-                    await DatabaseHelper.getBusinessInfo();
+                  return ListTile(
+                    leading: Icon(Icons.account_balance, color: fileName == currentActive ? Theme.of(ctx).colorScheme.primary : Theme.of(ctx).textTheme.bodySmall?.color),
+                    title: Text(displayName),
+                    subtitle: fileName == currentActive ? const Text('Active', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)) : null,
+                    onTap: fileName == currentActive ? null : () async {
+                      await DatabaseHelper.closeDatabase();
+                      await prefs.setString('active_db_file', fileName);
+                      await DatabaseHelper.getBusinessInfo();
 
+                      if (!ctx.mounted) return;
+                      Navigator.of(ctx).pop();
+
+                      if (!mounted) return;
+                      Navigator.of(context).pushAndRemoveUntil(
+                        MaterialPageRoute(builder: (context) => const MainShell()),
+                            (route) => false,
+                      );
+                    },
+                  );
+                }),
+                const Divider(),
+                ListTile(
+                  leading: Icon(Icons.science_rounded, color: isDemoActive ? Theme.of(ctx).colorScheme.primary : Colors.amber),
+                  title: Row(
+                    children: [
+                      const Flexible(child: Text('DEMO BUSINESS', overflow: TextOverflow.ellipsis)),
+                      AppUI.tag('SANDBOX', Colors.amber, fontSize: 9.5, radius: 4, margin: const EdgeInsets.only(left: 6)),
+                    ],
+                  ),
+                  subtitle: Text(
+                    isDemoActive ? 'Active (isolated sandbox)' : 'Explore all app features with sample data',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: isDemoActive ? Colors.green : Theme.of(ctx).textTheme.bodySmall?.color,
+                      fontWeight: isDemoActive ? FontWeight.bold : null,
+                    ),
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.restart_alt_rounded, size: 20),
+                    tooltip: 'Reset Demo Data',
+                    onPressed: () async {
+                      final ok = await _confirmDialog(
+                        ctx,
+                        title: 'Reset Demo Data',
+                        message: 'Restore DEMO BUSINESS back to its fresh sample dataset with up-to-date dates? Your personal business accounts will not be affected.',
+                        confirmLabel: 'Reset',
+                      );
+                      if (!ok) return;
+                      await DatabaseHelper.loadOrResetDemoBusiness(reset: true);
+                      if (!ctx.mounted) return;
+                      Navigator.of(ctx).pop();
+                      if (!mounted) return;
+                      Navigator.of(context).pushAndRemoveUntil(
+                        MaterialPageRoute(builder: (context) => const MainShell()),
+                            (route) => false,
+                      );
+                    },
+                  ),
+                  onTap: isDemoActive ? null : () async {
+                    await DatabaseHelper.loadOrResetDemoBusiness(reset: false);
                     if (!ctx.mounted) return;
                     Navigator.of(ctx).pop();
-
                     if (!mounted) return;
                     Navigator.of(context).pushAndRemoveUntil(
                       MaterialPageRoute(builder: (context) => const MainShell()),
                           (route) => false,
                     );
                   },
-                );
-              }),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.add_business, color: Colors.blue),
-                title: const Text('Add New Business'),
-                onTap: () async {
-                  final nameC = TextEditingController();
-                  final newName = await showDialog<String>(
-                    context: context,
-                    builder: (d) => AlertDialog(
-                      title: const Text('New Business Name'),
-                      content: TextField(controller: nameC, decoration: const InputDecoration(hintText: 'e.g. South Branch')),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
-                        ElevatedButton(onPressed: () => Navigator.pop(d, nameC.text.trim()), child: const Text('Create')),
-                      ],
-                    ),
-                  );
-                  if (!mounted) return;
-                  if (newName != null && newName.isNotEmpty) {
-                    final newFile = '${newName.replaceAll(' ', '_').toLowerCase()}.db';
-                    if (!accountFiles.contains(newFile)) {
-                      accountFiles.add(newFile);
-                      await prefs.setStringList('registered_accounts', accountFiles);
-                      await prefs.setString('display_name_$newFile', newName);
-                      await DatabaseHelper.closeDatabase();
-                      await prefs.setString('active_db_file', newFile);
-                      await DatabaseHelper.getBusinessInfo();
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.add_business, color: Colors.blue),
+                  title: const Text('Add New Business'),
+                  onTap: () async {
+                    final nameC = TextEditingController();
+                    final newName = await showDialog<String>(
+                      context: context,
+                      builder: (d) => AlertDialog(
+                        title: const Text('New Business Name'),
+                        content: TextField(controller: nameC, decoration: const InputDecoration(hintText: 'e.g. South Branch')),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+                          ElevatedButton(onPressed: () => Navigator.pop(d, nameC.text.trim()), child: const Text('Create')),
+                        ],
+                      ),
+                    );
+                    if (!mounted) return;
+                    if (newName != null && newName.isNotEmpty) {
+                      final newFile = '${newName.replaceAll(' ', '_').toLowerCase()}.db';
+                      if (newFile != DemoBusinessSeeder.dbFileName && !accountFiles.contains(newFile)) {
+                        accountFiles.add(newFile);
+                        await prefs.setStringList('registered_accounts', accountFiles);
+                        await prefs.setString('display_name_$newFile', newName);
+                        await DatabaseHelper.closeDatabase();
+                        await prefs.setString('active_db_file', newFile);
+                        await DatabaseHelper.getBusinessInfo();
 
-                      if (!ctx.mounted) return;
-                      Navigator.of(ctx).pop();
+                        if (!ctx.mounted) return;
+                        Navigator.of(ctx).pop();
 
-                      // CPA Note: Explicitly check the parent context before stack reset
-                      if (!mounted) return;
-                      Navigator.of(context).pushAndRemoveUntil(
-                        MaterialPageRoute(builder: (context) => const MainShell()),
-                            (route) => false,
-                      );
+                        // CPA Note: Explicitly check the parent context before stack reset
+                        if (!mounted) return;
+                        Navigator.of(context).pushAndRemoveUntil(
+                          MaterialPageRoute(builder: (context) => const MainShell()),
+                              (route) => false,
+                        );
+                      }
                     }
-                  }
-                },
-              ),
-            ],
+                  },
+                ),
+              ],
+            ),
           ),
         ),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
@@ -6245,11 +6368,11 @@ class UniversalRentalCard extends StatelessWidget {
   final RentalGroup group;
   final List<Map<String, dynamic>>? paymentLogs;
   final bool showCustomerName;
-  final VoidCallback? onEdit, onReturn, onSettle, onPdf, onProforma, onCancel, onDelete, onViewPayments;
+  final VoidCallback? onEdit, onReturn, onSettle, onPdf, onProforma, onCancel, onViewPayments;
 
   const UniversalRentalCard({
     super.key, required this.group, this.paymentLogs, this.showCustomerName = true,
-    this.onEdit, this.onReturn, this.onSettle, this.onPdf, this.onProforma, this.onCancel, this.onDelete, this.onViewPayments,
+    this.onEdit, this.onReturn, this.onSettle, this.onPdf, this.onProforma, this.onCancel, this.onViewPayments,
   });
 
   @override
@@ -6289,7 +6412,6 @@ class UniversalRentalCard extends StatelessWidget {
               onSelected: (val) {
                 if (val == 'edit') { onEdit?.call(); }
                 if (val == 'cancel') { onCancel?.call(); }
-                if (val == 'delete') { onDelete?.call(); }
                 if (val == 'pdf' && group.orderId != null) { onPdf?.call(); }
                 if (val == 'proforma' && group.orderId != null) { onProforma?.call(); }
                 if (val == 'attachments' && group.orderId != null) {
@@ -6305,7 +6427,6 @@ class UniversalRentalCard extends StatelessWidget {
                 if (onProforma != null && group.orderId != null) const PopupMenuItem(value: 'proforma', child: Row(children: [Icon(Icons.description_outlined, size: 18, color: Colors.blueAccent), SizedBox(width: 8), Text('Proforma PDF', style: TextStyle(color: Colors.blueAccent))])),
                 if (onPdf != null && group.orderId != null) PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text('Invoice PDF', style: TextStyle(color: cs.primary))])),
                 if (onCancel != null && !group.isCancelled) const PopupMenuItem(value: 'cancel', child: Row(children: [Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), SizedBox(width: 8), Text('Cancel Invoice', style: TextStyle(color: Colors.orange))])),
-                if (onDelete != null) const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete_outline, size: 18, color: Colors.red), SizedBox(width: 8), Text('Delete Record', style: TextStyle(color: Colors.red))])),
               ],
               child: const Align(alignment: Alignment.centerRight, child: Icon(Icons.more_vert, size: 20)),
             )),
@@ -6421,11 +6542,17 @@ class UniversalRentalCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  !group.isFullyReturned
-                      ? 'Current Balance: ${formatMoney(group.balance)}'
-                      : (group.isSettled ? 'Settled: Balance Cleared' : 'Final Balance: ${formatMoney(group.balance)}'),
+                  group.isCancelled
+                      ? (group.balance < -0.01 && !group.isSettled
+                          ? 'Refund Pending: ${formatMoney(group.balance, absolute: true)}'
+                          : 'VOIDED / CANCELLED')
+                      : (!group.isFullyReturned
+                          ? 'Current Balance: ${formatMoney(group.balance)}'
+                          : (group.isSettled ? 'Settled: Balance Cleared' : 'Final Balance: ${formatMoney(group.balance)}')),
                   style: kTabularStyle.copyWith(
-                      color: group.isCancelled ? Colors.grey : (group.isSettled ? Colors.grey : (group.balance > 0 ? Colors.green : Colors.orange)),
+                      color: group.isCancelled
+                          ? (group.balance < -0.01 && !group.isSettled ? Colors.orange : Colors.grey)
+                          : (group.isSettled ? Colors.grey : (group.balance > 0 ? Colors.green : Colors.orange)),
                       fontWeight: FontWeight.w700,
                       fontSize: compact ? 13 : 13.5,
                   ),
@@ -6440,7 +6567,7 @@ class UniversalRentalCard extends StatelessWidget {
                     child: Icon(Icons.receipt_long, color: cs.primary, size: 20),
                   ),
                 ),
-              if (!group.isFullyReturned && onReturn != null) ...[
+              if (!group.isFullyReturned && !group.isCancelled && onReturn != null) ...[
                 const SizedBox(width: 10),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.check_circle_outline, size: 16),
@@ -6457,7 +6584,10 @@ class UniversalRentalCard extends StatelessWidget {
                     onReturn!();
                   },
                 ),
-              ] else if (group.isFullyReturned && !group.isSettled && !group.isCancelled && onSettle != null) ...[
+              ] else if ((group.isFullyReturned || (group.isCancelled && group.balance < -0.01)) &&
+                  !group.isSettled &&
+                  (!group.isCancelled || group.balance < -0.01) &&
+                  onSettle != null) ...[
                 const SizedBox(width: 10),
                 ElevatedButton.icon(
                   icon: Icon(group.balance < 0 ? Icons.undo : Icons.payments_outlined, size: 16),
@@ -6527,8 +6657,8 @@ class UniversalPOCard extends StatelessWidget {
     final discount = (po['discount'] as num?)?.toDouble() ?? 0.0;
     final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
     final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-    final balance = grandTotal - amountPaid;
-    final isSettled = balance.abs() <= 0.01 && !isCancelled;
+    final balance = (isCancelled ? 0.0 : grandTotal) - amountPaid;
+    final isSettled = balance.abs() <= 0.01;
 
     final int poId = po['id'] as int;
     final payments = paymentLogs ?? [];
@@ -6678,9 +6808,6 @@ class UniversalPOCard extends StatelessWidget {
                       } else if (val == 'cancel') {
                         final ok = await _confirmDialog(context, title: 'Void PO', message: 'Cancel this purchase and reverse inventory?', confirmLabel: 'Void');
                         if (ok) { await DatabaseHelper.cancelPurchaseOrder(po['id'] as int); onReload?.call(); }
-                      } else if (val == 'delete') {
-                        final ok = await _confirmDialog(context, title: 'Delete PO', message: 'Permanently remove record and inventory?');
-                        if (ok) { await DatabaseHelper.deletePurchaseOrder(po['id'] as int); onReload?.call(); }
                       }
                     },
                     itemBuilder: (_) => [
@@ -6688,7 +6815,6 @@ class UniversalPOCard extends StatelessWidget {
                       PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text(isReceived ? 'Vendor Bill PDF' : 'PO PDF', style: TextStyle(color: cs.primary))])),
                       PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                       if (!isCancelled) const PopupMenuItem(value: 'cancel', child: Row(children: [Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), SizedBox(width: 8), Text('Cancel PO', style: TextStyle(color: Colors.orange))])),
-                      const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete_outline, size: 18, color: Colors.red), SizedBox(width: 8), Text('Delete PO', style: TextStyle(color: Colors.red))])),
                     ],
                     child: const Align(alignment: Alignment.centerRight, child: Icon(Icons.more_vert, size: 20)),
                   ),
@@ -6732,12 +6858,16 @@ class UniversalPOCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     isCancelled
-                        ? 'VOIDED / CANCELLED'
+                        ? (balance < -0.01
+                            ? 'Refund Pending: ${formatMoney(balance, absolute: true)}'
+                            : 'VOIDED / CANCELLED')
                         : (!isReceived
                             ? 'Current Balance: ${formatMoney(balance)}'
                             : (isSettled ? 'Settled: Balance Cleared' : 'Final Balance: ${formatMoney(balance)}')),
                     style: kTabularStyle.copyWith(
-                      color: isCancelled ? Colors.grey : (isSettled ? Colors.grey : (balance > 0 ? Colors.redAccent : Colors.green)),
+                      color: isCancelled
+                          ? (balance < -0.01 ? Colors.green : Colors.grey)
+                          : (isSettled ? Colors.grey : (balance > 0 ? Colors.redAccent : Colors.green)),
                       fontWeight: FontWeight.w700,
                       fontSize: compact ? 13 : 13.5,
                     ),
@@ -6773,7 +6903,10 @@ class UniversalPOCard extends StatelessWidget {
                       TransactionDialogs.handlePOReceipt(context, po, parsedItems, () => onReload?.call());
                     },
                   ),
-                ] else if (isReceived && !isCancelled && !isSettled && onSettle != null) ...[
+                ] else if ((isReceived || (isCancelled && balance < -0.01)) &&
+                    (!isCancelled || balance < -0.01) &&
+                    !isSettled &&
+                    onSettle != null) ...[
                   const SizedBox(width: 10),
                   ElevatedButton.icon(
                     icon: Icon(balance < 0 ? Icons.undo : Icons.payments_outlined, size: 16),
@@ -8248,14 +8381,6 @@ class TransactionDialogs {
     DateTime? expDt = g.expectedReturnDate.isNotEmpty ? DateTime.tryParse(g.expectedReturnDate) : null;
 
     await AppUI.showFormDialog(context, title: g.isGroup ? 'Edit Order #${g.orderId}' : 'Edit Rental',
-        onDelete: () async {
-          if (await _confirmDialog(context, title: 'Delete', message: 'Permanently delete this record?')) {
-            await DatabaseHelper.deleteRentalGroup(g.items);
-            onSuccess();
-            FocusManager.instance.primaryFocus?.unfocus();
-            if (context.mounted) Navigator.pop(context);
-          }
-        },
         onSave: () async {
           try {
             await DatabaseHelper.updateRentalGroup(g, contractor: nameC.text.trim(), phone: phoneC.text.trim(), phone2: phone2C.text.trim(), address: addC.text.trim(), advanceDeposit: double.tryParse(advC.text) ?? 0.0, paymentMethod: meth, checkoutDate: DatabaseHelper.isoDate(dt), notes: noteC.text.trim(), expectedReturnDate: expDt != null ? DatabaseHelper.isoDate(expDt!) : '');
@@ -8307,14 +8432,6 @@ class TransactionDialogs {
     await AppUI.showFormDialog(
       context,
       title: 'Edit PO #${po['poNumber'] ?? poId}',
-      onDelete: () async {
-        if (await _confirmDialog(context, title: 'Delete PO', message: 'Permanently remove record and inventory?')) {
-          await DatabaseHelper.deletePurchaseOrder(poId);
-          onSuccess();
-          FocusManager.instance.primaryFocus?.unfocus();
-          if (context.mounted) Navigator.pop(context);
-        }
-      },
       onSave: () async {
         try {
           final db = await DatabaseHelper.getDatabase();
@@ -8756,7 +8873,7 @@ class AppUI {
     });
   }
 
-  static Future<void> showFormDialog(BuildContext ctx, {required String title, required List<Widget> children, required Future<void> Function() onSave, VoidCallback? onDelete}) async {
+  static Future<void> showFormDialog(BuildContext ctx, {required String title, required List<Widget> children, required Future<void> Function() onSave}) async {
     final fKey = GlobalKey<FormState>();
     await showDialog(
       context: ctx,
@@ -8767,7 +8884,6 @@ class AppUI {
           content: SingleChildScrollView(child: Form(key: fKey, child: Column(mainAxisSize: MainAxisSize.min, children: children))),
           actions: [
             TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(dCtx); }, child: const Text('Cancel')),
-            if (onDelete != null) TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); onDelete(); }, style: TextButton.styleFrom(foregroundColor: Colors.red), child: const Text('Delete')),
             ElevatedButton(onPressed: () async { if (fKey.currentState!.validate()) { await onSave(); FocusManager.instance.primaryFocus?.unfocus(); if (dCtx.mounted) Navigator.pop(dCtx); } }, child: const Text('Save')),
           ],
         ),
@@ -9653,28 +9769,13 @@ class _AttachmentSheetState extends State<AttachmentSheet> {
                               ),
                             ],
                           ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (valid && filePath.isNotEmpty)
-                                IconButton(
+                          trailing: (valid && filePath.isNotEmpty)
+                              ? IconButton(
                                   icon: const Icon(Icons.share, size: 19),
                                   tooltip: 'Share',
                                   onPressed: () => Share.shareXFiles([XFile(filePath)], subject: att['originalName'] as String? ?? 'Attachment'),
-                                ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                                tooltip: 'Delete',
-                                onPressed: () async {
-                                  final ok = await _confirmDialog(context, title: 'Delete Attachment', message: 'Remove "${att['originalName']}" permanently?');
-                                  if (ok) {
-                                    await DatabaseHelper.deleteAttachment(att['id'] as int);
-                                    _load();
-                                  }
-                                },
-                              ),
-                            ],
-                          ),
+                                )
+                              : null,
                         ),
                       );
                     },
@@ -9998,16 +10099,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   subText = '${r['itemCount']} items out since: ${DatabaseHelper.formatDateString(r['checkoutDate'])} (${RentalUtils.calculateChargeDays(r['checkoutDate'] as String?, null, 0)} days)';
                 }
                 final oid = r['orderId'] as int?;
+                final fallbackId = r['fallbackRentalId'] as int?;
+                final pNum = (r['proformaNumber'] as String? ?? '').trim();
+                final docLabel = pNum.isNotEmpty
+                    ? pNum
+                    : (oid != null ? 'Order #$oid' : (fallbackId != null ? 'Record #$fallbackId' : null));
+                final canOpen = oid != null || fallbackId != null;
                 return Card(
                   margin: EdgeInsets.only(bottom: s.gapSm),
                   color: Colors.orange.withValues(alpha: 0.12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.orange.withValues(alpha: 0.35))),
                   child: ListTile(
                     leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
-                    title: Text('${r['contractor']}${oid != null ? ' - Order #$oid' : ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    title: Text('${r['contractor']}${docLabel != null ? ' - $docLabel' : ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: Text(subText),
-                    trailing: oid != null ? const Icon(Icons.chevron_right, size: 18) : null,
-                    onTap: oid != null ? () => _nav(OrderDetailsScreen(orderId: oid)) : null,
+                    trailing: canOpen ? const Icon(Icons.chevron_right, size: 18) : null,
+                    onTap: canOpen
+                        ? () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => ActiveRentalsTab(
+                                  initialOrderId: oid,
+                                  initialFallbackRentalId: oid == null ? fallbackId : null,
+                                  initialDisplayDocNumber: docLabel,
+                                ),
+                              ),
+                            );
+                            if (mounted) _load();
+                          }
+                        : null,
                   ),
                 );
               }),
@@ -10027,7 +10148,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 final lateDays = expDt != null
                     ? DateTime(now.year, now.month, now.day).difference(DateTime(expDt.year, expDt.month, expDt.day)).inDays
                     : 0;
-                final poNum = (po['poNumber'] as String? ?? '').isNotEmpty ? po['poNumber'] as String : 'PO-#${po['id']}';
+                final poId = po['id'] as int?;
+                final poNum = (po['poNumber'] as String? ?? '').isNotEmpty ? po['poNumber'] as String : 'PO-#$poId';
                 return Card(
                   margin: EdgeInsets.only(bottom: s.gapSm),
                   color: Colors.redAccent.withValues(alpha: 0.10),
@@ -10036,8 +10158,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     leading: const Icon(Icons.local_shipping_outlined, color: Colors.redAccent),
                     title: Text('${po['supplierName']} - $poNum', style: const TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: Text('Expected ${DatabaseHelper.formatDateString(expStr)} ($lateDays d late)'),
-                    trailing: const Icon(Icons.chevron_right, size: 18),
-                    onTap: () => _nav(const PurchaseOrdersManagerScreen(initialIndex: 0)),
+                    trailing: poId != null ? const Icon(Icons.chevron_right, size: 18) : null,
+                    onTap: poId != null
+                        ? () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PurchaseOrdersScreen(
+                                  isReceivedFilter: false,
+                                  initialPoId: poId,
+                                  initialDisplayDocNumber: poNum,
+                                ),
+                              ),
+                            );
+                            if (mounted) _load();
+                          }
+                        : null,
                   ),
                 );
               }),
@@ -10221,12 +10357,14 @@ class _InventoryTabState extends State<InventoryTab> {
                       itemBuilder: (_, idx) {
                         final h = holders[idx];
                         final oid = h['orderId'] as int?;
+                        final fId = h['id'] as int?;
                         final docLabel = (h['proformaNumber'] as String? ?? '').isNotEmpty
                             ? h['proformaNumber'] as String
-                            : (oid != null ? 'ORD-$oid' : 'Record #${h['id']}');
+                            : (oid != null ? 'ORD-$oid' : 'Record #$fId');
                         final rate = (h['rentalRate'] as num?)?.toDouble() ?? 0.0;
                         final unit = (h['billingUnit'] as String? ?? 'day') == 'month' ? 'mo' : 'd';
                         final exp = (h['expectedReturnDate'] as String? ?? '').trim();
+                        final canOpen = oid != null || fId != null;
                         return ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text('${h['contractor']} ($docLabel)', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
@@ -10234,12 +10372,21 @@ class _InventoryTabState extends State<InventoryTab> {
                             'Qty: ${h['qty']} @ ${formatMoney(rate)}/$unit • Out: ${DatabaseHelper.formatDateString(h['checkoutDate'] as String?)}${exp.isNotEmpty ? ' • Due: ${DatabaseHelper.formatDateString(exp)}' : ''}',
                             style: const TextStyle(fontSize: 12),
                           ),
-                          trailing: oid != null ? const Icon(Icons.chevron_right, size: 18) : null,
-                          onTap: oid == null
+                          trailing: canOpen ? const Icon(Icons.chevron_right, size: 18) : null,
+                          onTap: !canOpen
                               ? null
                               : () {
                                   Navigator.pop(ctx);
-                                  Navigator.push(context, MaterialPageRoute(builder: (_) => OrderDetailsScreen(orderId: oid)));
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ActiveRentalsTab(
+                                        initialOrderId: oid,
+                                        initialFallbackRentalId: oid == null ? fId : null,
+                                        initialDisplayDocNumber: docLabel,
+                                      ),
+                                    ),
+                                  ).then((_) { if (mounted) _load(); });
                                 },
                         );
                       },
@@ -10271,20 +10418,6 @@ class _InventoryTabState extends State<InventoryTab> {
 
     await AppUI.showFormDialog(context,
       title: isEdit ? 'Edit Material' : 'Add Material',
-      onDelete: !isEdit ? null : () async {
-        final messenger = ScaffoldMessenger.of(context);
-        final ok = await _confirmDialog(context, title:'Delete Item', message:'Delete this item? Only possible if no active rentals exist.');
-        if (!ok) return;
-        try {
-          await DatabaseHelper.deleteItem(editData['id'] as int);
-          FocusManager.instance.primaryFocus?.unfocus();
-          if (!mounted) return;
-          Navigator.pop(context);
-          _load();
-        } catch (e) {
-          if (mounted) messenger.showSnackBar(SnackBar(content: Text('$e')));
-        }
-      },
       onSave: () async {
         final cat = categoryC.text.trim().isEmpty ? 'General' : categoryC.text.trim();
         final args = [nameC.text.trim(), int.parse(totalC.text), cat, notesC.text.trim()];
@@ -10491,7 +10624,16 @@ class _InventoryTabState extends State<InventoryTab> {
 
 class ActiveRentalsTab extends StatefulWidget {
   final ScrollController? scrollController;
-  const ActiveRentalsTab({super.key, this.scrollController});
+  final int? initialOrderId;
+  final int? initialFallbackRentalId;
+  final String? initialDisplayDocNumber;
+  const ActiveRentalsTab({
+    super.key,
+    this.scrollController,
+    this.initialOrderId,
+    this.initialFallbackRentalId,
+    this.initialDisplayDocNumber,
+  });
   @override
   State<ActiveRentalsTab> createState() => _ActiveRentalsTabState();
 }
@@ -10502,14 +10644,30 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
 
+  bool get _isScoped =>
+      widget.initialOrderId != null ||
+      widget.initialFallbackRentalId != null ||
+      widget.initialDisplayDocNumber != null;
+
   @override
   void initState() { super.initState(); _load(); }
   @override
   void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
 
   Future<void> _load() async {
-    final all = groupRentalsByInvoice(await DatabaseHelper.getAllRentals(search: _searchCtrl.text));
-    final active = all.where((g) => !g.isFullyReturned).toList();
+    final all = groupRentalsByInvoice(await DatabaseHelper.getAllRentals(search: _isScoped ? '' : _searchCtrl.text));
+    var active = all.where((g) => !g.isFullyReturned).toList();
+    if (_isScoped) {
+      active = active.where((g) {
+        if (widget.initialOrderId != null) return g.orderId == widget.initialOrderId;
+        if (widget.initialFallbackRentalId != null) {
+          return g.orderId == null &&
+              (g.fallbackId == widget.initialFallbackRentalId ||
+                  g.items.any((it) => it['id'] == widget.initialFallbackRentalId));
+        }
+        return true;
+      }).toList();
+    }
     _applySort(active, _sortMode);
     if (!mounted) return;
     setState(() => _groups = active);
@@ -10518,14 +10676,6 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
   void _onSearch(String _) {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 300), _load);
-  }
-
-  Future<void> _delete(RentalGroup group) async {
-    final ok = await _confirmDialog(context, title: 'Delete Active Rental', message: 'Permanently delete this record? This will return items to inventory.');
-    if (!ok) return;
-    if (!mounted) return;
-    await DatabaseHelper.deleteRentalGroup(group.items);
-    if (mounted) _load();
   }
 
   Future<void> _openProformaPdf(int orderId) async {
@@ -10548,7 +10698,6 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
       showCustomerName: true,
       onEdit: () => _editGroup(g),
       onReturn: () => _handleReturn(g),
-      onDelete: () => _delete(g),
       onProforma: g.orderId != null ? () => _openProformaPdf(g.orderId!) : null,
     );
   }
@@ -10557,33 +10706,40 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final canPop = Navigator.canPop(context);
+    final scopedLabel = widget.initialDisplayDocNumber?.trim().isNotEmpty == true
+        ? widget.initialDisplayDocNumber!.trim()
+        : 'Order #${widget.initialOrderId ?? widget.initialFallbackRentalId}';
 
     return Scaffold(
+      appBar: canPop ? AppBar(title: Text(_isScoped ? scopedLabel : 'Active Rentals')) : null,
       body: Column(children: [
-        _SearchBar(
-          controller: _searchCtrl,
-          hint: 'Search active rentals...',
-          onClear: () { _searchCtrl.clear(); _load(); },
-          onChanged: _onSearch,
-          sortValue: _sortMode,
-          sortOptions: kSortOptions,
-          onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
-        ),
+        if (_isScoped) AppUI.scopedBanner(context, 'Showing Active Rental for $scopedLabel'),
+        if (!_isScoped)
+          _SearchBar(
+            controller: _searchCtrl,
+            hint: 'Search active rentals...',
+            onClear: () { _searchCtrl.clear(); _load(); },
+            onChanged: _onSearch,
+            sortValue: _sortMode,
+            sortOptions: kSortOptions,
+            onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
+          ),
         SizedBox(height: s.gapSm),
         Expanded(child: _groups.isEmpty
-            ? const Center(child: Text('No active rentals.'))
+            ? Center(child: Text(_isScoped ? 'This rental has been returned or closed.' : 'No active rentals.'))
             : RefreshIndicator(onRefresh: _load, child: Scrollbar(
           controller: widget.scrollController,
           child: ListView.builder(
             controller: widget.scrollController,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 76 + bottomInset),
+            padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, (_isScoped ? 20 : 76) + bottomInset),
             itemCount: _groups.length,
             itemBuilder: (_, i) => _buildCard(_groups[i]),
           ),
         ))),
       ]),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: _isScoped ? null : FloatingActionButton(
         onPressed: () {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const NewOrderScreen())).then((_) => _load());
         },
@@ -10636,16 +10792,6 @@ class _HistoryTabState extends State<HistoryTab> {
   }
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
-
-  Future<void> _delete(RentalGroup group) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final ok = await _confirmDialog(context, title:'Delete Invoice Record', message:'Permanently delete this entire invoice history?');
-    if (!ok) return;
-    await DatabaseHelper.deleteRentalGroup(group.items);
-    if (!mounted) return;
-    _load();
-    messenger.showSnackBar(const SnackBar(content: Text('Invoice history deleted.')));
-  }
 
   Future<void> _cancel(RentalGroup group) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -10730,8 +10876,10 @@ class _HistoryTabState extends State<HistoryTab> {
                 showCustomerName: true,
                 onPdf: g.orderId != null ? () => _openInvoicePdf(g.orderId!) : null,
                 onEdit: () => _editGroup(g),
+                onSettle: (g.isFullyReturned || g.isCancelled) && !g.isSettled && (!g.isCancelled || g.balance < -0.01)
+                    ? () => TransactionDialogs.settle(context, g, _load)
+                    : null,
                 onCancel: () => _cancel(g),
-                onDelete: () => _delete(g),
                 onViewPayments: () => _openPaymentHistoryForGroup(g),
               );
             },
@@ -11315,20 +11463,6 @@ class _PartiesListTabState extends State<_PartiesListTab> {
     AppUI.disposeAfterDialog([nC, p1C, p2C, eC, aC, ntC, tC]);
   }
 
-  Future<void> _delete(int id) async {
-    if (!await _confirmDialog(context, title:'Delete', message:'Permanently delete?')) return;
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await DatabaseHelper.deleteCustomer(id);
-      if (!mounted) return;
-      _load();
-    } catch (e) {
-      if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text('Cannot delete: $e')));
-    }
-  }
-
   @override Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
@@ -11371,7 +11505,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                     if ((c['joinedDate'] ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Since ${DatabaseHelper.formatDateString(c['joinedDate'])}', style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color))),
                   ])),
                   Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    SizedBox(height: 28, child: PopupMenuButton<String>(icon: const Icon(Icons.more_vert, size: 20), padding: EdgeInsets.zero, onSelected: (v) { if (v=='call') { _makePhoneCall(c['phone']??'', c['phone2']??''); } if (v=='edit') { _showPartyDialog(existing: c); } if (v=='delete') { _delete(c['id']); } }, itemBuilder: (_) => const [PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.call, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call')])), PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])), PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete_outline, size: 18, color: Colors.red), SizedBox(width: 8), Text('Delete', style: TextStyle(color: Colors.red))]))])),
+                    SizedBox(height: 28, child: PopupMenuButton<String>(icon: const Icon(Icons.more_vert, size: 20), padding: EdgeInsets.zero, onSelected: (v) { if (v=='call') { _makePhoneCall(c['phone']??'', c['phone2']??''); } if (v=='edit') { _showPartyDialog(existing: c); } }, itemBuilder: (_) => const [PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.call, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call')])), PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')]))])),
                     if (owed > 0) AppUI.tag('${widget.partyType == 'Supplier' ? 'Payable' : 'Owes'} ${formatMoney(owed, decimals: 0)}', widget.partyType == 'Supplier' ? Colors.redAccent : Colors.green, fontSize: 11, radius: 8, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), margin: const EdgeInsets.only(top: 10)),
                   ])
                 ]),
@@ -11510,10 +11644,9 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
     showCustomerName: false,
     onEdit: () => TransactionDialogs.editGroup(context, g, _load),
     onReturn: !g.isFullyReturned ? () => _handleReturn(g) : null,
-    onSettle: g.isFullyReturned && !g.isSettled ? () => _settleGroup(g) : null,
+    onSettle: (g.isFullyReturned || g.isCancelled) && !g.isSettled && (!g.isCancelled || g.balance < -0.01) ? () => _settleGroup(g) : null,
     onPdf: g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: true) : null,
     onCancel: g.isFullyReturned && !g.isCancelled ? () async { final confirmed = await _confirmDialog(context, title: 'Cancel', message: 'Cancel Invoice?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.cancelRentalGroup(g.items.map((i) => i['id'] as int).toList()); _load(); } } : null,
-    onDelete: g.isFullyReturned ? () async { final confirmed = await _confirmDialog(context, title: 'Delete', message: 'Delete history?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.deleteRentalGroup(g.items); _load(); } } : null,
     onViewPayments: () => AppUI.showLedgerViewPicker(
       context,
       orderId: g.orderId,
@@ -11544,17 +11677,33 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                 if ((_customer['phone']??'').isNotEmpty) _InfoRow(icon: Icons.phone, text: '${_customer['phone']}${(_customer['phone2']??'').isNotEmpty ? ' / ${_customer['phone2']}' : ''}'), if ((_customer['email']??'').isNotEmpty) _InfoRow(icon: Icons.email, text: _customer['email']), if ((_customer['address']??'').isNotEmpty) _InfoRow(icon: Icons.location_on, text: _customer['address']), if ((_customer['notes']??'').isNotEmpty) _InfoRow(icon: Icons.notes, text: _customer['notes']),
               ]))),
               SizedBox(height: s.gapMd),
-              GridView.count(
-                crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: s.gapSm, mainAxisSpacing: s.gapSm, childAspectRatio: s.isCompact ? 1.85 : 1.75,
-                children: [
+              Builder(builder: (_) {
+                final statCards = <Widget>[
                   _StatCard(label: isSupplier ? 'Lifetime Procured' : 'Lifetime Billed', value: formatMoney(_stats['totalSpent'] ?? 0), icon: Icons.receipt_long, color: Colors.blue),
                   _StatCard(label: isSupplier ? 'Total PO Bills' : 'Total Invoices', value: '${_stats['totalInvoices'] ?? 0}', icon: Icons.folder_copy, color: Colors.purple),
                   _StatCard(label: isSupplier ? 'Active POs' : 'Active Items', value: '${_stats['activeRentals'] ?? 0}', icon: isSupplier ? Icons.shopping_cart : Icons.handshake, color: Colors.orange),
                   if ((_stats['badDebt'] ?? 0) > 0) _StatCard(label: 'Bad Debt', value: formatMoney(_stats['badDebt']), icon: Icons.money_off, color: Colors.redAccent),
                   if (owed > 0) _StatCard(label: isSupplier ? 'Payable Due' : 'Amount Due', value: formatMoney(owed), icon: Icons.payments, color: isSupplier ? Colors.redAccent : Colors.green),
                   if (ref > 0) _StatCard(label: isSupplier ? 'Overpaid / Refund' : 'Refund Due', value: formatMoney(ref), icon: Icons.undo, color: isSupplier ? Colors.green : Colors.orange),
-                ],
-              ),
+                ];
+                final rows = <Widget>[];
+                for (int i = 0; i < statCards.length; i += 2) {
+                  if (i > 0) rows.add(SizedBox(height: s.gapSm));
+                  final first = statCards[i];
+                  final second = i + 1 < statCards.length ? statCards[i + 1] : null;
+                  rows.add(IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: first),
+                        SizedBox(width: s.gapSm),
+                        if (second != null) Expanded(child: second) else const Expanded(child: SizedBox()),
+                      ],
+                    ),
+                  ));
+                }
+                return Column(children: rows);
+              }),
               if (owed > 0 || ref > 0) ...[
                 Builder(builder: (_) {
                   final Color alertCol = owed > 0
@@ -11564,7 +11713,16 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                       ? (isSupplier
                           ? _allPOs.where((po) => (po['isCancelled'] as int? ?? 0) == 0 && (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0)) > 0.01).toList()
                           : _allHistory.where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).toList())
-                      : const [];
+                      : (ref > 0
+                          ? (isSupplier
+                              ? _allPOs.where((po) {
+                                  final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
+                                  final gt = isCanc ? 0.0 : ((po['grandTotal'] as num?)?.toDouble() ?? 0.0);
+                                  final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+                                  return (gt - ap) < -0.01;
+                                }).toList()
+                              : _allHistory.where((g) => (g.isFullyReturned || g.isCancelled) && !g.isSettled && g.balance < -0.01).toList())
+                          : const []);
                   return AppUI.accentCard(
                     context,
                     margin: EdgeInsets.only(top: s.gapMd),
@@ -11586,16 +11744,24 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                             minimumSize: Size(0, s.isCompact ? 32 : 36),
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                           ),
-                          onPressed: () {
-                            if (openDocs.length > 1) {
+                          onPressed: () async {
+                            if (owed > 0 && openDocs.length > 1) {
                               TransactionDialogs.settleBulk(context, isVendor: isSupplier, partyName: name, openDocs: openDocs, onSuccess: _load);
+                            } else if (owed <= 0 && openDocs.length > 1) {
+                              await Navigator.push(context, MaterialPageRoute(builder: (_) => PaymentLedgerScreen(initialLedgerType: isSupplier ? 'Vendor Ledger (A/P)' : 'Customer Ledger (A/R)')));
+                              if (mounted) _load();
                             } else if (isSupplier) {
                               TransactionDialogs.settlePO(context, openDocs.first as Map<String, dynamic>, _load);
                             } else {
                               TransactionDialogs.settle(context, openDocs.first as RentalGroup, _load);
                             }
                           },
-                          child: Text(openDocs.length > 1 ? 'Bulk Pay (${openDocs.length})' : 'Settle', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                          child: Text(
+                            owed > 0
+                                ? (openDocs.length > 1 ? 'Bulk Pay (${openDocs.length})' : 'Settle')
+                                : (openDocs.length > 1 ? 'Refunds (${openDocs.length})' : 'Refund'),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                          ),
                         ),
                       ],
                     ]),
@@ -12094,103 +12260,20 @@ class _OrdersListScreenState extends State<OrdersListScreen> {
   }
 }
 
-// ========Order Details Screen========
-
-class OrderDetailsScreen extends StatefulWidget {
-  final int orderId;
-  const OrderDetailsScreen({super.key, required this.orderId});
-  @override
-  State<OrderDetailsScreen> createState() => _OrderDetailsScreenState();
-}
-
-class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
-  List<Map<String, dynamic>> _rentals = [];
-
-  @override
-  void initState() { super.initState(); _load(); }
-  Future<void> _load() async { final data = await DatabaseHelper.getRentalsByOrder(widget.orderId); if (!mounted) return; setState(() => _rentals = data); }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppProvider.of(context);
-    final group = _rentals.isEmpty ? null : RentalGroup(orderId: widget.orderId, items: _rentals);
-    final fin = group?.calculateFinancialBreakdown();
-    final subtotal = (fin?['subtotal'] as double?) ?? 0.0;
-    final taxAmount = (fin?['taxAmount'] as double?) ?? 0.0;
-    final grandTotal = (fin?['grandTotal'] as double?) ?? 0.0;
-
-    return Scaffold(
-      appBar: AppBar(title: Text('Order #${widget.orderId}')),
-      body: _rentals.isEmpty ? const Center(child: Text('No items in this order.'))
-          : Column(children: [
-        Expanded(child: ListView.builder(padding: s.pagePadding, itemCount: _rentals.length, itemBuilder: (_, i) {
-          final r = _rentals[i];
-          final qty = r['qty'] as int? ?? 0;
-          final rate = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
-          final penalty = (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-          final unit = ((r['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
-          final dur = RentalUtils.calculateBillingDuration(
-            r['checkoutDate'] as String?,
-            r['returnDate'] as String?,
-            r['returned'] as int? ?? 0,
-            unit,
-          );
-          final lineRent = RentalUtils.calculateLineRent(r);
-          final lineTotal = lineRent + penalty;
-          final lineTax = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : (group?.taxRate ?? 0.0);
-
-          final returnText = DatabaseHelper.formatDateString(r['returnDate'] as String?);
-          final statusText = (r['returned'] == 1) ? 'Returned: $returnText' : 'Active (Out)';
-
-          return Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(radius: s.isCompact ? 18 : 20, child: Icon(Icons.inventory_2_outlined, size: s.isCompact ? 18 : 20)),
-            title: Text(r['itemName'] ?? '', style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5)),
-            subtitle: Text.rich(
-              TextSpan(children: [
-                TextSpan(text: 'Qty: $qty  |  Rate: ${formatMoney(rate)}/${unit == 'month' ? 'mo' : 'day'}  |  ${dur.unitLabel}${lineTax > 0 ? '  |  Tax: ${lineTax.toStringAsFixed(lineTax == lineTax.roundToDouble() ? 0 : 1)}%' : ''}\n'),
-                TextSpan(text: statusText),
-                if (penalty > 0)
-                  TextSpan(text: '\n+ Damage Penalty: ${formatMoney(penalty)}', style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
-              ]),
-              style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
-            ),
-            isThreeLine: true,
-            trailing: Text(formatMoney(lineTotal), style: kTabularStyle.copyWith(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 13.5 : 14.5)),
-          )));
-        })),
-        Container(
-            width: double.infinity,
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            padding: EdgeInsets.symmetric(horizontal: s.isCompact ? 12 : 16, vertical: s.isCompact ? 8 : 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (taxAmount > 0 || (group?.discount ?? 0) > 0)
-                  Text(
-                    'Subtotal: ${formatMoney(subtotal)}${taxAmount > 0 ? '  |  Tax: ${formatMoney(taxAmount)}' : ''}${(group?.discount ?? 0) > 0 ? '  |  Discount: -${formatMoney(group!.discount)}' : ''}',
-                    style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color),
-                  ),
-                Text('Grand Total: ${formatMoney(grandTotal)}', style: kTabularStyle.copyWith(fontSize: s.isCompact ? 14.5 : 16, fontWeight: FontWeight.w700)),
-                if ((group?.advance ?? 0) > 0 || (group != null && !group.isSettled && group.balance.abs() > 0.01))
-                  Text(
-                    'Paid: ${formatMoney(group?.advance ?? 0)}${group != null && !group.isSettled ? '  |  Balance: ${formatMoney(group.balance)}' : ''}',
-                    style: kTabularStyle.copyWith(fontSize: 12.5, color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600),
-                  ),
-              ],
-            ),
-        ),
-      ]),
-    );
-  }
-}
-
 // ========Purchase Orders List Screen========
 
 class PurchaseOrdersScreen extends StatefulWidget {
   final bool isTab;
   final bool? isReceivedFilter;
-  const PurchaseOrdersScreen({super.key, this.isTab = false, this.isReceivedFilter});
+  final int? initialPoId;
+  final String? initialDisplayDocNumber;
+  const PurchaseOrdersScreen({
+    super.key,
+    this.isTab = false,
+    this.isReceivedFilter,
+    this.initialPoId,
+    this.initialDisplayDocNumber,
+  });
 
   @override
   State<PurchaseOrdersScreen> createState() => _PurchaseOrdersScreenState();
@@ -12205,6 +12288,10 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   String _filterMode = 'All POs';
+
+  bool get _isScoped =>
+      widget.initialPoId != null ||
+      widget.initialDisplayDocNumber != null;
 
   @override
   void initState() {
@@ -12239,20 +12326,24 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
 
       List<Map<String, dynamic>> filtered = List.from(data);
 
-      final q = _searchCtrl.text.trim().toLowerCase();
-      if (q.isNotEmpty) {
-        filtered = filtered.where((p) =>
-        (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
-            (p['poNumber']?.toString().toLowerCase() ?? '').contains(q)
-        ).toList();
-      }
+      if (_isScoped && widget.initialPoId != null) {
+        filtered = filtered.where((p) => p['id'] == widget.initialPoId).toList();
+      } else {
+        final q = _searchCtrl.text.trim().toLowerCase();
+        if (q.isNotEmpty) {
+          filtered = filtered.where((p) =>
+          (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
+              (p['poNumber']?.toString().toLowerCase() ?? '').contains(q)
+          ).toList();
+        }
 
-      if (_filterMode == 'Unpaid / Due') {
-        filtered = filtered.where((p) => ((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0) > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
-      } else if (_filterMode == 'Fully Paid') {
-        filtered = filtered.where((p) => ((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0) <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
-      } else if (_filterMode == 'Cancelled') {
-        filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
+        if (_filterMode == 'Unpaid / Due') {
+          filtered = filtered.where((p) => ((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0) > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
+        } else if (_filterMode == 'Fully Paid') {
+          filtered = filtered.where((p) => ((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0) <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
+        } else if (_filterMode == 'Cancelled') {
+          filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
+        }
       }
 
       _applyPOSort(filtered, _sortMode);
@@ -12279,26 +12370,33 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final emptyMsg = widget.isReceivedFilter == false
-        ? 'No active purchase orders pending delivery.\nTap + to create a new PO.'
-        : 'No vendor bills recorded yet.\nReceive active POs to generate vendor bills.';
+    final scopedLabel = widget.initialDisplayDocNumber?.trim().isNotEmpty == true
+        ? widget.initialDisplayDocNumber!.trim()
+        : 'PO #${widget.initialPoId}';
+    final emptyMsg = _isScoped
+        ? 'Purchase order is received or no longer pending.'
+        : (widget.isReceivedFilter == false
+            ? 'No active purchase orders pending delivery.\nTap + to create a new PO.'
+            : 'No vendor bills recorded yet.\nReceive active POs to generate vendor bills.');
 
     return Scaffold(
-      appBar: widget.isTab ? null : AppBar(title: const Text('POs & Bills')),
+      appBar: widget.isTab ? null : AppBar(title: Text(_isScoped ? scopedLabel : 'POs & Bills')),
       body: Column(
         children: [
-          _SearchBar(
-            controller: _searchCtrl,
-            hint: widget.isReceivedFilter == false ? 'Search active POs, vendors...' : 'Search vendor bills, suppliers...',
-            onClear: () { _searchCtrl.clear(); _loadData(); },
-            onChanged: _onSearch,
-            filterValue: _filterMode,
-            filterOptions: const ['All POs', 'Unpaid / Due', 'Fully Paid', 'Cancelled'],
-            onFilterChanged: (v) { setState(() => _filterMode = v); _loadData(); },
-            sortValue: _sortMode,
-            sortOptions: kSortOptions,
-            onSortChanged: (v) { setState(() => _sortMode = v); _loadData(); },
-          ),
+          if (_isScoped) AppUI.scopedBanner(context, 'Showing PO for $scopedLabel'),
+          if (!_isScoped)
+            _SearchBar(
+              controller: _searchCtrl,
+              hint: widget.isReceivedFilter == false ? 'Search active POs, vendors...' : 'Search vendor bills, suppliers...',
+              onClear: () { _searchCtrl.clear(); _loadData(); },
+              onChanged: _onSearch,
+              filterValue: _filterMode,
+              filterOptions: const ['All POs', 'Unpaid / Due', 'Fully Paid', 'Cancelled'],
+              onFilterChanged: (v) { setState(() => _filterMode = v); _loadData(); },
+              sortValue: _sortMode,
+              sortOptions: kSortOptions,
+              onSortChanged: (v) { setState(() => _sortMode = v); _loadData(); },
+            ),
           SizedBox(height: s.gapSm),
           Expanded(
             child: _isLoading
@@ -12310,7 +12408,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
               child: Scrollbar(
                 child: ListView.builder(
                   keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 76 + bottomInset),
+                  padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, (_isScoped ? 20 : 76) + bottomInset),
                   itemCount: _pos.length,
                   itemBuilder: (context, index) {
                     final po = _pos[index];
@@ -12329,7 +12427,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: _isScoped ? null : FloatingActionButton(
         onPressed: () async {
           await Navigator.push(context, MaterialPageRoute(builder: (_) => const NewPurchaseOrderScreen()));
           if (!mounted) return;
@@ -13712,25 +13810,6 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
     AppUI.disposeAfterDialog([amtC, venC, noteC]);
   }
 
-  Future<void> _delete(int id) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete Entry'),
-        content: const Text('Permanently delete this record?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), style: TextButton.styleFrom(foregroundColor: Colors.red), child: const Text('Delete')),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    if (ok == true) {
-      await DatabaseHelper.deleteExpense(id);
-      _load();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -13881,13 +13960,10 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                               if (val == 'attachments') {
                                 await AttachmentSheet.show(context, entityType: 'expense', entityId: expId, title: 'Receipts — ${e['category']}');
                                 _load();
-                              } else if (val == 'delete') {
-                                _delete(expId);
                               }
                             },
                             itemBuilder: (_) => [
                               PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attachments')])),
-                              const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete_outline, size: 18, color: Colors.red), SizedBox(width: 8), Text('Delete', style: TextStyle(color: Colors.red))])),
                             ],
                           ),
                         ),
@@ -14378,9 +14454,28 @@ class _StatCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Text(value, style: kTabularStyle.copyWith(fontSize: compact ? 20 : 22, fontWeight: FontWeight.w800), maxLines: 1, overflow: TextOverflow.ellipsis),
-                  const SizedBox(width: 5),
-                  Expanded(child: Text(subtitle != null ? '($subtitle)' : '', style: TextStyle(fontSize: 10.5, color: Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.7)), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        value,
+                        style: kTabularStyle.copyWith(fontSize: compact ? 20 : 22, fontWeight: FontWeight.w800),
+                        maxLines: 1,
+                      ),
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '($subtitle)',
+                        style: TextStyle(fontSize: 10.5, color: Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.7)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ],

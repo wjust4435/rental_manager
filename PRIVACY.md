@@ -22,7 +22,7 @@ Rental Manager is an **offline-first** application designed for complete local c
 
 - You can manually export and restore encrypted-free local `.zip` backup bundles containing your database and verified media attachments.
 - Backup files contain sensitive business records—you are responsible for where exported backup files are stored or shared.
-- You can edit, cancel, or delete records directly inside the app at any time.
+- You can edit, cancel, or reverse entries directly inside the app at any time.
 
 ## Terms & Disclaimer
 
