@@ -33,6 +33,9 @@ jobs:
           cp -r docs/* _site/
           cp android/app/src/main/res/mipmap-xxxhdpi/icon2.webp _site/assets/app_icon.webp
           cp fastlane/metadata/android/en-US/images/phoneScreenshots/*.png _site/assets/screenshots/
+          # Mark GitHub Pages mirror as noindex so Google treats gitlab.io as the single canonical
+          sed -i 's|<link rel="canonical"|<meta name="robots" content="noindex, follow" />\n  <link rel="canonical"|' _site/index.html
+          rm -f _site/sitemap.xml
           touch _site/.nojekyll
 
       - name: Setup Pages

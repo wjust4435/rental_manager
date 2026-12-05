@@ -71,7 +71,6 @@ pages:
     - cp -r docs/* public/
     - cp android/app/src/main/res/mipmap-xxxhdpi/icon2.webp public/assets/app_icon.webp
     - cp fastlane/metadata/android/en-US/images/phoneScreenshots/*.png public/assets/screenshots/
-    - sed -i 's|https://wjust4435.github.io/rental_manager/|https://rental-manager-ab0a02.gitlab.io/|g' public/index.html public/robots.txt public/sitemap.xml
   artifacts:
     paths:
       - public
