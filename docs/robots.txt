@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://wjust4435.github.io/rental_manager/sitemap.xml

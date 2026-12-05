@@ -12,7 +12,7 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 - **App Version:** `2.8.10`
 - **Database Schema:** `v45`
 - **Platform:** Android (Flutter)
-- **Showcase Website:** [GitHub Pages](https://wjust4435.github.io/rental_manager/) • [GitLab Pages](https://wjust4435.gitlab.io/rental_manager/)
+- **Showcase Website:** [GitHub Pages](https://wjust4435.github.io/rental_manager/) • [GitLab Pages](https://rental-manager-ab0a02.gitlab.io/)
 
 ---
 
