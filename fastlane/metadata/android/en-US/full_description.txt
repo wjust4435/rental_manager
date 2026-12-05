@@ -1,13 +1,12 @@
-Rental Manager is an offline-first app to manage your entire rental business without any internet dependency.
+Rental Manager is an offline-first app to manage your entire rental business locally with no cloud dependency or account sign-up.
 
 Features:
-* Manage customers with full contact details and rental history
-* Create orders and generate proforma and final invoice PDFs
-* Track inventory items, quantities, and availability
-* Payment Ledger to view outstanding balances per customer
-* Payment History with payment and refund records
-* Business profile configuration for invoices
-* Local backup and restore support
-* Customizable settings: theme, compact cards, date/time format, and notifications
+* Manage customers and suppliers with full contact details and history
+* Create rental orders and purchase orders, and generate A4 and 57mm thermal PDFs
+* Track inventory items, quantities, availability, and depreciation
+* Unified A/R & A/P Payment Ledger and Payment History
+* Multi-business accounts with per-business region, currency, tax, and bank details
+* Local .zip backup and restore with SHA-256 media integrity checks
+* Customizable settings: theme, compact cards, number/date/time format, and local alerts
 
-Designed for small businesses that rent any type of items and need simple, reliable, fully offline record keeping.
+Designed for small businesses that rent any type of items and want private, reliable on-device record keeping (optional internet use is limited strictly to manual in-app update checks).

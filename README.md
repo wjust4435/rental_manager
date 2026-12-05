@@ -10,7 +10,7 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ## Current Version
 
 - **App Version:** `2.8.7`
-- **Database Schema:** `v41`
+- **Database Schema:** `v45`
 - **Platform:** Android (Flutter)
 
 ---
@@ -28,7 +28,7 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 Real-time metrics (total items, active rental items & invoice counts, returned items, customers), **Receivables (A/R)** & **Payables (A/P)** summary cards, customizable Quick Actions (up to 6 shortcuts including `New Rental` and `New PO`), order-grouped overdue rental alerts, and Top 5 customers by revenue.
 
 ### 🏢 Multi-Business Management
-Account switcher, separate databases per business, verified business logo, tax configuration (GST/VAT/Sales Tax), UPI QR code generation, fiscal year setup.
+Account switcher, separate databases per business, verified business logo, per-business **Country / Region**, **Currency Symbol**, tax configuration (GST/VAT/Sales Tax/Consumption Tax), global **Bank Account Details** (IFSC / Routing / Sort Code / BSB / IBAN / SWIFT), conditional **UPI QR** (India) or **Payment Link QR** (Global), fiscal year setup.
 
 ### 📦 Inventory
 Item tracking with categories, supplier linking, item-wise default tax rates, HSN/tax codes, daily/monthly billing units, availability checks, depreciation tracking, maintenance logs, search & filter.
@@ -40,17 +40,17 @@ Unified Customers & Suppliers directory, auto-generated Customer IDs (`C0001`, e
 Multi-item orders, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, order cancellation, automatic inventory restoration.
 
 ### 💰 Payments & Ledgers
-**Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, payment & refund recording, discounts, bad debt write-offs.  
-**History Tab:** Complete transaction log for both customers and vendors, payment method tracking, timestamp display, search & filter.
+**Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, configurable underpayment tolerance auto-clear, discounts, bad debt write-offs.  
+**History Tab:** Complete transaction log for both customers and vendors, batch payment & reference tags (`PAY`/`VPAY`), payment method tracking, timestamp display, search & filter.
 
 ### 📋 POs & Bills
 Supplier Purchase Orders & Vendor Bills, pending PO vs received Vendor Bill workflow, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct`), vendor payment logs, inventory integration, PO cancellation, attachments.
 
 ### 📈 Financial Reports
-- **P&L Statement:** Gross revenue, EBITDA, depreciation (SLM/WDV), bad debt, net profit
-- **A/R & A/P Aging Summary:** Receivables and Payables by aging buckets (Current, 1-30, 31-60, 61-90, 90+ days)
-- **Tax Liability:** Fiscal year output tax vs PO Input Tax Credit (ITC), slab-wise breakdown
-- **Inventory Valuation:** Acquisition cost, book value, accumulated depreciation
+- **P&L Statement:** Gross revenue, penalties, discounts, bad debt, expenses, net profit
+- **A/R & A/P Aging Summary:** Receivables and Payables by aging buckets (0-30, 31-60, 61-90, 90+ days)
+- **Tax Liability:** Fiscal year output tax vs received Vendor Bill Input Tax Credit (ITC), slab-wise breakdown
+- **Asset Valuation & ROI:** Fleet capital cost, book value, accumulated depreciation (SLM/WDV), and equipment ROI %
 
 ### 💸 Expense & Revenue Tracking
 Operating expenses & non-operational income with categories, payment methods, vendor association, affects P&L calculations.
@@ -67,10 +67,10 @@ Overdue rental alerts, pending payment reminders, daily summary digest (fires on
 
 ### ⚙️ Settings
 **Appearance:** Light/Dark/System theme, 3 app icon variants (`icon2` default), UI density (`Compact` default / `Comfortable`), font size, font style (`IBM Plex Sans Condensed` / `Roboto`).  
-**Business:** Currency symbol, overdue threshold, Customer Auto-ID & Supplier Auto-ID prefixes/sequences, PDF signature toggles, Logo on 57mm Thermal toggle, invoice editing permissions.  
+**Business:** Shortcut to per-business Region, Currency & Bank details, overdue threshold, underpayment tolerance, Customer Auto-ID & Supplier Auto-ID prefixes/sequences, PDF signature toggles, Logo on 57mm Thermal toggle, invoice editing permissions.  
 **Dashboard:** Top customers toggle, payment timestamp toggle.  
-**Regional:** Date format, time format (12h/24h), language (English).  
-**About:** Manual Check for Updates (GitHub & GitLab releases).
+**Regional:** Number grouping format (Match Business Region / Indian / International / European), date format, time format (12h/24h).  
+**About:** Manual Check for Updates (GitHub & GitLab releases), Privacy & Terms.
 
 ### 💾 Backup & Restore & Media Integrity
 Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 verified attachments + integrity manifest), legacy `.db` restore support, and attachment integrity diagnostics.
@@ -96,9 +96,9 @@ Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 
 
 ## Offline & Privacy
 
-- **Offline-First:** All business data is stored locally in SQLite on device (`INTERNET` permission is used only when manually tapping *Check for Updates*)
-- **No Telemetry:** No external analytics or background data uploads
-- **User Control:** Manual backup/restore only
+- **Offline-First:** All business data is stored locally in SQLite on device (`INTERNET` permission is used solely when you manually tap *Check for Updates* to query public GitHub/GitLab release APIs; no business data is ever transmitted)
+- **No Telemetry:** No external analytics, cloud sync, or background uploads
+- **User Control:** Manual backup/restore and full local data control — see [PRIVACY.md](PRIVACY.md) for Privacy Policy & Terms
 
 ---
 
