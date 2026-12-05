@@ -69,7 +69,7 @@ pages:
   script:
     - mkdir -p public/assets/screenshots
     - cp -r docs/* public/
-    - cp assets/icon/app_icon.png public/assets/app_icon.png
+    - cp android/app/src/main/res/mipmap-xxxhdpi/icon2.webp public/assets/app_icon.webp
     - cp fastlane/metadata/android/en-US/images/phoneScreenshots/*.png public/assets/screenshots/
   artifacts:
     paths:

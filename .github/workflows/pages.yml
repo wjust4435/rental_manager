@@ -7,7 +7,7 @@ on:
     paths:
       - 'docs/**'
       - 'fastlane/metadata/android/en-US/images/phoneScreenshots/**'
-      - 'assets/icon/app_icon.png'
+      - 'android/app/src/main/res/mipmap-xxxhdpi/icon2.webp'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -31,7 +31,7 @@ jobs:
         run: |
           mkdir -p _site/assets/screenshots
           cp -r docs/* _site/
-          cp assets/icon/app_icon.png _site/assets/app_icon.png
+          cp android/app/src/main/res/mipmap-xxxhdpi/icon2.webp _site/assets/app_icon.webp
           cp fastlane/metadata/android/en-US/images/phoneScreenshots/*.png _site/assets/screenshots/
           touch _site/.nojekyll
 
