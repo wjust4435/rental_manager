@@ -34,7 +34,7 @@ import 'package:image/image.dart' as img;
 import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.8.9';
+const String kAppVersion = '2.8.10';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -947,6 +947,36 @@ class DatabaseHelper {
       await DemoBusinessSeeder.seedDatabase(db, mediaDir);
     }
     await getBusinessInfo();
+  }
+
+  static Future<bool> deleteBusinessAccount(String dbFileName) async {
+    if (dbFileName == DemoBusinessSeeder.dbFileName) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final currentActive = prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
+    if (dbFileName == currentActive) return false;
+
+    final accounts = (prefs.getStringList('registered_accounts') ?? ['rental_manager_v1.db'])
+        .where((f) => f != DemoBusinessSeeder.dbFileName)
+        .toList();
+    if (accounts.isEmpty) accounts.add('rental_manager_v1.db');
+    if (accounts.length <= 1) return false;
+
+    final docs = await getApplicationDocumentsDirectory();
+    for (final suffix in ['', '-wal', '-shm', '-journal']) {
+      final f = File('${docs.path}/$dbFileName$suffix');
+      if (await f.exists()) {
+        try { await f.delete(); } catch (_) {}
+      }
+    }
+    final mediaDir = Directory('${docs.path}/media/${_dbMediaKey(dbFileName)}');
+    if (await mediaDir.exists()) {
+      try { await mediaDir.delete(recursive: true); } catch (_) {}
+    }
+
+    accounts.remove(dbFileName);
+    await prefs.setStringList('registered_accounts', accounts);
+    await prefs.remove('display_name_$dbFileName');
+    return true;
   }
 
   static Future<void> closeDatabase() async {
@@ -6223,137 +6253,180 @@ class _MainShellState extends State<MainShell> {
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Switch Business A/C'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Select an account to load its inventory and ledgers.', style: TextStyle(fontSize: 12)),
-                const SizedBox(height: 10),
-                ...accountFiles.map((fileName) {
-                  final String cachedName = prefs.getString('display_name_$fileName') ?? '';
-                  final String displayName = cachedName.isNotEmpty
-                      ? cachedName
-                      : fileName.replaceAll('.db', '').replaceAll('_', ' ').replaceAll('v1', '').replaceAll('v3', '').trim().toUpperCase();
-
-                  return ListTile(
-                    leading: Icon(Icons.account_balance, color: fileName == currentActive ? Theme.of(ctx).colorScheme.primary : Theme.of(ctx).textTheme.bodySmall?.color),
-                    title: Text(displayName),
-                    subtitle: fileName == currentActive ? const Text('Active', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)) : null,
-                    onTap: fileName == currentActive ? null : () async {
-                      await DatabaseHelper.closeDatabase();
-                      await prefs.setString('active_db_file', fileName);
-                      await DatabaseHelper.getBusinessInfo();
-
-                      if (!ctx.mounted) return;
-                      Navigator.of(ctx).pop();
-
-                      if (!mounted) return;
-                      Navigator.of(context).pushAndRemoveUntil(
-                        MaterialPageRoute(builder: (context) => const MainShell()),
-                            (route) => false,
-                      );
-                    },
-                  );
-                }),
-                const Divider(),
-                ListTile(
-                  leading: Icon(Icons.science_rounded, color: isDemoActive ? Theme.of(ctx).colorScheme.primary : Colors.amber),
-                  title: Row(
-                    children: [
-                      const Flexible(child: Text('DEMO BUSINESS', overflow: TextOverflow.ellipsis)),
-                      AppUI.tag('SANDBOX', Colors.amber, fontSize: 9.5, radius: 4, margin: const EdgeInsets.only(left: 6)),
-                    ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Switch Business A/C'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Tap an account to load its ledgers. Press and hold another account to delete it.',
+                    style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color),
                   ),
-                  subtitle: Text(
-                    isDemoActive ? 'Active (isolated sandbox)' : 'Explore all app features with sample data',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: isDemoActive ? Colors.green : Theme.of(ctx).textTheme.bodySmall?.color,
-                      fontWeight: isDemoActive ? FontWeight.bold : null,
-                    ),
-                  ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.restart_alt_rounded, size: 20),
-                    tooltip: 'Reset Demo Data',
-                    onPressed: () async {
-                      final ok = await _confirmDialog(
-                        ctx,
-                        title: 'Reset Demo Data',
-                        message: 'Restore DEMO BUSINESS back to its fresh sample dataset with up-to-date dates? Your personal business accounts will not be affected.',
-                        confirmLabel: 'Reset',
-                      );
-                      if (!ok) return;
-                      await DatabaseHelper.loadOrResetDemoBusiness(reset: true);
-                      if (!ctx.mounted) return;
-                      Navigator.of(ctx).pop();
-                      if (!mounted) return;
-                      Navigator.of(context).pushAndRemoveUntil(
-                        MaterialPageRoute(builder: (context) => const MainShell()),
-                            (route) => false,
-                      );
-                    },
-                  ),
-                  onTap: isDemoActive ? null : () async {
-                    await DatabaseHelper.loadOrResetDemoBusiness(reset: false);
-                    if (!ctx.mounted) return;
-                    Navigator.of(ctx).pop();
-                    if (!mounted) return;
-                    Navigator.of(context).pushAndRemoveUntil(
-                      MaterialPageRoute(builder: (context) => const MainShell()),
-                          (route) => false,
-                    );
-                  },
-                ),
-                const Divider(),
-                ListTile(
-                  leading: const Icon(Icons.add_business, color: Colors.blue),
-                  title: const Text('Add New Business'),
-                  onTap: () async {
-                    final nameC = TextEditingController();
-                    final newName = await showDialog<String>(
-                      context: context,
-                      builder: (d) => AlertDialog(
-                        title: const Text('New Business Name'),
-                        content: TextField(controller: nameC, decoration: const InputDecoration(hintText: 'e.g. South Branch')),
-                        actions: [
-                          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
-                          ElevatedButton(onPressed: () => Navigator.pop(d, nameC.text.trim()), child: const Text('Create')),
-                        ],
-                      ),
-                    );
-                    if (!mounted) return;
-                    if (newName != null && newName.isNotEmpty) {
-                      final newFile = '${newName.replaceAll(' ', '_').toLowerCase()}.db';
-                      if (newFile != DemoBusinessSeeder.dbFileName && !accountFiles.contains(newFile)) {
-                        accountFiles.add(newFile);
-                        await prefs.setStringList('registered_accounts', accountFiles);
-                        await prefs.setString('display_name_$newFile', newName);
+                  const SizedBox(height: 10),
+                  ...accountFiles.map((fileName) {
+                    final String cachedName = prefs.getString('display_name_$fileName') ?? '';
+                    final String displayName = cachedName.isNotEmpty
+                        ? cachedName
+                        : fileName.replaceAll('.db', '').replaceAll('_', ' ').replaceAll('v1', '').replaceAll('v3', '').trim().toUpperCase();
+                    final bool isActive = fileName == currentActive;
+
+                    return ListTile(
+                      leading: Icon(Icons.account_balance, color: isActive ? Theme.of(ctx).colorScheme.primary : Theme.of(ctx).textTheme.bodySmall?.color),
+                      title: Text(displayName),
+                      subtitle: isActive ? const Text('Active', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)) : null,
+                      onTap: isActive ? null : () async {
                         await DatabaseHelper.closeDatabase();
-                        await prefs.setString('active_db_file', newFile);
+                        await prefs.setString('active_db_file', fileName);
                         await DatabaseHelper.getBusinessInfo();
 
                         if (!ctx.mounted) return;
                         Navigator.of(ctx).pop();
 
-                        // CPA Note: Explicitly check the parent context before stack reset
                         if (!mounted) return;
                         Navigator.of(context).pushAndRemoveUntil(
                           MaterialPageRoute(builder: (context) => const MainShell()),
                               (route) => false,
                         );
+                      },
+                      onLongPress: () async {
+                        HapticFeedback.mediumImpact();
+                        if (isActive || accountFiles.length <= 1) {
+                          if (!ctx.mounted) return;
+                          await showDialog<void>(
+                            context: ctx,
+                            builder: (d) => AlertDialog(
+                              title: const Text('Cannot Delete Account'),
+                              content: Text(
+                                isActive
+                                    ? 'Switch to another business account before deleting "$displayName".'
+                                    : 'At least one personal business account must remain.',
+                              ),
+                              actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('OK'))],
+                            ),
+                          );
+                          return;
+                        }
+                        final ok = await _confirmDialog(
+                          ctx,
+                          title: 'Delete Business Account',
+                          message: 'Permanently delete "$displayName" and all of its local inventory, orders, invoices, ledgers, and attachments? This cannot be undone.',
+                          confirmLabel: 'Delete',
+                        );
+                        if (!ok) return;
+                        final deleted = await DatabaseHelper.deleteBusinessAccount(fileName);
+                        if (!deleted) return;
+                        accountFiles.remove(fileName);
+                        if (ctx.mounted) setDialogState(() {});
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Deleted "$displayName"')),
+                          );
+                        }
+                      },
+                    );
+                  }),
+                  const Divider(),
+                  ListTile(
+                    leading: Icon(Icons.science_rounded, color: isDemoActive ? Theme.of(ctx).colorScheme.primary : Colors.amber),
+                    title: Row(
+                      children: [
+                        const Flexible(child: Text('DEMO BUSINESS', overflow: TextOverflow.ellipsis)),
+                        AppUI.tag('SANDBOX', Colors.amber, fontSize: 9.5, radius: 4, margin: const EdgeInsets.only(left: 6)),
+                      ],
+                    ),
+                    subtitle: Text(
+                      isDemoActive ? 'Active (isolated sandbox)' : 'Explore all app features with sample data',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isDemoActive ? Colors.green : Theme.of(ctx).textTheme.bodySmall?.color,
+                        fontWeight: isDemoActive ? FontWeight.bold : null,
+                      ),
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.restart_alt_rounded, size: 20),
+                      tooltip: 'Reset Demo Data',
+                      onPressed: () async {
+                        final ok = await _confirmDialog(
+                          ctx,
+                          title: 'Reset Demo Data',
+                          message: 'Restore DEMO BUSINESS back to its fresh sample dataset with up-to-date dates? Your personal business accounts will not be affected.',
+                          confirmLabel: 'Reset',
+                        );
+                        if (!ok) return;
+                        await DatabaseHelper.loadOrResetDemoBusiness(reset: true);
+                        if (!ctx.mounted) return;
+                        Navigator.of(ctx).pop();
+                        if (!mounted) return;
+                        Navigator.of(context).pushAndRemoveUntil(
+                          MaterialPageRoute(builder: (context) => const MainShell()),
+                              (route) => false,
+                        );
+                      },
+                    ),
+                    onTap: isDemoActive ? null : () async {
+                      await DatabaseHelper.loadOrResetDemoBusiness(reset: false);
+                      if (!ctx.mounted) return;
+                      Navigator.of(ctx).pop();
+                      if (!mounted) return;
+                      Navigator.of(context).pushAndRemoveUntil(
+                        MaterialPageRoute(builder: (context) => const MainShell()),
+                            (route) => false,
+                      );
+                    },
+                  ),
+                  const Divider(),
+                  ListTile(
+                    leading: const Icon(Icons.add_business, color: Colors.blue),
+                    title: const Text('Add New Business'),
+                    onTap: () async {
+                      final nameC = TextEditingController();
+                      final newName = await showDialog<String>(
+                        context: context,
+                        builder: (d) => AlertDialog(
+                          title: const Text('New Business Name'),
+                          content: TextField(controller: nameC, decoration: const InputDecoration(hintText: 'e.g. South Branch')),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+                            ElevatedButton(onPressed: () => Navigator.pop(d, nameC.text.trim()), child: const Text('Create')),
+                          ],
+                        ),
+                      );
+                      AppUI.disposeAfterDialog([nameC]);
+                      if (!mounted) return;
+                      if (newName != null && newName.isNotEmpty) {
+                        final safeStem = newName.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+                        final newFile = '${safeStem.isEmpty ? 'business_${DateTime.now().millisecondsSinceEpoch}' : safeStem}.db';
+                        if (newFile != DemoBusinessSeeder.dbFileName && !accountFiles.contains(newFile)) {
+                          accountFiles.add(newFile);
+                          await prefs.setStringList('registered_accounts', accountFiles);
+                          await prefs.setString('display_name_$newFile', newName);
+                          await DatabaseHelper.closeDatabase();
+                          await prefs.setString('active_db_file', newFile);
+                          await DatabaseHelper.getBusinessInfo();
+
+                          if (!ctx.mounted) return;
+                          Navigator.of(ctx).pop();
+
+                          // CPA Note: Explicitly check the parent context before stack reset
+                          if (!mounted) return;
+                          Navigator.of(context).pushAndRemoveUntil(
+                            MaterialPageRoute(builder: (context) => const MainShell()),
+                                (route) => false,
+                          );
+                        }
                       }
-                    }
-                  },
-                ),
-              ],
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
         ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
       ),
     );
   }
@@ -6879,6 +6952,7 @@ class UniversalPOCard extends StatelessWidget {
                     ledgerType: 'Vendor Ledger (A/P)',
                     orderId: poId,
                     displayDocNumber: poNum.isNotEmpty ? poNum : null,
+                    onReturn: onReload,
                   ),
                   borderRadius: BorderRadius.circular(6),
                   child: Padding(
@@ -9059,6 +9133,7 @@ class AppUI {
     int? orderId,
     int? fallbackRentalId,
     String? displayDocNumber,
+    VoidCallback? onReturn,
   }) {
     final s = appSettingsNotifier;
     final cs = Theme.of(context).colorScheme;
@@ -9119,7 +9194,7 @@ class AppUI {
                       initialOrderId: orderId,
                       initialFallbackRentalId: fallbackRentalId,
                       initialDisplayDocNumber: displayDocNumber,
-                    )));
+                    ))).then((_) => onReturn?.call());
                   },
                 ),
               ),
@@ -9143,7 +9218,7 @@ class AppUI {
                       initialOrderId: orderId,
                       initialFallbackRentalId: fallbackRentalId,
                       initialDisplayDocNumber: displayDocNumber,
-                    )));
+                    ))).then((_) => onReturn?.call());
                   },
                 ),
               ),
@@ -10813,6 +10888,7 @@ class _HistoryTabState extends State<HistoryTab> {
       orderId: g.orderId,
       fallbackRentalId: g.orderId == null ? (g.fallbackId ?? (g.items.firstOrNull?['id'] as int?)) : null,
       displayDocNumber: displayDocNumber,
+      onReturn: _load,
     );
   }
 
@@ -10876,9 +10952,6 @@ class _HistoryTabState extends State<HistoryTab> {
                 showCustomerName: true,
                 onPdf: g.orderId != null ? () => _openInvoicePdf(g.orderId!) : null,
                 onEdit: () => _editGroup(g),
-                onSettle: (g.isFullyReturned || g.isCancelled) && !g.isSettled && (!g.isCancelled || g.balance < -0.01)
-                    ? () => TransactionDialogs.settle(context, g, _load)
-                    : null,
                 onCancel: () => _cancel(g),
                 onViewPayments: () => _openPaymentHistoryForGroup(g),
               );
@@ -12418,7 +12491,6 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                       paymentLogs: _paymentLogsByPO[poId],
                       attachmentCount: _attachmentCounts[poId] ?? 0,
                       onReload: _loadData,
-                      onSettle: () => TransactionDialogs.settlePO(context, po, _loadData),
                     );
                   },
                 ),

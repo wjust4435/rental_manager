@@ -1,1 +1,0 @@
-Offline-first Flutter Android app to manage rentals of any item type.

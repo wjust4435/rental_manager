@@ -1,0 +1,5 @@
+v2.8.10 (build 19):
+- Restored press-and-hold deletion for inactive business accounts
+- Streamlined History and Vendor Bill cards to use the ledger popup shortcut
+- Added Fastlane icon, feature graphic, and versionCode changelog metadata
+- Updated root LICENSE to full GNU GPL v3.0 and guarded F-Droid release signing

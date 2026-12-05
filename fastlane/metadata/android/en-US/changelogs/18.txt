@@ -1,0 +1,6 @@
+v2.8.9 (build 18):
+- Added isolated Demo Business sandbox for safe exploration
+- Unified A/R & A/P Document Center, Party Profiles, and Payment Ledgers
+- Added Bulk Settle (FIFO), underpayment tolerance, and ledger reversal tags
+- Added multi-business Region, Currency, Bank details, and Payment QR support
+- Added SHA-256 verified ZIP backups and attachment integrity checks

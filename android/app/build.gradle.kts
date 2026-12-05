@@ -31,23 +31,38 @@ android {
         versionName = flutter.versionName
     }
 
-    signingConfigs {
-        create("release") {
-            if (System.getenv("CI") != null) {
-                // Supports both GitHub Actions (KEYSTORE_PATH) and GitLab CI (CI_PROJECT_DIR)
-                val keystorePath = System.getenv("KEYSTORE_PATH")
-                    ?: "${System.getenv("CI_PROJECT_DIR")}/.gitlab/secure_files/rental_manager_release.jks"
+    val ciKeystorePath = System.getenv("KEYSTORE_PATH")
+        ?: System.getenv("CI_PROJECT_DIR")?.let { "$it/.gitlab/secure_files/rental_manager_release.jks" }
+    val ciKeystoreFile = ciKeystorePath?.let { file(it) }
+    val ciKeystorePassword = System.getenv("KEYSTORE_PASSWORD")
+    val ciKeyAlias = System.getenv("KEY_ALIAS")
+    val ciKeyPassword = System.getenv("KEY_PASSWORD")
+    val hasCiSigning = System.getenv("CI") != null &&
+        ciKeystoreFile != null &&
+        ciKeystoreFile.exists() &&
+        !ciKeystorePassword.isNullOrEmpty() &&
+        !ciKeyAlias.isNullOrEmpty() &&
+        !ciKeyPassword.isNullOrEmpty()
 
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
-            } else {
-                // Local Build Logic
-                val keystorePropertiesFile = rootProject.file("key.properties")
-                val keystoreProperties = Properties()
-                if (keystorePropertiesFile.exists()) {
-                    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+    val keystorePropertiesFile = rootProject.file("key.properties")
+    val keystoreProperties = Properties()
+    val hasLocalSigning = if (keystorePropertiesFile.exists()) {
+        keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+        val storePath = keystoreProperties.getProperty("storeFile")
+        !storePath.isNullOrBlank() && file(storePath).exists()
+    } else {
+        false
+    }
+
+    signingConfigs {
+        if (hasCiSigning || hasLocalSigning) {
+            create("release") {
+                if (hasCiSigning) {
+                    storeFile = ciKeystoreFile
+                    storePassword = ciKeystorePassword
+                    keyAlias = ciKeyAlias
+                    keyPassword = ciKeyPassword
+                } else {
                     storeFile = file(keystoreProperties.getProperty("storeFile"))
                     storePassword = keystoreProperties.getProperty("storePassword")
                     keyAlias = keystoreProperties.getProperty("keyAlias")
@@ -59,7 +74,9 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            if (hasCiSigning || hasLocalSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             isShrinkResources = false
         }
