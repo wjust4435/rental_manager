@@ -33,7 +33,7 @@ import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
 
 // ========Rental Manager App========
-const String kAppVersion = '2.8.7';
+const String kAppVersion = '2.8.8';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {

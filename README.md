@@ -9,7 +9,7 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `2.8.7`
+- **App Version:** `2.8.8`
 - **Database Schema:** `v45`
 - **Platform:** Android (Flutter)
 
