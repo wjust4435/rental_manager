@@ -504,11 +504,13 @@ class AppUpdateService {
     }
     if (preferredAbi.isNotEmpty) {
       for (final a in apks) {
-        if (a.name.toLowerCase().contains(preferredAbi)) return a;
+        final target = '${a.name} ${a.url}'.toLowerCase();
+        if (target.contains(preferredAbi)) return a;
       }
     }
     for (final a in apks) {
-      if (a.name.toLowerCase().contains('release') && !a.name.toLowerCase().contains('x86')) return a;
+      final target = '${a.name} ${a.url}'.toLowerCase();
+      if ((target.contains('release') || target.contains('.apk')) && !target.contains('x86')) return a;
     }
     return apks.first;
   }
