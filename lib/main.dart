@@ -34,7 +34,7 @@ import 'package:image/image.dart' as img;
 import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.8.10';
+const String kAppVersion = '2.8.11';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -734,54 +734,96 @@ class NotificationService {
           (s.notifySummary && prefs.getString('notif_summary') != today);
 
       List<RentalGroup> cachedGroups = [];
+      List<Map<String, dynamic>> cachedReceivedPOs = [];
       if (needsGroups) {
-        final allRaw = await DatabaseHelper.getAllRentals();
-        cachedGroups = groupRentalsByInvoice(allRaw);
+        final results = await Future.wait([
+          DatabaseHelper.getAllRentals(),
+          DatabaseHelper.getPurchaseOrders(isReceived: true),
+        ]);
+        cachedGroups = groupRentalsByInvoice(results[0]);
+        cachedReceivedPOs = results[1];
       }
 
       if (s.notifyOverdue && await once('overdue')) await _checkOverdue(s.overdueDays);
-      if (s.notifyPendingPayments && await once('pending')) await _checkPendingPayments(cachedGroups);
-      if (s.notifySummary && await once('summary')) await _checkSummary(s.overdueDays, cachedGroups);
+      if (s.notifyPendingPayments && await once('pending')) await _checkPendingPayments(cachedGroups, cachedReceivedPOs);
+      if (s.notifySummary && await once('summary')) await _checkSummary(s.overdueDays, cachedGroups, cachedReceivedPOs);
     });
   }
 
   static Future<void> _checkOverdue(int days) async {
-    final db     = await DatabaseHelper.getDatabase();
+    final db = await DatabaseHelper.getDatabase();
     final cutoff = DatabaseHelper.isoDate(DateTime.now().subtract(Duration(days: days)));
-    final rows   = await db.rawQuery(
+    final rentalRows = await db.rawQuery(
       "SELECT COUNT(*) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0 AND ((COALESCE(expectedReturnDate, '') != '' AND date(expectedReturnDate) < date('now', 'localtime')) OR (COALESCE(expectedReturnDate, '') = '' AND checkoutDate <= ?))",
       [cutoff],
     );
-    final count = rows.first['c'] as int? ?? 0;
-    if (count == 0) return;
-    await _show(
-      _idOverdue,
-      'Overdue Rentals',
-      '$count rental${count > 1 ? 's are' : ' is'} overdue ($days+ days). Tap to review.',
+    final poRows = await db.rawQuery(
+      "SELECT COUNT(*) as c FROM purchase_orders WHERE COALESCE(isReceived, 0) = 0 AND COALESCE(isCancelled, 0) = 0 AND COALESCE(expectedDeliveryDate, '') != '' AND date(expectedDeliveryDate) < date('now', 'localtime')",
     );
+    final rentalCount = rentalRows.first['c'] as int? ?? 0;
+    final poCount = poRows.first['c'] as int? ?? 0;
+    if (rentalCount == 0 && poCount == 0) return;
+
+    final String title;
+    final String body;
+    if (rentalCount > 0 && poCount > 0) {
+      title = 'Overdue Rentals & POs';
+      body = '$rentalCount overdue rental${rentalCount > 1 ? 's' : ''} & $poCount overdue PO deliver${poCount > 1 ? 'ies' : 'y'}. Tap to review.';
+    } else if (rentalCount > 0) {
+      title = 'Overdue Rentals';
+      body = '$rentalCount rental${rentalCount > 1 ? 's are' : ' is'} overdue ($days+ days). Tap to review.';
+    } else {
+      title = 'Overdue PO Deliveries';
+      body = '$poCount purchase order deliver${poCount > 1 ? 'ies are' : 'y is'} overdue. Tap to review.';
+    }
+    await _show(_idOverdue, title, body);
   }
 
-  static Future<void> _checkPendingPayments(List<RentalGroup> groups) async {
-    final pending = groups.where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).toList();
-    if (pending.isEmpty) return;
-    final total = pending.fold(0.0, (sum, g) => sum + g.balance);
-    await _show(
-      _idPending,
-      'Payment Pending',
-      '${pending.length} invoice${pending.length > 1 ? 's' : ''} unpaid - total due: ${formatMoney(total, decimals: 0)}.',
-    );
+  static Future<void> _checkPendingPayments(List<RentalGroup> groups, List<Map<String, dynamic>> receivedPOs) async {
+    final arPending = groups.where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).toList();
+    final apPending = receivedPOs.where((po) {
+      if ((po['isCancelled'] as int? ?? 0) == 1) return false;
+      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
+      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+      return (gt - ap) > 0.01;
+    }).toList();
+    if (arPending.isEmpty && apPending.isEmpty) return;
+
+    final arTotal = arPending.fold(0.0, (sum, g) => sum + g.balance);
+    final apTotal = apPending.fold(0.0, (sum, po) => sum + (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0)));
+
+    final String title;
+    final String body;
+    if (arPending.isNotEmpty && apPending.isNotEmpty) {
+      title = 'Pending Payments (A/R & A/P)';
+      body = 'A/R: ${arPending.length} invoice${arPending.length > 1 ? 's' : ''} (${formatMoney(arTotal, decimals: 0)})  |  A/P: ${apPending.length} bill${apPending.length > 1 ? 's' : ''} (${formatMoney(apTotal, decimals: 0)}).';
+    } else if (arPending.isNotEmpty) {
+      title = 'Payment Pending';
+      body = '${arPending.length} invoice${arPending.length > 1 ? 's' : ''} unpaid - total due: ${formatMoney(arTotal, decimals: 0)}.';
+    } else {
+      title = 'Vendor Bills Unpaid';
+      body = '${apPending.length} vendor bill${apPending.length > 1 ? 's' : ''} unpaid - total payable: ${formatMoney(apTotal, decimals: 0)}.';
+    }
+    await _show(_idPending, title, body);
   }
 
-  static Future<void> _checkSummary(int overdueDays, List<RentalGroup> groups) async {
-    final stats  = await DatabaseHelper.getDashboardStats(overdueDays: overdueDays);
+  static Future<void> _checkSummary(int overdueDays, List<RentalGroup> groups, List<Map<String, dynamic>> receivedPOs) async {
+    final stats = await DatabaseHelper.getDashboardStats(overdueDays: overdueDays);
     final active = stats['activeRentals'] ?? 0;
-    final pendingTotal = groups
+    final pendingPOs = stats['pendingPOs'] ?? 0;
+    final arPendingTotal = groups
         .where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01)
         .fold(0.0, (sum, g) => sum + g.balance);
+    final apPendingTotal = receivedPOs
+        .where((po) => (po['isCancelled'] as int? ?? 0) == 0)
+        .fold(0.0, (sum, po) {
+          final bal = ((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0);
+          return bal > 0.01 ? sum + bal : sum;
+        });
     await _show(
       _idSummary,
       'Daily Summary',
-      '$active active rental${active != 1 ? 's' : ''}  |  Pending: ${formatMoney(pendingTotal, decimals: 0)}.',
+      '$active active rental${active != 1 ? 's' : ''}${pendingPOs > 0 ? ', $pendingPOs pending PO${pendingPOs != 1 ? 's' : ''}' : ''}  |  A/R Due: ${formatMoney(arPendingTotal, decimals: 0)}${apPendingTotal > 0.01 ? '  |  A/P Due: ${formatMoney(apPendingTotal, decimals: 0)}' : ''}.',
     );
   }
 
@@ -808,47 +850,12 @@ class NotificationService {
 
 // ========Database Helper========
 class DatabaseHelper {
-  static const int _dbVersion = 45;
+  static const int _dbVersion = 49;
   static Database? _db;
   static Future<Database>? _dbFuture;
   static String _activeDbFile = 'rental_manager_v1.db';
 
   // Financial Reversal Logic for Procurement
-  static Future<void> deletePurchaseOrder(int poId) async {
-    final db = await getDatabase();
-    final filesToDelete = <File>[];
-    await db.transaction((txn) async {
-      final po = (await txn.query('purchase_orders', where: 'id = ?', whereArgs: [poId])).firstOrNull;
-      final isReceived = po == null || (po['isReceived'] as int? ?? 1) == 1;
-      final wasCancelled = po != null && (po['isCancelled'] as int? ?? 0) == 1;
-      if (!wasCancelled) {
-        final items = await txn.query('purchase_order_items', where: 'poId = ?', whereArgs: [poId]);
-        for (var item in items) {
-          final qty = item['qty'] as int? ?? 0;
-          final rec = item['receivedQty'] as int? ?? 0;
-          final dmg = item['damagedQty'] as int? ?? 0;
-          final effectiveReceived = (isReceived && rec == 0 && dmg == 0) ? qty : rec;
-          if (effectiveReceived > 0) {
-            await txn.rawUpdate('UPDATE items SET total = MAX(0, total - ?) WHERE id = ?', [effectiveReceived, item['itemId']]);
-          }
-        }
-      }
-      final attRows = await txn.query('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['purchase_order', poId]);
-      for (final a in attRows) {
-        final f = await resolveAttachmentFile(a['storedRelPath'] as String? ?? '');
-        if (f != null) filesToDelete.add(f);
-      }
-      await _ensureVendorPaymentLogsTableExists(txn);
-      await txn.delete('vendor_payment_logs', where: 'poId = ?', whereArgs: [poId]);
-      await txn.delete('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['purchase_order', poId]);
-      await txn.delete('purchase_order_items', where: 'poId = ?', whereArgs: [poId]);
-      await txn.delete('purchase_orders', where: 'id = ?', whereArgs: [poId]);
-    });
-    for (final f in filesToDelete) {
-      try { if (await f.exists()) await f.delete(); } catch (_) {}
-    }
-  }
-
   static Future<void> cancelPurchaseOrder(int poId) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
@@ -862,6 +869,21 @@ class DatabaseHelper {
           final dmg = item['damagedQty'] as int? ?? 0;
           final effectiveReceived = (isReceived && rec == 0 && dmg == 0) ? qty : rec;
           if (effectiveReceived > 0) {
+            final itemRow = (await txn.rawQuery(
+              'SELECT total, rented, COALESCE(lostQty, 0) as lostQty, name FROM items WHERE id = ?',
+              [item['itemId']],
+            )).firstOrNull;
+            if (itemRow != null) {
+              final total = itemRow['total'] as int? ?? 0;
+              final rented = itemRow['rented'] as int? ?? 0;
+              final lostQty = itemRow['lostQty'] as int? ?? 0;
+              final itemName = itemRow['name'] as String? ?? 'Item #${item['itemId']}';
+              if (total - effectiveReceived < rented + lostQty) {
+                throw Exception(
+                  'Cannot cancel PO: reversing $effectiveReceived unit(s) of "$itemName" would drop serviceable stock below $rented currently rented unit(s).',
+                );
+              }
+            }
             await txn.rawUpdate('UPDATE items SET total = MAX(0, total - ?) WHERE id = ?', [effectiveReceived, item['itemId']]);
           }
         }
@@ -879,7 +901,8 @@ class DatabaseHelper {
         method TEXT NOT NULL,
         paidAt TEXT NOT NULL,
         batchId TEXT DEFAULT '',
-        referenceNo TEXT DEFAULT ''
+        referenceNo TEXT DEFAULT '',
+        discount REAL DEFAULT 0
       )
     ''');
   }
@@ -899,7 +922,7 @@ class DatabaseHelper {
     }
 
     return await db.rawQuery('''
-          SELECT v.*, po.poNumber, po.isCancelled, c.name as supplierName,
+          SELECT v.*, po.poNumber, COALESCE(po.billNumber, '') as billNumber, po.isCancelled, c.name as supplierName,
                  (SELECT MIN(id) FROM vendor_payment_logs v2 WHERE v2.poId = v.poId) AS firstLogId
           FROM vendor_payment_logs v
           JOIN purchase_orders po ON v.poId = po.id
@@ -1019,16 +1042,16 @@ class DatabaseHelper {
             "CREATE TABLE rentals(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER, orderId INTEGER, customerId INTEGER, contractor TEXT, phone TEXT, phone2 TEXT DEFAULT '', address TEXT, advanceDeposit REAL DEFAULT 0, discount REAL DEFAULT 0, badDebt REAL DEFAULT 0, qty INTEGER, checkoutDate TEXT, rentalRate REAL DEFAULT 0, returned INTEGER DEFAULT 0, returnDate TEXT, notes TEXT DEFAULT '', isSettled INTEGER DEFAULT 0, paymentMethod TEXT DEFAULT '', penaltyFee REAL DEFAULT 0, damagedQty INTEGER DEFAULT 0, isCancelled INTEGER DEFAULT 0, invoiceNumber TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxRate REAL DEFAULT NULL, taxType TEXT DEFAULT '', taxMode TEXT DEFAULT '', taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day', expectedReturnDate TEXT DEFAULT '')"
         );
         await db.execute(
-            "CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, customerNumber TEXT DEFAULT '', name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT, notes TEXT DEFAULT '', joinedDate TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0, partyType TEXT DEFAULT 'Customer', taxRegNo TEXT DEFAULT '')"
+            "CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, customerNumber TEXT DEFAULT '', name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT, notes TEXT DEFAULT '', joinedDate TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0, partyType TEXT DEFAULT 'Customer', taxRegNo TEXT DEFAULT '', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', paymentLink TEXT DEFAULT '')"
         );
         await db.execute(
-            "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, customerId INTEGER, customerName TEXT, createdDate TEXT, proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '')"
+            "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, customerId INTEGER, customerName TEXT, createdDate TEXT, proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '', customerRefNo TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '')"
         );
         await db.execute(
-            "CREATE TABLE payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, orderId INTEGER, fallbackRentalId INTEGER, amount REAL NOT NULL, method TEXT DEFAULT '', paidAt TEXT DEFAULT '', isCleared INTEGER DEFAULT 0, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '')"
+            "CREATE TABLE payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, orderId INTEGER, fallbackRentalId INTEGER, amount REAL NOT NULL, method TEXT DEFAULT '', paidAt TEXT DEFAULT '', isCleared INTEGER DEFAULT 0, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0, isRecovery INTEGER DEFAULT 0)"
         );
         await db.execute(
-            "CREATE TABLE vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '')"
+            "CREATE TABLE vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0)"
         );
         await db.execute(
             "CREATE TABLE business_info(id INTEGER PRIMARY KEY, name TEXT DEFAULT '', phone TEXT DEFAULT '', phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', taxProfile TEXT DEFAULT 'No Tax', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '', fyStartMonth INTEGER DEFAULT 4, logoPath TEXT DEFAULT '', countryCode TEXT DEFAULT 'IN', currencySymbol TEXT DEFAULT '\\u20B9', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', paymentLink TEXT DEFAULT '')"
@@ -1046,7 +1069,7 @@ class DatabaseHelper {
             "CREATE TABLE purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive')"
         );
         await db.execute(
-            "CREATE TABLE purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '')"
+            "CREATE TABLE purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '', receivedDate TEXT DEFAULT '')"
         );
         await db.execute(
             "CREATE TABLE attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)"
@@ -1319,6 +1342,50 @@ class DatabaseHelper {
             await db.execute("ALTER TABLE purchase_orders ADD COLUMN expectedDeliveryDate TEXT DEFAULT ''");
           } catch (_) {}
         }
+
+        if (oldV < 46) {
+          try {
+            Future<void> safeAddColumn(String table, String definition) async {
+              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
+            }
+            await safeAddColumn("customers", "bankName TEXT DEFAULT ''");
+            await safeAddColumn("customers", "bankAccountName TEXT DEFAULT ''");
+            await safeAddColumn("customers", "bankAccountNo TEXT DEFAULT ''");
+            await safeAddColumn("customers", "bankCode TEXT DEFAULT ''");
+            await safeAddColumn("customers", "bankExtra TEXT DEFAULT ''");
+            await safeAddColumn("customers", "upiId TEXT DEFAULT ''");
+            await safeAddColumn("customers", "upiName TEXT DEFAULT ''");
+            await safeAddColumn("customers", "paymentLink TEXT DEFAULT ''");
+          } catch (e, st) {
+            debugPrint('Migration v46 error: $e\n$st');
+          }
+        }
+
+        if (oldV < 47) {
+          try {
+            await db.execute("ALTER TABLE purchase_order_items ADD COLUMN receivedDate TEXT DEFAULT ''");
+          } catch (_) {}
+          try {
+            await _migrateSplitPoItems(db);
+          } catch (e, st) {
+            debugPrint('Migration v47 error: $e\n$st');
+          }
+        }
+
+        if (oldV < 48) {
+          try {
+            await db.execute("ALTER TABLE orders ADD COLUMN customerRefNo TEXT DEFAULT ''");
+          } catch (_) {}
+        }
+
+        if (oldV < 49) {
+          try {
+            await db.execute("ALTER TABLE payment_logs ADD COLUMN discount REAL DEFAULT 0");
+          } catch (_) {}
+          try {
+            await db.execute("ALTER TABLE vendor_payment_logs ADD COLUMN discount REAL DEFAULT 0");
+          } catch (_) {}
+        }
       },
     );
     await _healSchema(db);
@@ -1349,9 +1416,9 @@ class DatabaseHelper {
     await db.execute("CREATE TABLE IF NOT EXISTS sequences(seqKey TEXT PRIMARY KEY, seqValue INTEGER)");
     await db.execute("CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, paymentMethod TEXT, vendor TEXT, receiptPath TEXT, notes TEXT, type TEXT DEFAULT 'Expense')");
     await db.execute("CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, vendorNumber TEXT DEFAULT '', name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)");
-    await db.execute("CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive')");
-    await db.execute("CREATE TABLE IF NOT EXISTS purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '')");
-    await db.execute("CREATE TABLE IF NOT EXISTS vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '')");
+    await db.execute("CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive')");
+    await db.execute("CREATE TABLE IF NOT EXISTS purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '', receivedDate TEXT DEFAULT '')");
+    await db.execute("CREATE TABLE IF NOT EXISTS vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0)");
     await db.execute("CREATE TABLE IF NOT EXISTS maintenance_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER NOT NULL, description TEXT NOT NULL, cost REAL NOT NULL, logDate TEXT NOT NULL, FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE)");
     await db.execute("CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)");
 
@@ -1366,6 +1433,14 @@ class DatabaseHelper {
     await safeAddColumn("customers", "partyType TEXT DEFAULT 'Customer'");
     await safeAddColumn("customers", "taxRegNo TEXT DEFAULT ''");
     await safeAddColumn("customers", "isBlacklisted INTEGER DEFAULT 0");
+    await safeAddColumn("customers", "bankName TEXT DEFAULT ''");
+    await safeAddColumn("customers", "bankAccountName TEXT DEFAULT ''");
+    await safeAddColumn("customers", "bankAccountNo TEXT DEFAULT ''");
+    await safeAddColumn("customers", "bankCode TEXT DEFAULT ''");
+    await safeAddColumn("customers", "bankExtra TEXT DEFAULT ''");
+    await safeAddColumn("customers", "upiId TEXT DEFAULT ''");
+    await safeAddColumn("customers", "upiName TEXT DEFAULT ''");
+    await safeAddColumn("customers", "paymentLink TEXT DEFAULT ''");
 
     await safeAddColumn("suppliers", "vendorNumber TEXT DEFAULT ''");
     await safeAddColumn("suppliers", "taxRegNo TEXT DEFAULT ''");
@@ -1383,6 +1458,7 @@ class DatabaseHelper {
 
     await safeAddColumn("orders", "proformaNumber TEXT DEFAULT ''");
     await safeAddColumn("orders", "invoiceNumber TEXT DEFAULT ''");
+    await safeAddColumn("orders", "customerRefNo TEXT DEFAULT ''");
     await safeAddColumn("orders", "voidedAt TEXT DEFAULT ''");
     await safeAddColumn("orders", "taxType TEXT DEFAULT 'none'");
     await safeAddColumn("orders", "taxRate REAL DEFAULT 0");
@@ -1404,10 +1480,12 @@ class DatabaseHelper {
     await safeAddColumn("purchase_order_items", "taxRate REAL DEFAULT 0");
     await safeAddColumn("purchase_order_items", "taxAmount REAL DEFAULT 0");
     await safeAddColumn("purchase_order_items", "taxCode TEXT DEFAULT ''");
+    await safeAddColumn("purchase_order_items", "receivedDate TEXT DEFAULT ''");
     try {
       await db.rawUpdate(
         "UPDATE purchase_order_items SET receivedQty = qty WHERE COALESCE(receivedQty, 0) = 0 AND COALESCE(damagedQty, 0) = 0 AND poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)",
       );
+      await _migrateSplitPoItems(db);
     } catch (_) {}
 
     await safeAddColumn("business_info", "phone2 TEXT DEFAULT ''");
@@ -1431,8 +1509,11 @@ class DatabaseHelper {
 
     await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");
+    await safeAddColumn("payment_logs", "discount REAL DEFAULT 0");
+    await safeAddColumn("payment_logs", "isRecovery INTEGER DEFAULT 0");
     await safeAddColumn("vendor_payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
+    await safeAddColumn("vendor_payment_logs", "discount REAL DEFAULT 0");
   }
 
   // --- EXPENSE TRACKING LOGIC ---
@@ -1449,6 +1530,13 @@ class DatabaseHelper {
     return db.insert('expenses', {
       'date': date, 'type': type, 'category': category, 'amount': amount, 'paymentMethod': method, 'vendor': vendor, 'notes': notes, 'receiptPath': ''
     });
+  }
+
+  static Future<int> updateExpenseRevenue(int id, String date, String type, String category, double amount, String method, String vendor, String notes) async {
+    final db = await getDatabase();
+    return db.update('expenses', {
+      'date': date, 'type': type, 'category': category, 'amount': amount, 'paymentMethod': method, 'vendor': vendor, 'notes': notes
+    }, where: 'id = ?', whereArgs: [id]);
   }
 
   static Future<int> deleteExpense(int id) async {
@@ -1530,6 +1618,7 @@ class DatabaseHelper {
       for (var item in items) {
         item['poId'] = poId;
         item['receivedQty'] = isReceived ? item['qty'] : 0;
+        item['receivedDate'] = isReceived ? (poData['receivedDate'] ?? '') : '';
         await txn.insert('purchase_order_items', item);
 
         if (isReceived) {
@@ -1556,13 +1645,94 @@ class DatabaseHelper {
     return poId;
   }
 
+  static Future<void> _migrateSplitPoItems(Database db) async {
+    await db.transaction((txn) async {
+      final legacyPartial = await txn.rawQuery('''
+        SELECT poi.*, po.receivedDate AS poReceivedDate, po.orderDate AS poOrderDate
+        FROM purchase_order_items poi
+        JOIN purchase_orders po ON po.id = poi.poId
+        WHERE (COALESCE(poi.receivedQty, 0) + COALESCE(poi.damagedQty, 0)) > 0
+          AND (COALESCE(poi.receivedQty, 0) + COALESCE(poi.damagedQty, 0)) < COALESCE(poi.qty, 0)
+      ''');
+
+      for (final row in legacyPartial) {
+        final rowId = row['id'] as int;
+        final qty = row['qty'] as int? ?? 0;
+        final rec = row['receivedQty'] as int? ?? 0;
+        final dmg = row['damagedQty'] as int? ?? 0;
+        final doneQty = rec + dmg;
+        final remQty = qty - doneQty;
+        if (doneQty <= 0 || remQty <= 0) continue;
+
+        final lineTotal = (row['lineTotal'] as num?)?.toDouble() ?? 0.0;
+        final taxAmount = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
+        final recLineTotal = qty > 0 ? double.parse((lineTotal * doneQty / qty).toStringAsFixed(2)) : 0.0;
+        final remLineTotal = double.parse((lineTotal - recLineTotal).toStringAsFixed(2));
+        final recTaxAmount = qty > 0 ? double.parse((taxAmount * doneQty / qty).toStringAsFixed(2)) : 0.0;
+        final remTaxAmount = double.parse((taxAmount - recTaxAmount).toStringAsFixed(2));
+
+        final lineRecDate = (row['receivedDate'] as String? ?? '').trim();
+        final poRecDate = (row['poReceivedDate'] as String? ?? '').trim();
+        final poOrdDate = (row['poOrderDate'] as String? ?? '').trim();
+        final effRecDate = lineRecDate.isNotEmpty
+            ? lineRecDate
+            : (poRecDate.isNotEmpty ? poRecDate : poOrdDate);
+
+        await txn.insert('purchase_order_items', {
+          'poId': row['poId'],
+          'itemId': row['itemId'],
+          'qty': doneQty,
+          'receivedQty': rec,
+          'damagedQty': dmg,
+          'unitCost': row['unitCost'],
+          'lineTotal': recLineTotal,
+          'taxRate': row['taxRate'] ?? 0.0,
+          'taxAmount': recTaxAmount,
+          'taxCode': row['taxCode'] ?? '',
+          'receivedDate': effRecDate,
+        });
+
+        await txn.update(
+          'purchase_order_items',
+          {
+            'qty': remQty,
+            'receivedQty': 0,
+            'damagedQty': 0,
+            'lineTotal': remLineTotal,
+            'taxAmount': remTaxAmount,
+            'receivedDate': '',
+          },
+          where: 'id = ?',
+          whereArgs: [rowId],
+        );
+      }
+
+      await txn.rawUpdate('''
+        UPDATE purchase_order_items
+        SET receivedDate = COALESCE(
+          (SELECT CASE WHEN COALESCE(receivedDate, '') != '' THEN receivedDate ELSE orderDate END FROM purchase_orders WHERE id = purchase_order_items.poId),
+          ''
+        )
+        WHERE COALESCE(receivedDate, '') = ''
+          AND (
+            (COALESCE(receivedQty, 0) + COALESCE(damagedQty, 0)) >= COALESCE(qty, 0)
+            OR poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)
+          )
+      ''');
+    });
+  }
+
   static Future<void> receivePOItemsPartial(int poId, List<Map<String, dynamic>> receipts, String receivedDate, {String billNumber = ''}) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
       final po = (await txn.query('purchase_orders', where: 'id = ?', whereArgs: [poId])).firstOrNull;
       if (po == null) return;
 
-      double totalDeduction = 0.0;
+      final bool isInclusive = (po['taxMode'] as String? ?? 'exclusive').toLowerCase() == 'inclusive';
+      double totalGrossDeduction = 0.0;
+      double totalBaseDeduction = 0.0;
+      double totalTaxDeduction = 0.0;
+      double totalCommercialDiscount = 0.0;
 
       for (final r in receipts) {
         final item = r['item'] as Map<String, dynamic>;
@@ -1574,12 +1744,83 @@ class DatabaseHelper {
 
         final itemId = item['itemId'] as int;
         final poItemId = item['id'] as int;
-        totalDeduction += deduction;
 
-        await txn.rawUpdate(
-          'UPDATE purchase_order_items SET receivedQty = COALESCE(receivedQty, 0) + ?, damagedQty = COALESCE(damagedQty, 0) + ? WHERE id = ?',
-          [acceptedQty, damagedQty, poItemId],
-        );
+        final row = (await txn.query('purchase_order_items', where: 'id = ?', whereArgs: [poItemId])).firstOrNull;
+        if (row == null) continue;
+
+        final rowQty = row['qty'] as int? ?? 0;
+        final oldRec = row['receivedQty'] as int? ?? 0;
+        final oldDmg = row['damagedQty'] as int? ?? 0;
+        final pendingQty = (rowQty - oldRec - oldDmg).clamp(0, rowQty);
+        final totalActionQty = acceptedQty + damagedQty;
+
+        int targetPoiId = poItemId;
+        double targetLineTax = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
+
+        if (totalActionQty >= pendingQty) {
+          await txn.rawUpdate(
+            'UPDATE purchase_order_items SET receivedQty = COALESCE(receivedQty, 0) + ?, damagedQty = COALESCE(damagedQty, 0) + ?, receivedDate = ? WHERE id = ?',
+            [acceptedQty, damagedQty, receivedDate, poItemId],
+          );
+        } else if (totalActionQty > 0) {
+          final rowLineTotal = (row['lineTotal'] as num?)?.toDouble() ?? 0.0;
+          final rowTaxAmount = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
+          final recLineTotal = rowQty > 0
+              ? double.parse((rowLineTotal * totalActionQty / rowQty).toStringAsFixed(2))
+              : 0.0;
+          final remLineTotal = double.parse((rowLineTotal - recLineTotal).toStringAsFixed(2));
+          final recTaxAmount = rowQty > 0
+              ? double.parse((rowTaxAmount * totalActionQty / rowQty).toStringAsFixed(2))
+              : 0.0;
+          final remTaxAmount = double.parse((rowTaxAmount - recTaxAmount).toStringAsFixed(2));
+
+          targetPoiId = await txn.insert('purchase_order_items', {
+            'poId': poId,
+            'itemId': itemId,
+            'qty': totalActionQty,
+            'receivedQty': acceptedQty,
+            'damagedQty': damagedQty,
+            'unitCost': row['unitCost'],
+            'lineTotal': recLineTotal,
+            'taxRate': row['taxRate'] ?? 0.0,
+            'taxAmount': recTaxAmount,
+            'taxCode': row['taxCode'] ?? '',
+            'receivedDate': receivedDate,
+          });
+          targetLineTax = recTaxAmount;
+
+          await txn.update(
+            'purchase_order_items',
+            {
+              'qty': rowQty - totalActionQty,
+              'lineTotal': remLineTotal,
+              'taxAmount': remTaxAmount,
+            },
+            where: 'id = ?',
+            whereArgs: [poItemId],
+          );
+        }
+
+        if (deduction > 0) {
+          if (damagedQty > 0) {
+            final rate = (row['taxRate'] as num?)?.toDouble() ?? 0.0;
+            final rawTaxRev = rate > 0
+                ? double.parse((deduction - (deduction / (1.0 + rate / 100.0))).toStringAsFixed(2))
+                : 0.0;
+            final taxRev = rawTaxRev.clamp(0.0, targetLineTax);
+            final baseRev = double.parse((deduction - taxRev).toStringAsFixed(2));
+            final lineDrop = isInclusive ? deduction : baseRev;
+            await txn.rawUpdate(
+              'UPDATE purchase_order_items SET lineTotal = MAX(0, COALESCE(lineTotal, 0) - ?), taxAmount = MAX(0, COALESCE(taxAmount, 0) - ?) WHERE id = ?',
+              [lineDrop, taxRev, targetPoiId],
+            );
+            totalGrossDeduction += deduction;
+            totalBaseDeduction += baseRev;
+            totalTaxDeduction += taxRev;
+          } else {
+            totalCommercialDiscount += deduction;
+          }
+        }
 
         if (acceptedQty > 0) {
           await txn.rawUpdate(
@@ -1602,10 +1843,16 @@ class DatabaseHelper {
         }
       }
 
-      if (totalDeduction > 0) {
+      if (totalGrossDeduction > 0 || totalCommercialDiscount > 0) {
         await txn.rawUpdate(
-          'UPDATE purchase_orders SET discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
-          [totalDeduction, totalDeduction, poId],
+          'UPDATE purchase_orders SET subtotal = MAX(0, COALESCE(subtotal, 0) - ?), taxAmount = MAX(0, COALESCE(taxAmount, 0) - ?), discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
+          [
+            totalBaseDeduction,
+            totalTaxDeduction,
+            totalCommercialDiscount,
+            totalGrossDeduction + totalCommercialDiscount,
+            poId,
+          ],
         );
       }
 
@@ -1632,6 +1879,12 @@ class DatabaseHelper {
     });
   }
 
+  static const String _poItemsSummarySql = '''
+               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, ''), '^') 
+                FROM purchase_order_items poi 
+                LEFT JOIN items i ON poi.itemId = i.id 
+                WHERE poi.poId = po.id) as itemsSummary''';
+
   static Future<List<Map<String, dynamic>>> getPurchaseOrders({bool? isReceived}) async {
     final db = await getDatabase();
     await _ensureVendorPaymentLogsTableExists(db);
@@ -1649,10 +1902,7 @@ class DatabaseHelper {
                COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), 'Unknown Supplier') as supplierName, 
                COALESCE(c.phone, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone, 
                COALESCE(c.phone2, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone2,
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0), '^') 
-                FROM purchase_order_items poi 
-                LEFT JOIN items i ON poi.itemId = i.id 
-                WHERE poi.poId = po.id) as itemsSummary
+$_poItemsSummarySql
         FROM purchase_orders po 
         LEFT JOIN customers c ON po.supplierId = c.id 
         $whereClause
@@ -1663,19 +1913,23 @@ class DatabaseHelper {
   // ------------------------------------------
   // ACCOUNTS PAYABLE (A/P) LEDGER
   // ------------------------------------------
-  static Future<void> recordPOPayment(int poId, double amount, String method, String date, String poNumber, String supplierName, {double discountAmount = 0.0, String batchId = '', String referenceNo = ''}) async {
+  static Future<int?> recordPOPayment(int poId, double amount, String method, String date, String poNumber, String supplierName, {double discountAmount = 0.0, String batchId = '', String referenceNo = ''}) async {
     final db = await getDatabase();
-    await db.transaction((txn) async {
-      if (amount.abs() > 0.0001) {
-        await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
+    return db.transaction((txn) async {
+      int? insertedLogId;
+      if (amount.abs() > 0.0001 || discountAmount > 0.0001) {
+        if (amount.abs() > 0.0001) {
+          await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
+        }
         await _ensureVendorPaymentLogsTableExists(txn);
-        await txn.insert('vendor_payment_logs', {
+        insertedLogId = await txn.insert('vendor_payment_logs', {
           'poId': poId,
           'amount': amount,
           'method': method,
           'paidAt': date,
           'batchId': batchId,
           'referenceNo': referenceNo,
+          'discount': discountAmount > 0.0001 ? discountAmount : 0.0,
         });
       }
       if (discountAmount > 0.0001) {
@@ -1684,10 +1938,11 @@ class DatabaseHelper {
           [discountAmount, discountAmount, poId],
         );
       }
+      return insertedLogId;
     });
   }
 
-  static Future<String> recordBulkPOPayment({
+  static Future<({String batchId, List<int> logIds})> recordBulkPOPayment({
     required List<Map<String, dynamic>> allocations,
     required String method,
     required String paidAt,
@@ -1701,6 +1956,7 @@ class DatabaseHelper {
       final dt = _safeParseDate(paidAt) ?? DateTime.now();
       final fyPrefix = getFiscalYear(dt, fyStartMonth);
       final batchId = await generateNextSequence(txn, 'VPAY', fyPrefix);
+      final logIds = <int>[];
 
       for (final alloc in allocations) {
         final poId = alloc['poId'] as int;
@@ -1710,15 +1966,17 @@ class DatabaseHelper {
 
         if (amount.abs() > 0.0001) {
           await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
-          await txn.insert('vendor_payment_logs', {
-            'poId': poId,
-            'amount': amount,
-            'method': method,
-            'paidAt': paidAt,
-            'batchId': batchId,
-            'referenceNo': referenceNo,
-          });
         }
+        final id = await txn.insert('vendor_payment_logs', {
+          'poId': poId,
+          'amount': amount,
+          'method': method,
+          'paidAt': paidAt,
+          'batchId': batchId,
+          'referenceNo': referenceNo,
+          'discount': disc > 0.0001 ? disc : 0.0,
+        });
+        logIds.add(id);
         if (disc > 0.0001) {
           await txn.rawUpdate(
             'UPDATE purchase_orders SET discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
@@ -1726,13 +1984,14 @@ class DatabaseHelper {
           );
         }
       }
-      return batchId;
+      return (batchId: batchId, logIds: logIds);
     });
   }
 
   static Future<int> deleteVendorPaymentLog(int logId, {bool deleteWholeBatch = false}) async {
     final db = await getDatabase();
-    return db.transaction((txn) async {
+    final relPathsToDelete = <String>[];
+    final deletedCount = await db.transaction((txn) async {
       await _ensureVendorPaymentLogsTableExists(txn);
       final target = (await txn.query('vendor_payment_logs', where: 'id = ?', whereArgs: [logId])).firstOrNull;
       if (target == null) return 0;
@@ -1742,25 +2001,46 @@ class DatabaseHelper {
           ? await txn.query('vendor_payment_logs', where: 'batchId = ?', whereArgs: [batchId])
           : [target];
 
-      final Map<int, double> byPo = {};
+      final Map<int, ({double amt, double disc})> byPo = {};
       for (final row in logsToDelete) {
         final poId = row['poId'] as int;
         final amt = (row['amount'] as num?)?.toDouble() ?? 0.0;
-        byPo[poId] = (byPo[poId] ?? 0.0) + amt;
+        final disc = (row['discount'] as num?)?.toDouble() ?? 0.0;
+        final prev = byPo[poId];
+        byPo[poId] = (amt: (prev?.amt ?? 0.0) + amt, disc: (prev?.disc ?? 0.0) + disc);
       }
 
       final ids = logsToDelete.map((r) => r['id'] as int).toList();
       final placeholders = List.filled(ids.length, '?').join(',');
+      final attRows = await txn.rawQuery(
+        'SELECT storedRelPath FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
+        ['vendor_payment_log', ...ids],
+      );
+      for (final a in attRows) {
+        final rel = a['storedRelPath'] as String? ?? '';
+        if (rel.isNotEmpty) relPathsToDelete.add(rel);
+      }
+      await txn.rawDelete(
+        'DELETE FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
+        ['vendor_payment_log', ...ids],
+      );
       await txn.rawDelete('DELETE FROM vendor_payment_logs WHERE id IN ($placeholders)', ids);
 
       for (final e in byPo.entries) {
         await txn.rawUpdate(
-          'UPDATE purchase_orders SET amountPaid = COALESCE(amountPaid, 0) - ? WHERE id = ?',
-          [e.value, e.key],
+          'UPDATE purchase_orders SET amountPaid = COALESCE(amountPaid, 0) - ?, discount = MAX(0, COALESCE(discount, 0) - ?), grandTotal = COALESCE(grandTotal, 0) + ? WHERE id = ?',
+          [e.value.amt, e.value.disc, e.value.disc, e.key],
         );
       }
       return ids.length;
     });
+    for (final rel in relPathsToDelete) {
+      final f = await resolveAttachmentFile(rel);
+      if (f != null) {
+        try { if (await f.exists()) await f.delete(); } catch (_) {}
+      }
+    }
+    return deletedCount;
   }
 
   static Future<void> writeOffBadDebt(int firstId, double amount, List<int> allIds) async {
@@ -1775,25 +2055,24 @@ class DatabaseHelper {
     });
   }
 
-  static Future<void> recoverBadDebt(int firstId, double amount, String method, List<int> allIds, bool isFullyRecovered, {String? paidAt}) async {
+  static Future<int> recoverBadDebt(int firstId, double amount, String method, {String? paidAt, String referenceNo = ''}) async {
     final db = await getDatabase();
-    await db.transaction((txn) async {
+    return db.transaction((txn) async {
       final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
       final orderId = head?['orderId'] as int?;
       // Recovery is recorded as a normal incoming payment log entry.
-      await txn.insert('payment_logs', {
+      final logId = await txn.insert('payment_logs', {
         'orderId': orderId,
         'fallbackRentalId': orderId == null ? firstId : null,
         'amount': amount,
         'method': method,
         'paidAt': paidAt ?? DateTime.now().toIso8601String(),
+        'referenceNo': referenceNo,
+        'isRecovery': 1,
       });
       await txn.rawUpdate('UPDATE rentals SET badDebt=MAX(0, badDebt-?), advanceDeposit=advanceDeposit+? WHERE id=?', [amount, amount, firstId]);
-      if (isFullyRecovered) {
-        for (final id in allIds) {
-          await txn.rawUpdate('UPDATE rentals SET isSettled=1 WHERE id=?', [id]);
-        }
-      }
+      await _syncGroupSettlement(txn, orderId: orderId, rentalId: firstId);
+      return logId;
     });
   }
 
@@ -1847,7 +2126,7 @@ class DatabaseHelper {
         .toList()
       ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
 
-    final pos = await db.query('purchase_orders', where: 'COALESCE(isCancelled, 0) = 0');
+    final pos = await db.query('purchase_orders', where: 'COALESCE(isCancelled, 0) = 0 AND COALESCE(isReceived, 1) = 1');
     double pendingPayables = 0.0;
     for (final po in pos) {
       final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
@@ -1944,6 +2223,7 @@ class DatabaseHelper {
       group.address,
       group.proformaNumber,
       group.invoiceNumber,
+      group.customerRefNo,
       if (groupId != null) groupId.toString(),
       ...group.items.map((i) => i['orderCustomerName'] as String? ?? ''),
     ];
@@ -1970,7 +2250,7 @@ class DatabaseHelper {
     // Pull once, then apply business rules in Dart to keep search behavior deterministic.
     final lines = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, COALESCE(orders.customerName, '') as orderCustomerName, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, "
+          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
           "CASE WHEN (rentals.phone2 IS NULL OR rentals.phone2 = '') THEN COALESCE(customers.phone2, '') ELSE rentals.phone2 END as phone2 "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
@@ -2100,9 +2380,9 @@ class DatabaseHelper {
     return {
       'items': q(await db.rawQuery('SELECT COUNT(*) as c FROM items')),
       'activeRentals': q(await db.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0')),
-      'activeOrders': q(await db.rawQuery('SELECT COUNT(DISTINCT orderId) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0')),
+      'activeOrders': q(await db.rawQuery("SELECT COUNT(DISTINCT COALESCE('o:' || orderId, 'r:' || id)) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0")),
       'returned': q(await db.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE returned=1 AND COALESCE(isCancelled, 0) = 0')),
-      'returnedOrders': q(await db.rawQuery('SELECT COUNT(DISTINCT orderId) as c FROM rentals WHERE returned=1 AND COALESCE(isCancelled, 0) = 0')),
+      'returnedOrders': q(await db.rawQuery("SELECT COUNT(DISTINCT COALESCE('o:' || orderId, 'r:' || id)) as c FROM rentals WHERE returned=1 AND COALESCE(isCancelled, 0) = 0")),
       'customers': q(await db.rawQuery("SELECT COUNT(*) as c FROM customers WHERE partyType = 'Customer'")),
       'overdue': q(await db.rawQuery(
         "SELECT COUNT(*) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0 AND ((COALESCE(expectedReturnDate, '') != '' AND date(expectedReturnDate) < date('now', 'localtime')) OR (COALESCE(expectedReturnDate, '') = '' AND checkoutDate <= ?))",
@@ -2110,6 +2390,9 @@ class DatabaseHelper {
       )),
       'overduePOs': q(await db.rawQuery(
         "SELECT COUNT(*) as c FROM purchase_orders WHERE COALESCE(isReceived, 0) = 0 AND COALESCE(isCancelled, 0) = 0 AND COALESCE(expectedDeliveryDate, '') != '' AND date(expectedDeliveryDate) < date('now', 'localtime')",
+      )),
+      'pendingPOs': q(await db.rawQuery(
+        "SELECT COUNT(*) as c FROM purchase_orders WHERE COALESCE(isReceived, 0) = 0 AND COALESCE(isCancelled, 0) = 0",
       )),
     };
   }
@@ -2133,8 +2416,8 @@ class DatabaseHelper {
     final where = <String>[];
     final args = <dynamic>[];
     if (search != null && search.isNotEmpty) {
-      where.add('name LIKE ?');
-      args.add('%$search%');
+      where.add('(name LIKE ? OR category LIKE ? OR taxCode LIKE ? OR notes LIKE ?)');
+      args.addAll(['%$search%', '%$search%', '%$search%', '%$search%']);
     }
     if (category != null && category != 'All') {
       where.add('category = ?');
@@ -2172,14 +2455,19 @@ class DatabaseHelper {
     });
   }
 
-  static Future<void> updateItem(int id, String name, int total, String category, String notes, {double purchasePrice = 0.0, String purchaseDate = '', int expectedLifeMonths = 0, double? defaultTaxRate, String taxCode = '', String billingUnit = 'day', double? defaultRentalRate}) async {
+  static Future<void> updateItem(int id, String name, int total, String category, String notes, {double purchasePrice = 0.0, String purchaseDate = '', int expectedLifeMonths = 0, double? defaultTaxRate, String taxCode = '', String billingUnit = 'day', double? defaultRentalRate, int? lostQty}) async {
     final db = await getDatabase();
-    final rows = await db.query('items', columns: ['rented'], where: 'id=?', whereArgs: [id]);
+    final rows = await db.query('items', columns: ['rented', 'lostQty'], where: 'id=?', whereArgs: [id]);
     final rented = rows.firstOrNull?['rented'] as int? ?? 0;
+    final clampedRented = rented > total ? total : rented;
+    final currentLost = rows.firstOrNull?['lostQty'] as int? ?? 0;
+    final maxLost = (total - clampedRented).clamp(0, total);
+    final clampedLost = (lostQty ?? currentLost).clamp(0, maxLost);
     await db.update('items', {
       'name': name,
       'total': total,
-      'rented': rented > total ? total : rented,
+      'rented': clampedRented,
+      'lostQty': clampedLost,
       'category': category,
       'notes': notes,
       'purchasePrice': purchasePrice,
@@ -2192,21 +2480,14 @@ class DatabaseHelper {
     }, where: 'id=?', whereArgs: [id]);
   }
 
-  static Future<void> deleteItem(int id) async {
-    final db = await getDatabase();
-    final active = (await db.rawQuery("SELECT COUNT(*) as c FROM rentals WHERE itemId=? AND (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0", [id])).first['c'] as int? ?? 0;
-    if (active > 0) throw Exception('Cannot delete: item has active rentals');
-    await db.delete('items', where: 'id=?', whereArgs: [id]);
-  }
-
   static Future<List<Map<String, dynamic>>> getAllRentals({String? search, int? limit, int? offset}) async {
     final db = await getDatabase();
     final args = <dynamic>[];
     String where = '';
 
     if (search != null && search.isNotEmpty) {
-      where = "WHERE rentals.contractor LIKE ? OR items.name LIKE ?";
-      args.addAll(['%$search%', '%$search%']);
+      where = "WHERE rentals.contractor LIKE ? OR items.name LIKE ? OR COALESCE(orders.proformaNumber, '') LIKE ? OR COALESCE(orders.invoiceNumber, '') LIKE ? OR COALESCE(orders.customerRefNo, '') LIKE ?";
+      args.addAll(['%$search%', '%$search%', '%$search%', '%$search%', '%$search%']);
     }
 
     String limitClause = '';
@@ -2219,11 +2500,11 @@ class DatabaseHelper {
 
     final rows = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, "
+          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
           "CASE WHEN (rentals.phone2 IS NULL OR rentals.phone2 = '') THEN COALESCE(customers.phone2, '') ELSE rentals.phone2 END as phone2 "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN customers ON customers.name=rentals.contractor "
+          "LEFT JOIN customers ON (rentals.customerId IS NOT NULL AND customers.id = rentals.customerId) OR (rentals.customerId IS NULL AND customers.name = rentals.contractor AND customers.partyType = 'Customer') "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
           "$where ORDER BY rentals.checkoutDate ASC, rentals.id ASC$limitClause",
       args.isEmpty ? null : args,
@@ -2231,13 +2512,56 @@ class DatabaseHelper {
     return rows;
   }
 
+  static Future<void> _syncGroupSettlement(Transaction txn, {int? orderId, int? rentalId}) async {
+    assert(orderId != null || rentalId != null);
+    final lines = await txn.rawQuery(
+      "SELECT rentals.*, items.name as itemName, "
+      "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
+      "FROM rentals JOIN items ON rentals.itemId=items.id "
+      "LEFT JOIN orders ON orders.id=rentals.orderId "
+      "WHERE ${orderId != null ? 'rentals.orderId = ?' : 'rentals.id = ?'}",
+      [orderId ?? rentalId],
+    );
+    if (lines.isEmpty) return;
+    final grp = RentalGroup(orderId: orderId, fallbackId: orderId == null ? rentalId : null, items: lines);
+    final int settledVal = (grp.isCancelled || grp.isFullyReturned) && grp.balance.abs() <= 0.01 ? 1 : 0;
+    await txn.rawUpdate(
+      'UPDATE rentals SET isSettled = ? WHERE ${orderId != null ? 'orderId = ?' : 'id = ?'}',
+      [settledVal, orderId ?? rentalId],
+    );
+  }
+
   static Future<void> updateRentalGroup(RentalGroup group, {
     required String contractor, required String phone, required String phone2,
     required String address, required double advanceDeposit, required String paymentMethod,
-    required String checkoutDate, required String notes, String expectedReturnDate = '',
+    required String checkoutDate, required String notes, String expectedReturnDate = '', String? customerRefNo,
   }) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
+      if (group.isCancelled) {
+        throw Exception('Cannot edit a cancelled/voided order.');
+      }
+      if (group.orderId != null) {
+        // Check if a final invoice already exists for this order
+        final orderData = await txn.query('orders', columns: ['invoiceNumber', 'voidedAt'], where: 'id=?', whereArgs: [group.orderId]);
+        final hasInvoice = orderData.isNotEmpty && (orderData.first['invoiceNumber'] as String? ?? '').isNotEmpty;
+        final isVoided = orderData.isNotEmpty && (orderData.first['voidedAt'] as String? ?? '').isNotEmpty;
+
+        if (isVoided) {
+          throw Exception('Cannot edit a cancelled/voided order.');
+        }
+        if (hasInvoice && !appSettingsNotifier.allowFinalInvoiceEditing) {
+          throw Exception('Cannot edit: A final invoice has already been issued. Change the lock setting in Settings.');
+        }
+
+        final orderUpdates = <String, dynamic>{
+          'customerName': contractor,
+          'createdDate': checkoutDate,
+        };
+        if (customerRefNo != null) orderUpdates['customerRefNo'] = customerRefNo.trim();
+        await txn.update('orders', orderUpdates, where: 'id=?', whereArgs: [group.orderId]);
+      }
+
       bool isFirst = true;
       for (final r in group.items) {
         await txn.update('rentals', {
@@ -2254,45 +2578,52 @@ class DatabaseHelper {
         isFirst = false;
       }
 
-      if (group.orderId != null) {
-        // Check if a final invoice already exists for this order
-        final orderData = await txn.query('orders', columns: ['invoiceNumber'], where: 'id=?', whereArgs: [group.orderId]);
-        final hasInvoice = orderData.isNotEmpty && (orderData.first['invoiceNumber'] as String).isNotEmpty;
+      final fallbackId = group.fallbackId ?? (group.items.first['id'] as int);
+      final logs = group.orderId != null
+          ? await txn.query('payment_logs', where: 'orderId=?', whereArgs: [group.orderId], orderBy: 'id ASC')
+          : await txn.query('payment_logs', where: 'fallbackRentalId=?', whereArgs: [fallbackId], orderBy: 'id ASC');
 
-        if (hasInvoice && !appSettingsNotifier.allowFinalInvoiceEditing) {
-          throw Exception('Cannot edit: A final invoice has already been issued. Change the lock setting in Business Preferences.');
-        }
+      final laterSum = logs.length > 1
+          ? logs.skip(1).fold<double>(0.0, (s, l) => s + ((l['amount'] as num?)?.toDouble() ?? 0.0))
+          : 0.0;
+      final firstTarget = advanceDeposit - laterSum;
 
-        await txn.update('orders', {'customerName': contractor}, where: 'id=?', whereArgs: [group.orderId]);
+      if (logs.length > 1 && laterSum > 0.0001 && firstTarget < -0.0001) {
+        throw Exception('Advance/Paid cannot be less than subsequent recorded payments (${formatMoney(laterSum)}). Delete later payment logs first.');
       }
 
-      final logQuery = group.orderId != null
-          ? await txn.query('payment_logs', where: 'orderId=?', whereArgs: [group.orderId], orderBy: 'id ASC', limit: 1)
-          : await txn.query('payment_logs', where: 'fallbackRentalId=?', whereArgs: [group.items.first['id']], orderBy: 'id ASC', limit: 1);
-
-      if (logQuery.isNotEmpty) {
-        final logId = logQuery.first['id'] as int;
-        if (advanceDeposit.abs() < 0.0001) {
-          await txn.delete('payment_logs', where: 'id=?', whereArgs: [logId]);
+      if (logs.isNotEmpty) {
+        final firstLogId = logs.first['id'] as int;
+        final firstDisc = (logs.first['discount'] as num?)?.toDouble() ?? 0.0;
+        if (firstTarget.abs() < 0.0001 && firstDisc <= 0.0001) {
+          await txn.delete('payment_logs', where: 'id=?', whereArgs: [firstLogId]);
         } else {
-          await txn.update('payment_logs', {
-            'amount': advanceDeposit,
+          final logUpdates = <String, dynamic>{
+            'amount': firstTarget,
             'method': paymentMethod,
-          }, where: 'id=?', whereArgs: [logId]);
+          };
+          final oldPaidDate = (logs.first['paidAt'] as String? ?? '').split('T').first;
+          final oldCheckoutDate = group.checkoutDate.split('T').first;
+          if (oldPaidDate == oldCheckoutDate) {
+            logUpdates['paidAt'] = checkoutDate;
+          }
+          await txn.update('payment_logs', logUpdates, where: 'id=?', whereArgs: [firstLogId]);
         }
       } else if (advanceDeposit.abs() > 0.0001) {
         await txn.insert('payment_logs', {
           'orderId': group.orderId,
-          'fallbackRentalId': group.orderId == null ? group.items.first['id'] : null,
+          'fallbackRentalId': group.orderId == null ? fallbackId : null,
           'amount': advanceDeposit,
           'method': paymentMethod,
           'paidAt': checkoutDate,
         });
       }
+
+      await _syncGroupSettlement(txn, orderId: group.orderId, rentalId: fallbackId);
     });
   }
 
-  static Future<void> returnOrderGroup(List<Map<String, dynamic>> items, String returnDate) async {
+  static Future<void> returnOrderGroup(List<Map<String, dynamic>> items, String returnDate, {String? customerRefNo}) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
       for (final r in items) {
@@ -2304,6 +2635,9 @@ class DatabaseHelper {
 
       if (items.isNotEmpty && items.first['orderId'] != null) {
         final orderId = items.first['orderId'] as int;
+        if (customerRefNo != null) {
+          await txn.update('orders', {'customerRefNo': customerRefNo.trim()}, where: 'id=?', whereArgs: [orderId]);
+        }
         final activeCount = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=? AND (returned=0 OR returned IS NULL)', [orderId])).first['c'] as int? ?? 0;
         if (activeCount == 0) {
           final orderRow = (await txn.query('orders', where: 'id=?', whereArgs: [orderId])).firstOrNull;
@@ -2316,17 +2650,24 @@ class DatabaseHelper {
             await txn.update('orders', {'invoiceNumber': invNum}, where: 'id=?', whereArgs: [orderId]);
           }
         }
+        await _syncGroupSettlement(txn, orderId: orderId);
+      } else {
+        for (final r in items) {
+          await _syncGroupSettlement(txn, rentalId: r['id'] as int);
+        }
       }
     });
   }
 
-  static Future<void> returnMultiplePartial(List<Map<String, dynamic>> returns, String returnDate) async {
+  static Future<void> returnMultiplePartial(List<Map<String, dynamic>> returns, String returnDate, {String? customerRefNo}) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
       int? orderId;
+      final Set<int> touchedStandaloneIds = {};
       for (final ret in returns) {
         final rental = ret['rental'] as Map<String, dynamic>;
-        orderId ??= rental['orderId'] as int?;
+        int? lineOrderId = rental['orderId'] as int?;
+        orderId ??= lineOrderId;
         final goodQty = ret['goodQty'] as int;
         final damagedQty = ret['damagedQty'] as int;
         final penalty = ret['penalty'] as double;
@@ -2346,10 +2687,40 @@ class DatabaseHelper {
 
         if (totalReturnQty >= currentQty) {
           await txn.rawUpdate('UPDATE rentals SET returned=1, returnDate=?, penaltyFee=?, damagedQty=? WHERE id=?', [returnDate, penalty, damagedQty, rentalId]);
+          if (lineOrderId == null) touchedStandaloneIds.add(rentalId);
         } else {
+          if (lineOrderId == null) {
+            final bizRows = await txn.query('business_info', where: 'id=1');
+            final biz = bizRows.isNotEmpty ? bizRows.first : <String, dynamic>{};
+            final fyStartMonth = biz['fyStartMonth'] as int? ?? 4;
+            final cDateStr = (rental['checkoutDate'] as String? ?? '').trim();
+            final dt = _safeParseDate(cDateStr) ?? DateTime.now();
+            final fyPrefix = getFiscalYear(dt, fyStartMonth);
+            final proformaNum = await generateNextSequence(txn, 'ORD', fyPrefix);
+            final newOrderId = await txn.insert('orders', {
+              'customerId': rental['customerId'],
+              'customerName': rental['contractor'] ?? '',
+              'createdDate': cDateStr.isNotEmpty ? cDateStr : returnDate,
+              'proformaNumber': proformaNum,
+              'customerRefNo': (customerRefNo ?? '').trim(),
+              'taxType': (rental['taxType'] as String?)?.isNotEmpty == true ? rental['taxType'] : 'none',
+              'taxRate': rental['taxRate'] ?? 0.0,
+              'taxMode': (rental['taxMode'] as String?)?.isNotEmpty == true ? rental['taxMode'] : 'exclusive',
+              'taxRegNo': biz['taxRegNo'] ?? '',
+            });
+            await txn.update('rentals', {'orderId': newOrderId}, where: 'id=?', whereArgs: [rentalId]);
+            await txn.update(
+              'payment_logs',
+              {'orderId': newOrderId, 'fallbackRentalId': null},
+              where: 'fallbackRentalId=?',
+              whereArgs: [rentalId],
+            );
+            lineOrderId = newOrderId;
+            orderId ??= newOrderId;
+          }
           await txn.insert('rentals', {
             'itemId': itemId,
-            'orderId': rental['orderId'],
+            'orderId': lineOrderId,
             'customerId': rental['customerId'],
             'contractor': rental['contractor'],
             'phone': rental['phone'] ?? '',
@@ -2364,7 +2735,7 @@ class DatabaseHelper {
             'returned': 1,
             'returnDate': returnDate,
             'notes': rental['notes'],
-            'isSettled': rental['isSettled'] ?? 0,
+            'isSettled': 0,
             'paymentMethod': rental['paymentMethod'] ?? '',
             'penaltyFee': penalty,
             'damagedQty': damagedQty,
@@ -2379,6 +2750,9 @@ class DatabaseHelper {
       }
 
       if (orderId != null) {
+        if (customerRefNo != null) {
+          await txn.update('orders', {'customerRefNo': customerRefNo.trim()}, where: 'id=?', whereArgs: [orderId]);
+        }
         final activeCount = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=? AND (returned=0 OR returned IS NULL)', [orderId])).first['c'] as int? ?? 0;
         if (activeCount == 0) {
           final orderRow = (await txn.query('orders', where: 'id=?', whereArgs: [orderId])).firstOrNull;
@@ -2391,18 +2765,23 @@ class DatabaseHelper {
             await txn.update('orders', {'invoiceNumber': invNum}, where: 'id=?', whereArgs: [orderId]);
           }
         }
+        await _syncGroupSettlement(txn, orderId: orderId);
+      }
+      for (final rid in touchedStandaloneIds) {
+        await _syncGroupSettlement(txn, rentalId: rid);
       }
     });
   }
 
-  static Future<void> addPaymentToRentalGroup(int firstId, double amount, bool isFull, List<int> allIds, {String paymentMethod = '', double discountAmount = 0.0, String? paidAt, String batchId = '', String referenceNo = ''}) async {
+  static Future<int?> addPaymentToRentalGroup(int firstId, double amount, bool isFull, List<int> allIds, {String paymentMethod = '', double discountAmount = 0.0, String? paidAt, String batchId = '', String referenceNo = ''}) async {
     final db = await getDatabase();
-    await db.transaction((txn) async {
-      // Store an explicit payment/refund log when a monetary amount was entered.
-      if (amount.abs() > 0.0001) {
+    return db.transaction((txn) async {
+      int? insertedLogId;
+      // Store an explicit payment/refund log when a monetary amount or settlement discount was entered.
+      if (amount.abs() > 0.0001 || discountAmount > 0.0001) {
         final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
         final orderId = head?['orderId'] as int?;
-        await txn.insert('payment_logs', {
+        insertedLogId = await txn.insert('payment_logs', {
           'orderId': orderId,
           'fallbackRentalId': orderId == null ? firstId : null,
           'amount': amount,
@@ -2410,6 +2789,7 @@ class DatabaseHelper {
           'paidAt': paidAt ?? DateTime.now().toIso8601String(),
           'batchId': batchId,
           'referenceNo': referenceNo,
+          'discount': discountAmount > 0.0001 ? discountAmount : 0.0,
         });
       }
       // Keep running financial state on the group head row.
@@ -2420,10 +2800,11 @@ class DatabaseHelper {
           await txn.rawUpdate('UPDATE rentals SET isSettled=1 WHERE id=?', [id]);
         }
       }
+      return insertedLogId;
     });
   }
 
-  static Future<String> recordBulkOrderPayment({
+  static Future<({String batchId, List<int> logIds})> recordBulkOrderPayment({
     required List<Map<String, dynamic>> allocations,
     required String paymentMethod,
     required String paidAt,
@@ -2436,6 +2817,7 @@ class DatabaseHelper {
       final dt = _safeParseDate(paidAt) ?? DateTime.now();
       final fyPrefix = getFiscalYear(dt, fyStartMonth);
       final batchId = await generateNextSequence(txn, 'PAY', fyPrefix);
+      final logIds = <int>[];
 
       for (final alloc in allocations) {
         final firstId = alloc['firstId'] as int;
@@ -2445,10 +2827,10 @@ class DatabaseHelper {
         final isFull = alloc['isFull'] as bool? ?? false;
         if (amount.abs() <= 0.0001 && disc <= 0.0001 && !isFull) continue;
 
-        if (amount.abs() > 0.0001) {
+        if (amount.abs() > 0.0001 || disc > 0.0001) {
           final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
           final orderId = head?['orderId'] as int?;
-          await txn.insert('payment_logs', {
+          final id = await txn.insert('payment_logs', {
             'orderId': orderId,
             'fallbackRentalId': orderId == null ? firstId : null,
             'amount': amount,
@@ -2456,7 +2838,9 @@ class DatabaseHelper {
             'paidAt': paidAt,
             'batchId': batchId,
             'referenceNo': referenceNo,
+            'discount': disc > 0.0001 ? disc : 0.0,
           });
+          logIds.add(id);
         }
         await txn.rawUpdate('UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, paymentMethod=? WHERE id=?', [amount, disc, paymentMethod, firstId]);
         if (isFull) {
@@ -2465,13 +2849,14 @@ class DatabaseHelper {
           }
         }
       }
-      return batchId;
+      return (batchId: batchId, logIds: logIds);
     });
   }
 
   static Future<int> deleteOrderPaymentLog(int logId, {bool deleteWholeBatch = false}) async {
     final db = await getDatabase();
-    return db.transaction((txn) async {
+    final relPathsToDelete = <String>[];
+    final deletedCount = await db.transaction((txn) async {
       final target = (await txn.query('payment_logs', where: 'id = ?', whereArgs: [logId])).firstOrNull;
       if (target == null) return 0;
 
@@ -2480,22 +2865,38 @@ class DatabaseHelper {
           ? await txn.query('payment_logs', where: 'batchId = ?', whereArgs: [batchId])
           : [target];
 
-      final Map<String, ({int? orderId, int? fallbackId, double sumAmt})> affected = {};
+      final Map<String, ({int? orderId, int? fallbackId, double sumAmt, double sumDisc, double sumRecovery})> affected = {};
       for (final row in logsToDelete) {
         final oid = row['orderId'] as int?;
         final fid = row['fallbackRentalId'] as int?;
         final amt = (row['amount'] as num?)?.toDouble() ?? 0.0;
+        final disc = (row['discount'] as num?)?.toDouble() ?? 0.0;
+        final isRec = (row['isRecovery'] as int? ?? 0) == 1;
         final key = oid != null ? 'o:$oid' : 'f:${fid ?? 0}';
         final prev = affected[key];
         affected[key] = (
           orderId: oid,
           fallbackId: fid,
           sumAmt: (prev?.sumAmt ?? 0.0) + amt,
+          sumDisc: (prev?.sumDisc ?? 0.0) + disc,
+          sumRecovery: (prev?.sumRecovery ?? 0.0) + (isRec ? amt : 0.0),
         );
       }
 
       final ids = logsToDelete.map((r) => r['id'] as int).toList();
       final placeholders = List.filled(ids.length, '?').join(',');
+      final attRows = await txn.rawQuery(
+        'SELECT storedRelPath FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
+        ['payment_log', ...ids],
+      );
+      for (final a in attRows) {
+        final rel = a['storedRelPath'] as String? ?? '';
+        if (rel.isNotEmpty) relPathsToDelete.add(rel);
+      }
+      await txn.rawDelete(
+        'DELETE FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
+        ['payment_log', ...ids],
+      );
       await txn.rawDelete('DELETE FROM payment_logs WHERE id IN ($placeholders)', ids);
 
       for (final entry in affected.values) {
@@ -2514,8 +2915,8 @@ class DatabaseHelper {
         final lastMethod = remLogs.isNotEmpty ? (remLogs.first['method'] as String? ?? '') : '';
 
         await txn.rawUpdate(
-          'UPDATE rentals SET advanceDeposit = advanceDeposit - ?, paymentMethod = ? WHERE id = ?',
-          [entry.sumAmt, lastMethod, headId],
+          'UPDATE rentals SET advanceDeposit = advanceDeposit - ?, badDebt = COALESCE(badDebt, 0) + ?, discount = MAX(0, COALESCE(discount, 0) - ?), paymentMethod = ? WHERE id = ?',
+          [entry.sumAmt, entry.sumRecovery, entry.sumDisc, lastMethod, headId],
         );
 
         final lines = await txn.rawQuery(
@@ -2538,63 +2939,19 @@ class DatabaseHelper {
       }
       return ids.length;
     });
-  }
-
-  static Future<void> deleteRentalGroup(List<Map<String, dynamic>> groupItems) async {
-    final db = await getDatabase();
-    final filesToDelete = <File>[];
-    await db.transaction((txn) async {
-      final orderIds = <int>{};
-      final fallbackIds = <int>{};
-
-      for (final r in groupItems) {
-        final rid = r['id'] as int?;
-        if (rid != null) {
-          final existing = (await txn.query('rentals', columns: ['itemId', 'qty', 'returned', 'isCancelled'], where: 'id=?', whereArgs: [rid])).firstOrNull;
-          if (existing != null) {
-            final returned = existing['returned'] as int? ?? 0;
-            final isCancelled = existing['isCancelled'] as int? ?? 0;
-            if (returned == 0 && isCancelled == 0) {
-              await txn.rawUpdate(
-                'UPDATE items SET rented = MAX(0, rented - ?) WHERE id = ?',
-                [existing['qty'] as int? ?? 0, existing['itemId']],
-              );
-            }
-          }
-        }
-        if (r['orderId'] != null) {
-          orderIds.add(r['orderId'] as int);
-        } else if (rid != null) {
-          fallbackIds.add(rid);
-        }
-        await txn.delete('rentals', where: 'id=?', whereArgs: [rid]);
+    for (final rel in relPathsToDelete) {
+      final f = await resolveAttachmentFile(rel);
+      if (f != null) {
+        try { if (await f.exists()) await f.delete(); } catch (_) {}
       }
-
-      for (final oid in orderIds) {
-        final count = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=?', [oid])).first['c'] as int? ?? 0;
-        if (count == 0) {
-          final attRows = await txn.query('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['order', oid]);
-          for (final a in attRows) {
-            final f = await resolveAttachmentFile(a['storedRelPath'] as String? ?? '');
-            if (f != null) filesToDelete.add(f);
-          }
-          await txn.delete('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['order', oid]);
-          await txn.delete('orders', where: 'id=?', whereArgs: [oid]);
-          await txn.delete('payment_logs', where: 'orderId=?', whereArgs: [oid]);
-        }
-      }
-      for (final fid in fallbackIds) {
-        await txn.delete('payment_logs', where: 'fallbackRentalId=?', whereArgs: [fid]);
-      }
-    });
-    for (final f in filesToDelete) {
-      try { if (await f.exists()) await f.delete(); } catch (_) {}
     }
+    return deletedCount;
   }
 
   static Future<void> cancelRentalGroup(List<int> rentalIds) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
+      final nowIso = isoNow();
       final Set<int> touchedOrders = {};
       final Set<int> touchedStandalone = {};
       for (final id in rentalIds) {
@@ -2613,8 +2970,8 @@ class DatabaseHelper {
             if (returned == 0) {
               await txn.rawUpdate('UPDATE items SET rented = MAX(0, rented - ?) WHERE id = ?', [qty, itemId]);
             }
-            // Mark as cancelled
-            await txn.rawUpdate('UPDATE rentals SET isCancelled=1 WHERE id=?', [id]);
+            // Mark as cancelled with audit timestamp
+            await txn.rawUpdate('UPDATE rentals SET isCancelled=1, voidedAt=? WHERE id=?', [nowIso, id]);
           }
           if (orderId != null) {
             touchedOrders.add(orderId);
@@ -2628,6 +2985,7 @@ class DatabaseHelper {
         final rows = await txn.query('rentals', columns: ['advanceDeposit'], where: 'orderId=?', whereArgs: [oid]);
         final totalAdv = rows.fold<double>(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
         await txn.rawUpdate('UPDATE rentals SET isSettled=? WHERE orderId=?', [totalAdv > 0.01 ? 0 : 1, oid]);
+        await txn.rawUpdate("UPDATE orders SET voidedAt = CASE WHEN COALESCE(voidedAt, '') = '' THEN ? ELSE voidedAt END WHERE id=?", [nowIso, oid]);
       }
       for (final rid in touchedStandalone) {
         final rows = await txn.query('rentals', columns: ['advanceDeposit'], where: 'id=?', whereArgs: [rid]);
@@ -2640,38 +2998,108 @@ class DatabaseHelper {
   static Future<List<Map<String, dynamic>>> getCustomers({String? search, String partyType = 'Customer'}) async {
     final db = await getDatabase();
     if (search != null && search.isNotEmpty) {
-      return db.query('customers', where: 'partyType = ? AND (name LIKE ? OR phone LIKE ?)', whereArgs: [partyType, '%$search%', '%$search%'], orderBy: 'name ASC');
+      return db.query('customers', where: 'partyType = ? AND (name LIKE ? OR phone LIKE ? OR phone2 LIKE ? OR customerNumber LIKE ? OR taxRegNo LIKE ?)', whereArgs: [partyType, '%$search%', '%$search%', '%$search%', '%$search%', '%$search%'], orderBy: 'name ASC');
     }
     return db.query('customers', where: 'partyType = ?', whereArgs: [partyType], orderBy: 'name ASC');
   }
 
-  static Future<int> insertCustomer(String name, String phone, String phone2, String email, String address, {String notes = '', String joinedDate = '', String partyType = 'Customer', String taxRegNo = '', String customerNumber = ''}) async {
+  static Future<int> insertCustomer(
+    String name,
+    String phone,
+    String phone2,
+    String email,
+    String address, {
+    String notes = '',
+    String joinedDate = '',
+    String partyType = 'Customer',
+    String taxRegNo = '',
+    String customerNumber = '',
+    String bankName = '',
+    String bankAccountName = '',
+    String bankAccountNo = '',
+    String bankCode = '',
+    String bankExtra = '',
+    String upiId = '',
+    String upiName = '',
+    String paymentLink = '',
+  }) async {
     final db = await getDatabase();
     return db.insert('customers', {
       'customerNumber': customerNumber,
-      'name': name, 'phone': phone, 'phone2': phone2, 'email': email, 'address': address,
-      'notes': notes, 'joinedDate': joinedDate.isNotEmpty ? joinedDate : isoNow(), 'isBlacklisted': 0, 'partyType': partyType, 'taxRegNo': taxRegNo
+      'name': name,
+      'phone': phone,
+      'phone2': phone2,
+      'email': email,
+      'address': address,
+      'notes': notes,
+      'joinedDate': joinedDate.isNotEmpty ? joinedDate : isoNow(),
+      'isBlacklisted': 0,
+      'partyType': partyType,
+      'taxRegNo': taxRegNo,
+      'bankName': bankName,
+      'bankAccountName': bankAccountName,
+      'bankAccountNo': bankAccountNo,
+      'bankCode': bankCode,
+      'bankExtra': bankExtra,
+      'upiId': upiId,
+      'upiName': upiName,
+      'paymentLink': paymentLink,
     });
   }
 
-  static Future<void> updateCustomer(int id, String name, String phone, String phone2, String email, String address, {String notes = '', String joinedDate = '', int isBlacklisted = 0, String partyType = 'Customer', String taxRegNo = '', String customerNumber = ''}) async {
+  static Future<void> updateCustomer(
+    int id,
+    String name,
+    String phone,
+    String phone2,
+    String email,
+    String address, {
+    String notes = '',
+    String joinedDate = '',
+    int isBlacklisted = 0,
+    String partyType = 'Customer',
+    String taxRegNo = '',
+    String customerNumber = '',
+    String? bankName,
+    String? bankAccountName,
+    String? bankAccountNo,
+    String? bankCode,
+    String? bankExtra,
+    String? upiId,
+    String? upiName,
+    String? paymentLink,
+  }) async {
     final db = await getDatabase();
-    await db.update('customers', {
+    final data = <String, dynamic>{
       'customerNumber': customerNumber,
-      'name': name, 'phone': phone, 'phone2': phone2, 'email': email, 'address': address,
-      'notes': notes, 'joinedDate': joinedDate, 'isBlacklisted': isBlacklisted, 'partyType': partyType, 'taxRegNo': taxRegNo
-    }, where: 'id=?', whereArgs: [id]);
-  }
-
-  static Future<void> deleteCustomer(int id) async {
-    final db = await getDatabase();
-    final rentalCount = (await db.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE customerId=?', [id])).first['c'] as int? ?? 0;
-    final orderCount = (await db.rawQuery('SELECT COUNT(*) as c FROM orders WHERE customerId=?', [id])).first['c'] as int? ?? 0;
-    final poCount = (await db.rawQuery('SELECT COUNT(*) as c FROM purchase_orders WHERE supplierId=?', [id])).first['c'] as int? ?? 0;
-    if (rentalCount > 0 || orderCount > 0 || poCount > 0) {
-      throw Exception('Party has existing transactions. Archive or blacklist instead.');
-    }
-    await db.delete('customers', where: 'id=?', whereArgs: [id]);
+      'name': name,
+      'phone': phone,
+      'phone2': phone2,
+      'email': email,
+      'address': address,
+      'notes': notes,
+      'joinedDate': joinedDate,
+      'isBlacklisted': isBlacklisted,
+      'partyType': partyType,
+      'taxRegNo': taxRegNo,
+    };
+    if (bankName != null) data['bankName'] = bankName;
+    if (bankAccountName != null) data['bankAccountName'] = bankAccountName;
+    if (bankAccountNo != null) data['bankAccountNo'] = bankAccountNo;
+    if (bankCode != null) data['bankCode'] = bankCode;
+    if (bankExtra != null) data['bankExtra'] = bankExtra;
+    if (upiId != null) data['upiId'] = upiId;
+    if (upiName != null) data['upiName'] = upiName;
+    if (paymentLink != null) data['paymentLink'] = paymentLink;
+    await db.transaction((txn) async {
+      final existing = (await txn.query('customers', columns: ['name'], where: 'id=?', whereArgs: [id], limit: 1)).firstOrNull;
+      final oldName = existing?['name'] as String? ?? '';
+      await txn.update('customers', data, where: 'id=?', whereArgs: [id]);
+      if (oldName != name) {
+        await txn.update('orders', {'customerName': name}, where: 'customerId=?', whereArgs: [id]);
+        await txn.update('rentals', {'contractor': name}, where: 'customerId=?', whereArgs: [id]);
+      }
+    });
   }
 
   static Future<void> toggleBlacklist(int id, bool blacklist) async {
@@ -2692,7 +3120,7 @@ class DatabaseHelper {
     final db = await getDatabase();
     final rows = await db.rawQuery(
       '''
-      SELECT po.grandTotal, po.amountPaid, po.isCancelled
+      SELECT po.grandTotal, po.amountPaid, po.isCancelled, po.isReceived
       FROM purchase_orders po
       LEFT JOIN customers c ON po.supplierId = c.id
       WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
@@ -2702,6 +3130,7 @@ class DatabaseHelper {
     double owed = 0.0;
     for (final po in rows) {
       if ((po['isCancelled'] as int? ?? 0) == 1) continue;
+      if ((po['isReceived'] as int? ?? 1) != 1) continue;
       final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
       final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
       final bal = gt - ap;
@@ -2714,7 +3143,7 @@ class DatabaseHelper {
     final db = await getDatabase();
     final rows = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, "
+          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
@@ -2777,10 +3206,7 @@ class DatabaseHelper {
                COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), ?) as supplierName, 
                COALESCE(c.phone, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone, 
                COALESCE(c.phone2, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone2,
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, ''), '^') 
-                FROM purchase_order_items poi 
-                LEFT JOIN items i ON poi.itemId = i.id 
-                WHERE poi.poId = po.id) as itemsSummary
+$_poItemsSummarySql
         FROM purchase_orders po 
         LEFT JOIN customers c ON po.supplierId = c.id 
         WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
@@ -2805,12 +3231,14 @@ class DatabaseHelper {
       final isReceived = (po['isReceived'] as int? ?? 1) == 1;
 
       totalProcured += gt;
-      if (!isReceived) activePOs++;
-
-      if (bal > 0.01) {
-        payableBal += bal;
-      } else if (bal < -0.01) {
-        overpaidBal += bal.abs();
+      if (!isReceived) {
+        activePOs++;
+      } else {
+        if (bal > 0.01) {
+          payableBal += bal;
+        } else if (bal < -0.01) {
+          overpaidBal += bal.abs();
+        }
       }
     }
 
@@ -2825,7 +3253,7 @@ class DatabaseHelper {
     };
   }
 
-  static Future<int> createOrder(int? customerId, String customerName, String createdDate, {String? taxModeOverride}) async {
+  static Future<int> createOrder(int? customerId, String customerName, String createdDate, {String? taxModeOverride, String customerRefNo = ''}) async {
     final db = await getDatabase();
     return db.transaction((txn) async {
       final bizRows = await txn.query('business_info', where: 'id=1');
@@ -2840,6 +3268,7 @@ class DatabaseHelper {
         'customerName': customerName,
         'createdDate': createdDate,
         'proformaNumber': proformaNum,
+        'customerRefNo': customerRefNo.trim(),
         'taxType': biz['taxType'] ?? 'none',
         'taxRate': biz['taxRate'] ?? 0.0,
         'taxMode': taxModeOverride ?? (biz['taxMode'] ?? 'exclusive'),
@@ -2869,12 +3298,14 @@ class DatabaseHelper {
               : isoNow();
         }
 
-        final rows = await txn.query('items', columns: ['total', 'rented'], where: 'id=?', whereArgs: [itemId]);
+        final rows = await txn.query('items', columns: ['total', 'rented', 'lostQty'], where: 'id=?', whereArgs: [itemId]);
         if (rows.isEmpty) throw Exception('Item not found');
 
         final total = rows.first['total'] as int? ?? 0;
         final rented = rows.first['rented'] as int? ?? 0;
-        if (qty > (total - rented)) throw Exception('Not enough stock for item $itemId');
+        final lost = rows.first['lostQty'] as int? ?? 0;
+        final avail = (total - rented - lost).clamp(0, total);
+        if (qty > avail) throw Exception('Not enough available stock for item $itemId (Available: $avail)');
 
         await txn.insert('rentals', {
           'itemId': itemId,
@@ -2989,7 +3420,7 @@ class DatabaseHelper {
     }
 
     if (type == 'Payment') {
-      where.add('p.amount > 0');
+      where.add('(p.amount > 0 OR (p.amount = 0 AND COALESCE(p.discount, 0) > 0))');
     }
     if (type == 'Refund') {
       where.add('p.amount < 0');
@@ -3001,21 +3432,22 @@ class DatabaseHelper {
         "(COALESCE(o.customerName, r.contractor, '') LIKE ? "
             "OR COALESCE(o.proformaNumber, '') LIKE ? "
             "OR COALESCE(o.invoiceNumber, '') LIKE ? "
+            "OR COALESCE(o.customerRefNo, '') LIKE ? "
             "OR COALESCE(p.method, '') LIKE ? "
             "OR COALESCE(p.batchId, '') LIKE ? "
             "OR COALESCE(p.referenceNo, '') LIKE ? "
             "OR CAST(COALESCE(p.orderId, p.fallbackRentalId) AS TEXT) LIKE ?)",
       );
-      args.addAll(['%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%']);
+      args.addAll(['%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%']);
     }
 
     final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
     // firstLogId helps UI tag the original advance/security entry per invoice group.
     final rows = await db.rawQuery(
-      "SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, p.method, p.paidAt, "
+      "SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, COALESCE(p.discount, 0) AS discount, p.method, p.paidAt, "
           "COALESCE(p.batchId, '') AS batchId, COALESCE(p.referenceNo, '') AS referenceNo, "
           "COALESCE(o.customerName, r.contractor, '') AS customerName, "
-          "COALESCE(o.proformaNumber, '') AS proformaNumber, COALESCE(o.invoiceNumber, '') AS invoiceNumber, "
+          "COALESCE(o.proformaNumber, '') AS proformaNumber, COALESCE(o.invoiceNumber, '') AS invoiceNumber, COALESCE(o.customerRefNo, '') AS customerRefNo, "
           "COALESCE(o.createdDate, r.checkoutDate, '') AS baseDate, "
           "COALESCE(r.isCancelled, (SELECT MAX(isCancelled) FROM rentals WHERE orderId = p.orderId), 0) AS isCancelled, "
           "(SELECT MIN(id) FROM payment_logs p2 WHERE COALESCE(p2.orderId, -1) = COALESCE(p.orderId, -1) AND COALESCE(p2.fallbackRentalId, -1) = COALESCE(p.fallbackRentalId, -1)) AS firstLogId "
@@ -3038,7 +3470,7 @@ class DatabaseHelper {
     final db = await getDatabase();
     return db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, "
+          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
@@ -3395,7 +3827,7 @@ class DatabaseHelper {
 
     // Scan disk for orphaned self-identifying files (<entityType>_<entityId>_<uuid>.<ext>)
     if (await mediaDir.exists()) {
-      final pattern = RegExp(r'^(purchase_order|order|expense|business_logo)_(\d+)_([0-9a-fA-F\-]+)(\.[a-z0-9]+)?$');
+      final pattern = RegExp(r'^(purchase_order|order|expense|business_logo|party|business_account|vendor_payment_log|payment_log)_(\d+)_([0-9a-fA-F\-]+)(\.[a-z0-9]+)?$');
       await for (final entity in mediaDir.list()) {
         if (entity is! File) continue;
         final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
@@ -3414,8 +3846,15 @@ class DatabaseHelper {
           parentExists = (await db.query('orders', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
         } else if (eType == 'expense') {
           parentExists = (await db.query('expenses', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'business_logo') {
-          parentExists = true;
+        } else if (eType == 'party') {
+          parentExists = (await db.query('customers', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
+        } else if (eType == 'payment_log') {
+          parentExists = (await db.query('payment_logs', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
+        } else if (eType == 'vendor_payment_log') {
+          await _ensureVendorPaymentLogsTableExists(db);
+          parentExists = (await db.query('vendor_payment_logs', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
+        } else if (eType == 'business_logo' || eType == 'business_account') {
+          parentExists = eId == 1;
         }
         if (parentExists) {
           final bytes = await entity.readAsBytes();
@@ -3923,9 +4362,18 @@ class DatabaseHelper {
     final rentals = await getRentalsByOrder(orderId);
     final biz = await getBusinessInfo();
     final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
-    final custRows = await db.query('customers', where: 'name=?', whereArgs: [order['customerName']], limit: 1);
+    final custId = order['customerId'] as int?;
+    var custRows = custId != null
+        ? await db.query('customers', where: 'id=?', whereArgs: [custId], limit: 1)
+        : <Map<String, dynamic>>[];
+    if (custRows.isEmpty) {
+      custRows = await db.query('customers', where: 'name=?', whereArgs: [order['customerName']], limit: 1);
+    }
     final custTaxRegNo = custRows.firstOrNull?['taxRegNo'] as String? ?? '';
     final custEmail = custRows.firstOrNull?['email'] as String? ?? '';
+    final custDisplayName = (custRows.firstOrNull?['name'] as String? ?? '').trim().isNotEmpty
+        ? (custRows.firstOrNull!['name'] as String)
+        : (order['customerName'] as String? ?? '');
 
     final is57mm = pageSize == '57mm';
     final isCancelled = rentals.any((r) => (r['isCancelled'] as int? ?? 0) == 1);
@@ -3992,10 +4440,12 @@ class DatabaseHelper {
           docTitle: 'PROFORMA',
           metaLines: [
             'Proforma #: $proformaNo',
+            if ((order['customerRefNo'] as String? ?? '').trim().isNotEmpty)
+              'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
             'Date: ${formatDateString(order['createdDate'] as String? ?? '')}',
           ],
           partyLabel: 'BILL TO',
-          partyName: order['customerName'] as String? ?? '',
+          partyName: custDisplayName,
           partyTaxLabel: theme['tax']['regLabel'] as String,
           partyTaxRegNo: (theme['tax']['enabled'] == true || hasAnyLineTax) ? custTaxRegNo : '',
           partyPhone: partyPhone,
@@ -4092,9 +4542,18 @@ class DatabaseHelper {
     final rentals = await getRentalsByOrder(orderId);
     final biz = await getBusinessInfo();
     final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
-    final custRows = await db.query('customers', where: 'name=?', whereArgs: [order['customerName']], limit: 1);
+    final custId = order['customerId'] as int?;
+    var custRows = custId != null
+        ? await db.query('customers', where: 'id=?', whereArgs: [custId], limit: 1)
+        : <Map<String, dynamic>>[];
+    if (custRows.isEmpty) {
+      custRows = await db.query('customers', where: 'name=?', whereArgs: [order['customerName']], limit: 1);
+    }
     final custTaxRegNo = custRows.firstOrNull?['taxRegNo'] as String? ?? '';
     final custEmail = custRows.firstOrNull?['email'] as String? ?? '';
+    final custDisplayName = (custRows.firstOrNull?['name'] as String? ?? '').trim().isNotEmpty
+        ? (custRows.firstOrNull!['name'] as String)
+        : (order['customerName'] as String? ?? '');
     final group = RentalGroup(orderId: orderId, items: rentals.map((r) => {
       ...r,
       'taxType': (r['taxType'] as String?)?.isNotEmpty == true ? r['taxType'] : (order['taxType'] ?? 'none'),
@@ -4305,11 +4764,13 @@ class DatabaseHelper {
           metaLines: [
             'Invoice #: $invNo',
             if (order['proformaNumber']?.toString().isNotEmpty == true) 'Ref Proforma: ${order['proformaNumber']}',
+            if ((order['customerRefNo'] as String? ?? '').trim().isNotEmpty)
+              'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
             'Order Date: ${formatDateString(order['createdDate'] as String? ?? '')}',
             'Invoice Date: ${finalRet == null ? 'Pending' : formatDateFromDt(finalRet)}',
           ],
           partyLabel: 'BILL TO',
-          partyName: order['customerName'] as String? ?? '',
+          partyName: custDisplayName,
           partyTaxLabel: effectiveHeaderTax['regLabel'] as String,
           partyTaxRegNo: (effectiveHeaderTax['enabled'] == true || hasAnyLineTax) ? custTaxRegNo : '',
           partyPhone: partyPhone,
@@ -4508,12 +4969,33 @@ class DatabaseHelper {
     final supplierEmail = (supplier['email'] as String? ?? '').trim();
     final supplierAddress = (supplier['address'] as String? ?? '').trim();
 
+    final hasPartialSplit = !isReceived && poItems.any((it) {
+      final q = it['qty'] as int? ?? 0;
+      final r = it['receivedQty'] as int? ?? 0;
+      final d = it['damagedQty'] as int? ?? 0;
+      return (r + d) >= q && q > 0;
+    });
+
     final List<pw.Widget> items57mm = [];
     final List<List<String>> tableRowsA4 = [];
     for (final item in poItems) {
       final tCode = (item['taxCode'] as String? ?? '').trim();
-      final nameWithCode = tCode.isNotEmpty ? '${item['itemName']} ($tCode)' : (item['itemName'] ?? '').toString();
-      final qtyStr = (item['qty'] ?? 0).toString();
+      final baseName = tCode.isNotEmpty ? '${item['itemName']} ($tCode)' : (item['itemName'] ?? '').toString();
+      final qty = item['qty'] as int? ?? 0;
+      final recQty = item['receivedQty'] as int? ?? 0;
+      final dmgQty = item['damagedQty'] as int? ?? 0;
+      final isLineDone = isReceived || (recQty + dmgQty) >= qty;
+      final lineRecDate = (item['receivedDate'] as String? ?? '').trim();
+      final effRecDate = lineRecDate.isNotEmpty ? lineRecDate : (po['receivedDate'] as String? ?? '').trim();
+      final statusNote = isLineDone
+          ? [
+              if (hasPartialSplit && effRecDate.isNotEmpty) 'Rec: ${formatDateString(effRecDate)}' else if (hasPartialSplit) 'Received',
+              if (dmgQty > 0) '$dmgQty Rej',
+            ].join(', ')
+          : (hasPartialSplit ? 'Pending' : '');
+      final nameWithCode = statusNote.isNotEmpty ? '$baseName\n($statusNote)' : baseName;
+      final title57mm = statusNote.isNotEmpty ? '$baseName [$statusNote]' : baseName;
+      final qtyStr = qty.toString();
       final costStr = formatMoney((item['unitCost'] as num?)?.toDouble() ?? 0.0);
       final totalStr = formatMoney((item['lineTotal'] as num?)?.toDouble() ?? 0.0);
       final rate = (item['taxRate'] as num?)?.toDouble() ?? 0.0;
@@ -4521,7 +5003,7 @@ class DatabaseHelper {
 
       if (is57mm) {
         items57mm.add(build57mmItemBlock(
-          title: hasAnyLineTax && rate > 0 ? '$nameWithCode  |  Tax: $rateStr' : nameWithCode,
+          title: hasAnyLineTax && rate > 0 ? '$title57mm  |  Tax: $rateStr' : title57mm,
           headers: const ['Qty', 'Cost', 'Total'],
           values: [qtyStr, costStr, totalStr],
           alignments: const {0: pw.Alignment.center, 1: pw.Alignment.centerRight, 2: pw.Alignment.centerRight},
@@ -4804,6 +5286,15 @@ class DatabaseHelper {
     return bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
   }
 
+  static Future<void> _deleteDbSidecars(String dbPath) async {
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      final sidecar = File('$dbPath$suffix');
+      if (await sidecar.exists()) {
+        await sidecar.delete();
+      }
+    }
+  }
+
   static Future<String> importBackup() async {
     try {
       final result = await FilePicker.platform.pickFiles(type: FileType.any);
@@ -4819,11 +5310,17 @@ class DatabaseHelper {
       // Case 1: Legacy raw .db backup
       if (_hasSqliteHeader(rawBytes)) {
         await closeDatabase();
+        await _deleteDbSidecars(dbTarget.path);
         final tmpDb = File('${dbTarget.path}.restore_tmp');
         await tmpDb.writeAsBytes(rawBytes, flush: true);
         await tmpDb.rename(dbTarget.path);
         _cachedBizInfo = null;
-        return 'Legacy .db backup restored. Please restart the app.';
+        final restoredBiz = await getBusinessInfo();
+        final restoredName = (restoredBiz['name'] as String? ?? '').trim();
+        if (restoredName.isNotEmpty) {
+          await prefs.setString('display_name_$targetDbName', restoredName);
+        }
+        return 'Legacy .db backup restored.';
       }
 
       // Case 2: Self-contained .zip bundle (DB + media + manifest)
@@ -4886,6 +5383,7 @@ class DatabaseHelper {
         }
 
         await closeDatabase();
+        await _deleteDbSidecars(dbTarget.path);
         final tmpDb = File('${dbTarget.path}.restore_tmp');
         await tmpDb.writeAsBytes(dbBytes, flush: true);
         await tmpDb.rename(dbTarget.path);
@@ -4895,13 +5393,17 @@ class DatabaseHelper {
         }
         await stagingDir.rename(mediaDir.path);
         _cachedBizInfo = null;
-        await getBusinessInfo();
+        final restoredBiz = await getBusinessInfo();
+        final restoredName = (restoredBiz['name'] as String? ?? '').trim();
+        if (restoredName.isNotEmpty) {
+          await prefs.setString('display_name_$targetDbName', restoredName);
+        }
       } catch (e) {
         try { if (await stagingDir.exists()) await stagingDir.delete(recursive: true); } catch (_) {}
         rethrow;
       }
 
-      return 'Restored database + $restoredMedia verified media file${restoredMedia == 1 ? '' : 's'}. Please restart the app.';
+      return 'Restored database + $restoredMedia verified media file${restoredMedia == 1 ? '' : 's'}.';
     } catch (e) {
       return 'Restore failed: $e';
     }
@@ -4944,8 +5446,9 @@ class DatabaseHelper {
     try {
       await db.insert('expenses', {
         'type': 'Expense',
-        'category': 'Equipment Repair',
+        'category': 'Repairs & Maintenance',
         'amount': cost,
+        'paymentMethod': '',
         'date': date,
         'notes': 'Auto-logged: [$itemName] $description',
       });
@@ -5030,11 +5533,11 @@ class DatabaseHelper {
           "WHERE COALESCE(rentals.isCancelled, 0) = 0",
     );
     final groups = groupRentalsByInvoice(lines).where((g) => _inDateRange(_groupAccrualDate(g), range));
-    double rev = 0.0, pen = 0.0, disc = 0.0, bd = 0.0;
+    double rev = 0.0, pen = 0.0, otherRev = 0.0, disc = 0.0, bd = 0.0;
     for (final g in groups) {
       final fin = g.calculateFinancialBreakdown();
-      rev += (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
-      pen += (fin['totalPenalty'] as num?)?.toDouble() ?? 0.0;
+      rev += (fin['rentalBase'] as num?)?.toDouble() ?? 0.0;
+      pen += (fin['penaltyBase'] as num?)?.toDouble() ?? 0.0;
       disc += g.discount;
       bd += g.badDebt;
     }
@@ -5044,9 +5547,21 @@ class DatabaseHelper {
       if (!_inDateRange(e['date'], range)) continue;
       final amt = (e['amount'] as num?)?.toDouble() ?? 0.0;
       final isRev = (e['type'] as String? ?? 'Expense') == 'Revenue';
-      exp += isRev ? -amt : amt;
+      if (isRev) {
+        otherRev += amt;
+      } else {
+        exp += amt;
+      }
     }
-    return {'revenue': rev, 'penalties': pen, 'discounts': disc, 'badDebt': bd, 'expenses': exp, 'net': rev - disc - exp - bd};
+    return {
+      'revenue': rev,
+      'penalties': pen,
+      'otherRevenue': otherRev,
+      'discounts': disc,
+      'badDebt': bd,
+      'expenses': exp,
+      'net': (rev + pen + otherRev) - disc - exp - bd,
+    };
   }
 
   static Future<List<Map<String, dynamic>>> getARAging() async {
@@ -5068,15 +5583,15 @@ class DatabaseHelper {
 
     for (final g in groups) {
       final bal = g.balance;
-      DateTime latestRet = pureNow;
+      DateTime? latestRet;
       for (final r in g.items) {
         final d = _safeParseDate(r['returnDate']);
         if (d != null) {
           final pd = DateTime(d.year, d.month, d.day);
-          if (pd.isAfter(latestRet) || latestRet == pureNow) latestRet = pd;
+          if (latestRet == null || pd.isAfter(latestRet)) latestRet = pd;
         }
       }
-      int days = pureNow.difference(latestRet).inDays;
+      int days = pureNow.difference(latestRet ?? pureNow).inDays;
       if (days < 0) days = 0;
 
       final entry = byCustomer.putIfAbsent(g.contractor, () => {
@@ -5266,19 +5781,31 @@ class DatabaseHelper {
   static Future<List<Map<String, dynamic>>> getInventoryValuationReport({String method = 'SLM'}) async {
     final db = await getDatabase();
     final itemRows = await db.query('items');
-    final rentalRows = await db.query('rentals', where: 'COALESCE(isCancelled, 0) = 0');
+    final rentalRows = await db.rawQuery(
+      "SELECT rentals.*, "
+      "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
+      "FROM rentals "
+      "LEFT JOIN orders ON orders.id=rentals.orderId "
+      "WHERE COALESCE(rentals.isCancelled, 0) = 0",
+    );
     final groups = groupRentalsByInvoice(rentalRows);
     final revenueMap = <int, double>{};
     for (final g in groups) {
-      final sub = g.calculateTotalCost();
+      final fin = g.calculateFinancialBreakdown();
+      final totalBase = (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
       final gDisc = g.discount;
-      for (final r in g.items) {
-        if ((r['isCancelled'] as int? ?? 0) == 1) continue;
+      final activeItems = g.items.where((r) => (r['isCancelled'] as int? ?? 0) == 0).toList();
+      for (final r in activeItems) {
         final itemId = r['itemId'] as int?;
         if (itemId == null) continue;
         final lineGross = RentalUtils.calculateLineRent(r) + ((r['penaltyFee'] as num?)?.toDouble() ?? 0.0);
-        final share = sub > 0.0001 ? (lineGross / sub) : (1.0 / g.items.length);
-        final lineNetRev = (lineGross - (gDisc * share)).clamp(0.0, double.infinity);
+        final tType = g._lineTaxType(r);
+        final tMode = g._lineTaxMode(r);
+        final tRate = g._lineTaxRate(r);
+        final taxSettings = buildTaxSettings(tType, tMode, tRate, g.taxRegNo);
+        final lineBase = _taxBreakdown(lineGross, taxSettings)['taxableBase'] ?? lineGross;
+        final share = totalBase > 0.0001 ? (lineBase / totalBase) : (1.0 / activeItems.length);
+        final lineNetRev = (lineBase - (gDisc * share)).clamp(0.0, double.infinity);
         revenueMap[itemId] = (revenueMap[itemId] ?? 0.0) + lineNetRev;
       }
     }
@@ -5289,7 +5816,9 @@ class DatabaseHelper {
     for (final item in itemRows) {
       final unitPrice = (item['purchasePrice'] as num?)?.toDouble() ?? 0.0;
       final totalUnits = (item['total'] as int?) ?? 0;
-      final totalCost = unitPrice * (totalUnits > 0 ? totalUnits : 0);
+      final lostUnits = (item['lostQty'] as int?) ?? 0;
+      final serviceableUnits = (totalUnits - lostUnits).clamp(0, totalUnits);
+      final totalCost = unitPrice * serviceableUnits;
       if (totalCost <= 0) continue;
       final name = item['name'] as String? ?? 'Unnamed Item';
       final lifeMonths = (item['expectedLifeMonths'] as int?) ?? 0;
@@ -5317,7 +5846,7 @@ class DatabaseHelper {
       report.add({
         'id': itemId,
         'name': name,
-        'units': totalUnits,
+        'units': serviceableUnits,
         'unitCost': unitPrice,
         'initialCost': totalCost,
         'bookValue': bookValue,
@@ -5339,6 +5868,7 @@ class RentalGroup {
 
   String get proformaNumber => items.first['proformaNumber'] as String? ?? '';
   String get invoiceNumber => items.first['invoiceNumber'] as String? ?? '';
+  String get customerRefNo => items.first['customerRefNo'] as String? ?? '';
 
   bool get isGroup         => orderId != null;
   bool get isFullyReturned => items.every((r) => r['returned'] == 1);
@@ -5352,8 +5882,6 @@ class RentalGroup {
   String get notes         => items.first['notes']         as String? ?? '';
   String get phone2        => items.first['phone2']        as String? ?? '';
   String get paymentMethod => items.first['paymentMethod'] as String? ?? '';
-  String get proformaNo    => items.first['proformaNo']    as String? ?? '';
-  String get invoiceNo     => items.first['invoiceNo']     as String? ?? '';
 
   bool get isDueToday {
     if (isFullyReturned || isCancelled || expectedReturnDate.trim().isEmpty) return false;
@@ -5412,6 +5940,8 @@ class RentalGroup {
       return {
         'lineCostOnly': 0.0,
         'totalPenalty': 0.0,
+        'rentalBase': 0.0,
+        'penaltyBase': 0.0,
         'subtotal': 0.0,
         'taxableBase': 0.0,
         'taxAmount': 0.0,
@@ -5422,7 +5952,7 @@ class RentalGroup {
 
     double lineCostOnly = 0.0;
     double totalPenalty = 0.0;
-    final activeLines = <({Map<String, dynamic> r, double gross})>[];
+    final activeLines = <({Map<String, dynamic> r, double rent, double pen, double gross})>[];
 
     for (final r in items) {
       if ((r['isCancelled'] as int? ?? 0) == 1) continue;
@@ -5430,12 +5960,14 @@ class RentalGroup {
       final pen = (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
       lineCostOnly += rent;
       totalPenalty += pen;
-      activeLines.add((r: r, gross: rent + pen));
+      activeLines.add((r: r, rent: rent, pen: pen, gross: rent + pen));
     }
 
     final subtotal = lineCostOnly + totalPenalty;
     final totalDiscount = discount;
     double totalTaxableBase = 0.0;
+    double totalRentalBase = 0.0;
+    double totalPenaltyBase = 0.0;
     double totalTax = 0.0;
     double preDiscountGrandTotal = 0.0;
     final slabMap = <String, Map<String, dynamic>>{};
@@ -5449,10 +5981,14 @@ class RentalGroup {
       final tb = DatabaseHelper._taxBreakdown(entry.gross, taxSettings);
 
       final base = tb['taxableBase'] ?? entry.gross;
+      final rentBase = entry.gross > 0.0001 ? base * (entry.rent / entry.gross) : 0.0;
+      final penBase = base - rentBase;
       final taxAmt = tb['taxAmount'] ?? 0.0;
       final lineGrand = tb['grandTotal'] ?? entry.gross;
 
       totalTaxableBase += base;
+      totalRentalBase += rentBase;
+      totalPenaltyBase += penBase;
       totalTax += taxAmt;
       preDiscountGrandTotal += lineGrand;
 
@@ -5483,6 +6019,8 @@ class RentalGroup {
     return {
       'lineCostOnly': lineCostOnly,
       'totalPenalty': totalPenalty,
+      'rentalBase': totalRentalBase,
+      'penaltyBase': totalPenaltyBase,
       'subtotal': subtotal,
       'taxableBase': totalTaxableBase,
       'taxAmount': totalTax,
@@ -5920,12 +6458,13 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _idx = 0;
   final List<ScrollController> _tabScrolls = List.generate(4, (_) => ScrollController());
+  Timer? _startupTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future.delayed(const Duration(milliseconds: 500), () async {
+      _startupTimer = Timer(const Duration(milliseconds: 500), () async {
         if (mounted) {
           NotificationService.checkAndNotify();
           final biz = await DatabaseHelper.getBusinessInfo();
@@ -5941,6 +6480,7 @@ class _MainShellState extends State<MainShell> {
 
   @override
   void dispose() {
+    _startupTimer?.cancel();
     for (final c in _tabScrolls) {
       c.dispose();
     }
@@ -6060,7 +6600,12 @@ class _MainShellState extends State<MainShell> {
                         Navigator.pop(context);
                         final result = await DatabaseHelper.importBackup();
                         m.showSnackBar(SnackBar(content: Text(result)));
-                        if (mounted) setState(() {});
+                        if (mounted && (result.startsWith('Restored database') || result.startsWith('Legacy .db backup restored'))) {
+                          Navigator.of(context).pushAndRemoveUntil(
+                            MaterialPageRoute(builder: (context) => const MainShell()),
+                            (route) => false,
+                          );
+                        }
                       },
                     ),
                     _drawerNavItem(
@@ -6072,27 +6617,22 @@ class _MainShellState extends State<MainShell> {
                         Navigator.pop(context);
                         final report = await DatabaseHelper.diagnoseAndRepairAttachments();
                         if (!navCtx.mounted) return;
-                        showDialog(
-                          context: navCtx,
-                          builder: (dCtx) => AlertDialog(
-                            title: Row(children: [
-                              Icon(Icons.verified_user, color: Theme.of(dCtx).colorScheme.primary),
-                              const SizedBox(width: 8),
-                              const Text('Media Integrity Check'),
-                            ]),
-                            content: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Total DB Links: ${report['total']}'),
-                                const SizedBox(height: 4),
-                                Text('Verified (SHA-256 OK): ${report['verified']}', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.w600)),
-                                Text('Missing Files: ${report['missing']}', style: TextStyle(color: (report['missing'] as int) > 0 ? Colors.redAccent : null)),
-                                Text('Corrupted / Mismatched: ${report['corrupted']}', style: TextStyle(color: (report['corrupted'] as int) > 0 ? Colors.redAccent : null)),
-                                Text('Orphans Auto-Recovered: ${report['recovered']}', style: TextStyle(color: (report['recovered'] as int) > 0 ? Colors.blue : null)),
-                              ],
-                            ),
-                            actions: [ElevatedButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Close'))],
+                        AppUI.showInfoDialog(
+                          navCtx,
+                          title: 'Media Integrity Check',
+                          icon: Icons.verified_user,
+                          closeLabel: 'Close',
+                          content: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Total DB Links: ${report['total']}'),
+                              const SizedBox(height: 4),
+                              Text('Verified (SHA-256 OK): ${report['verified']}', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.w600)),
+                              Text('Missing Files: ${report['missing']}', style: TextStyle(color: (report['missing'] as int) > 0 ? Colors.redAccent : null)),
+                              Text('Corrupted / Mismatched: ${report['corrupted']}', style: TextStyle(color: (report['corrupted'] as int) > 0 ? Colors.redAccent : null)),
+                              Text('Orphans Auto-Recovered: ${report['recovered']}', style: TextStyle(color: (report['recovered'] as int) > 0 ? Colors.blue : null)),
+                            ],
                           ),
                         );
                       },
@@ -6296,16 +6836,15 @@ class _MainShellState extends State<MainShell> {
                         HapticFeedback.mediumImpact();
                         if (isActive || accountFiles.length <= 1) {
                           if (!ctx.mounted) return;
-                          await showDialog<void>(
-                            context: ctx,
-                            builder: (d) => AlertDialog(
-                              title: const Text('Cannot Delete Account'),
-                              content: Text(
-                                isActive
-                                    ? 'Switch to another business account before deleting "$displayName".'
-                                    : 'At least one personal business account must remain.',
-                              ),
-                              actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('OK'))],
+                          await AppUI.showInfoDialog(
+                            ctx,
+                            title: 'Cannot Delete Account',
+                            icon: Icons.block_rounded,
+                            iconColor: Colors.orange,
+                            content: Text(
+                              isActive
+                                  ? 'Switch to another business account before deleting "$displayName".'
+                                  : 'At least one personal business account must remain.',
                             ),
                           );
                           return;
@@ -6383,24 +6922,26 @@ class _MainShellState extends State<MainShell> {
                     leading: const Icon(Icons.add_business, color: Colors.blue),
                     title: const Text('Add New Business'),
                     onTap: () async {
-                      final nameC = TextEditingController();
-                      final newName = await showDialog<String>(
-                        context: context,
-                        builder: (d) => AlertDialog(
-                          title: const Text('New Business Name'),
-                          content: TextField(controller: nameC, decoration: const InputDecoration(hintText: 'e.g. South Branch')),
-                          actions: [
-                            TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
-                            ElevatedButton(onPressed: () => Navigator.pop(d, nameC.text.trim()), child: const Text('Create')),
-                          ],
-                        ),
+                      final newName = await AppUI.showPromptDialog(
+                        context,
+                        title: 'New Business Name',
+                        label: 'Business Name *',
+                        hintText: 'e.g. South Branch',
+                        confirmLabel: 'Create',
                       );
-                      AppUI.disposeAfterDialog([nameC]);
                       if (!mounted) return;
                       if (newName != null && newName.isNotEmpty) {
                         final safeStem = newName.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
                         final newFile = '${safeStem.isEmpty ? 'business_${DateTime.now().millisecondsSinceEpoch}' : safeStem}.db';
-                        if (newFile != DemoBusinessSeeder.dbFileName && !accountFiles.contains(newFile)) {
+                        if (newFile == DemoBusinessSeeder.dbFileName) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('That name is reserved for the Demo sandbox. Please choose another name.')),
+                          );
+                        } else if (accountFiles.contains(newFile)) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('A business account with that name already exists.')),
+                          );
+                        } else {
                           accountFiles.add(newFile);
                           await prefs.setStringList('registered_accounts', accountFiles);
                           await prefs.setString('display_name_$newFile', newName);
@@ -6440,12 +6981,13 @@ class _MainShellState extends State<MainShell> {
 class UniversalRentalCard extends StatelessWidget {
   final RentalGroup group;
   final List<Map<String, dynamic>>? paymentLogs;
+  final int attachmentCount;
   final bool showCustomerName;
-  final VoidCallback? onEdit, onReturn, onSettle, onPdf, onProforma, onCancel, onViewPayments;
+  final VoidCallback? onEdit, onReturn, onSettle, onPdf, onProforma, onCancel, onViewPayments, onReload;
 
   const UniversalRentalCard({
-    super.key, required this.group, this.paymentLogs, this.showCustomerName = true,
-    this.onEdit, this.onReturn, this.onSettle, this.onPdf, this.onProforma, this.onCancel, this.onViewPayments,
+    super.key, required this.group, this.paymentLogs, this.attachmentCount = 0, this.showCustomerName = true,
+    this.onEdit, this.onReturn, this.onSettle, this.onPdf, this.onProforma, this.onCancel, this.onViewPayments, this.onReload,
   });
 
   @override
@@ -6474,7 +7016,7 @@ class UniversalRentalCard extends StatelessWidget {
               TextSpan(text: group.contractor, style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700)),
               if (group.phone.isNotEmpty) TextSpan(text: '  | Ph# ${group.phone}${group.phone2.isNotEmpty ? ' / ${group.phone2}' : ''}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
             ]), overflow: TextOverflow.ellipsis)
-                : Text(group.orderId != null ? (group.invoiceNumber.isNotEmpty ? '${group.invoiceNumber}${group.proformaNumber.isNotEmpty ? " ref ${group.proformaNumber}" : ""}' : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}')) : (group.isFullyReturned ? 'Settled Rental' : 'Active Rental'), style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700))),
+                : Text(group.orderId != null ? (group.invoiceNumber.isNotEmpty ? '${group.invoiceNumber}${group.proformaNumber.isNotEmpty ? " ref ${group.proformaNumber}" : ""}${group.customerRefNo.isNotEmpty ? " • PO: ${group.customerRefNo}" : ""}' : (group.proformaNumber.isNotEmpty ? '${group.proformaNumber}${group.customerRefNo.isNotEmpty ? " • PO: ${group.customerRefNo}" : ""}' : 'ORD-${group.orderId}')) : (group.isFullyReturned ? 'Settled Rental' : 'Active Rental'), style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700))),
             if (group.isCancelled) AppUI.tag('CANCELLED', Colors.redAccent, margin: const EdgeInsets.only(left: 6))
             else if (group.badDebt > 0) AppUI.tag('BAD DEBT', Colors.redAccent, margin: const EdgeInsets.only(left: 6))
             else if (isDueToday) AppUI.tag('DUE TODAY', Colors.amber, margin: const EdgeInsets.only(left: 6))
@@ -6482,7 +7024,7 @@ class UniversalRentalCard extends StatelessWidget {
             else if (group.isFullyReturned) AppUI.tag(group.balance < 0 ? 'REFUND DUE' : 'RECEIVABLE', group.balance < 0 ? Colors.orange : Colors.green, margin: const EdgeInsets.only(left: 6)),
             SizedBox(width: 32, child: PopupMenuButton<String>(
               tooltip: 'Options',
-              onSelected: (val) {
+              onSelected: (val) async {
                 if (val == 'edit') { onEdit?.call(); }
                 if (val == 'cancel') { onCancel?.call(); }
                 if (val == 'pdf' && group.orderId != null) { onPdf?.call(); }
@@ -6491,15 +7033,16 @@ class UniversalRentalCard extends StatelessWidget {
                   final docLabel = group.invoiceNumber.isNotEmpty
                       ? group.invoiceNumber
                       : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}');
-                  AttachmentSheet.show(context, entityType: 'order', entityId: group.orderId!, title: 'Attachments — $docLabel');
+                  await AttachmentSheet.show(context, entityType: 'order', entityId: group.orderId!, title: 'Attachments — $docLabel');
+                  onReload?.call();
                 }
               },
               itemBuilder: (_) => [
-                if (onEdit != null) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
-                if (group.orderId != null) const PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 18, color: Colors.teal), SizedBox(width: 8), Text('Attachments')])),
+                if (onEdit != null && !group.isCancelled) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
+                if (group.orderId != null) PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                 if (onProforma != null && group.orderId != null) const PopupMenuItem(value: 'proforma', child: Row(children: [Icon(Icons.description_outlined, size: 18, color: Colors.blueAccent), SizedBox(width: 8), Text('Proforma PDF', style: TextStyle(color: Colors.blueAccent))])),
                 if (onPdf != null && group.orderId != null) PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text('Invoice PDF', style: TextStyle(color: cs.primary))])),
-                if (onCancel != null && !group.isCancelled) const PopupMenuItem(value: 'cancel', child: Row(children: [Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), SizedBox(width: 8), Text('Cancel Invoice', style: TextStyle(color: Colors.orange))])),
+                if (onCancel != null && !group.isCancelled) PopupMenuItem(value: 'cancel', child: Row(children: [const Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), const SizedBox(width: 8), Text(group.isFullyReturned ? 'Cancel Invoice' : 'Cancel Order', style: const TextStyle(color: Colors.orange))])),
               ],
               child: const Align(alignment: Alignment.centerRight, child: Icon(Icons.more_vert, size: 20)),
             )),
@@ -6508,13 +7051,14 @@ class UniversalRentalCard extends StatelessWidget {
             if (showCustomerName && group.orderId != null) ...[
               TextSpan(text: group.invoiceNumber.isNotEmpty ? group.invoiceNumber : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}'), style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
               if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty) TextSpan(text: ' ref ${group.proformaNumber}', style: const TextStyle(fontStyle: FontStyle.italic, fontSize: 11.5)),
+              if (group.customerRefNo.isNotEmpty) TextSpan(text: '  •  PO: ${group.customerRefNo}', style: const TextStyle(fontStyle: FontStyle.italic, fontSize: 11.5)),
               if (group.address.isNotEmpty) const TextSpan(text: '  |  '),
             ],
             if (group.address.isNotEmpty) TextSpan(text: 'Site: ${group.address}'),
           ]))),
           Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: compact ? 13 : 13.5), children: [
             TextSpan(text: 'Checkout: ${DatabaseHelper.formatDateString(group.checkoutDate)}'),
-            if (!group.isFullyReturned) ...[
+            if (!group.isFullyReturned && !group.isCancelled) ...[
               const TextSpan(text: '  |  '),
               TextSpan(text: '$dayCount days', style: kTabularStyle.copyWith(fontWeight: FontWeight.w700, color: isOverdue ? Colors.orange : Colors.blue)),
               if (group.expectedReturnDate.isNotEmpty) ...[
@@ -6541,12 +7085,12 @@ class UniversalRentalCard extends StatelessWidget {
             final lineTaxRate = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : group.taxRate;
             final durSuffix = unit == 'month' ? ' [${dur.unitLabel}]' : '';
             final taxSuffix = lineTaxRate > 0 ? ' (${lineTaxRate == lineTaxRate.roundToDouble() ? lineTaxRate.toStringAsFixed(0) : lineTaxRate.toStringAsFixed(1)}% tax)' : '';
-            return Padding(padding: EdgeInsets.symmetric(vertical: compact ? 1.5 : 3.5), child: Row(children: [
-              Icon(isRet ? Icons.check_circle : Icons.radio_button_checked, size: compact ? 14 : 16, color: isRet ? Colors.green : Colors.redAccent),
-              const SizedBox(width: 8),
-              Expanded(child: Text('${r['itemName']} x ${r['qty']} @ ${formatMoney(lineRate)}$unitSuffix$durSuffix$taxSuffix', style: kTabularStyle.copyWith(fontSize: 12.5, color: isRet ? Colors.grey : null))),
-              if (isRet) Text(DatabaseHelper.formatDateString(r['returnDate'] as String?), style: const TextStyle(color: Colors.green, fontSize: 11)),
-            ]));
+            return AppUI.transactionItemRow(
+              context,
+              label: '${r['itemName']} x ${r['qty']} @ ${formatMoney(lineRate)}$unitSuffix$durSuffix$taxSuffix',
+              isDone: isRet,
+              doneDateText: isRet ? DatabaseHelper.formatDateString(r['returnDate'] as String?) : null,
+            );
           }),
           if (group.notes.isNotEmpty) Padding(padding: EdgeInsets.only(top: compact ? 2 : 4), child: Text('Note: ${group.notes}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12))),
           SizedBox(height: compact ? 6 : 8),
@@ -6561,11 +7105,12 @@ class UniversalRentalCard extends StatelessWidget {
                 double laterPayments = 0.0;
                 double totalRefunds = 0.0;
 
-                if (group.isFullyReturned) {
+                if (group.isFullyReturned || group.isCancelled) {
                   final payments = paymentLogs ?? const [];
                   if (payments.isNotEmpty) {
                     for (var p in payments) {
                       double amt = (p['amount'] as num).toDouble();
+                      if (amt.abs() <= 0.0001) continue;
                       if (amt < 0) {
                         totalRefunds += amt.abs();
                       } else {
@@ -6590,7 +7135,7 @@ class UniversalRentalCard extends StatelessWidget {
                 return AppUI.finSummaryBox(
                   context,
                   children: [
-                    if (!group.isFullyReturned) ...[
+                    if (!group.isFullyReturned && !group.isCancelled) ...[
                       AppUI.finRow('Estimated Total:', formatMoney(group.grandTotal), bold: true),
                       if (taxAmount > 0) AppUI.finRow('Includes Est. Tax:', formatMoney(taxAmount), color: Theme.of(context).textTheme.bodySmall?.color),
                       if (group.advance > 0) Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Row(children: [const Text('Adv/Security:', style: TextStyle(fontSize: 12.5)), _PaymentLabel(group.paymentMethod)]), Text(formatMoney(group.advance), style: kTabularStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500))]),
@@ -6632,14 +7177,7 @@ class UniversalRentalCard extends StatelessWidget {
                 ),
               ),
               if (onViewPayments != null)
-                InkWell(
-                  onTap: onViewPayments,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(Icons.receipt_long, color: cs.primary, size: 20),
-                  ),
-                ),
+                AppUI.ledgerIconButton(context, onPressed: onViewPayments!),
               if (!group.isFullyReturned && !group.isCancelled && onReturn != null) ...[
                 const SizedBox(width: 10),
                 ElevatedButton.icon(
@@ -6742,6 +7280,7 @@ class UniversalPOCard extends StatelessWidget {
     if (payments.isNotEmpty) {
       for (var p in payments) {
         double amt = (p['amount'] as num).toDouble();
+        if (amt.abs() <= 0.0001) continue;
         if (amt < 0) {
           totalRefunds += amt.abs();
         } else {
@@ -6789,6 +7328,7 @@ class UniversalPOCard extends StatelessWidget {
           final poItemId = parts.length >= 9 ? (int.tryParse(parts[8]) ?? 0) : 0;
           final itemId = parts.length >= 10 ? (int.tryParse(parts[9]) ?? 0) : 0;
           final damagedQty = parts.length >= 11 ? (int.tryParse(parts[10]) ?? 0) : 0;
+          final lineRecDate = parts.length >= 12 ? parts[11].trim() : '';
 
           parsedItems.add({
             'id': poItemId,
@@ -6802,28 +7342,42 @@ class UniversalPOCard extends StatelessWidget {
             'taxRate': taxRate,
             'taxAmount': taxAmount,
             'taxCode': taxCode,
+            'receivedDate': lineRecDate,
           });
-
-          final isItemDone = isReceived || (recQty + damagedQty) >= qty;
-          final taxSuffix = taxRate > 0 ? ' (+${taxRate == taxRate.roundToDouble() ? taxRate.toStringAsFixed(0) : taxRate.toStringAsFixed(1)}% tax)' : '';
-          final recTag = (!isReceived && (recQty > 0 || damagedQty > 0))
-              ? ' [Rec: $recQty/$qty${damagedQty > 0 ? ', Rej: $damagedQty' : ''}]'
-              : (isReceived && damagedQty > 0 ? ' [Rej: $damagedQty]' : '');
-
-          itemWidgets.add(
-            Padding(
-              padding: EdgeInsets.symmetric(vertical: compact ? 1.5 : 3.5),
-              child: Row(
-                children: [
-                  Icon(isCancelled ? Icons.cancel : (isItemDone ? Icons.check_circle : Icons.radio_button_checked), size: compact ? 14 : 16, color: isCancelled ? Colors.redAccent : (isItemDone ? Colors.green : Colors.redAccent)),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text('$itemName x $qty @ ${formatMoney(unitCost)}$taxSuffix$recTag', style: kTabularStyle.copyWith(fontSize: 12.5, decoration: isCancelled ? TextDecoration.lineThrough : null, color: isCancelled ? Colors.grey : null))),
-                  Text(formatMoney(lineTotal), style: kTabularStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w600, decoration: isCancelled ? TextDecoration.lineThrough : null, color: isCancelled ? Colors.grey : null)),
-                ],
-              ),
-            ),
-          );
         }
+      }
+
+      parsedItems.sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
+
+      for (final pItem in parsedItems) {
+        final itemName = pItem['itemName'] as String;
+        final qty = pItem['qty'] as int;
+        final unitCost = pItem['unitCost'] as double;
+        final lineTotal = pItem['lineTotal'] as double;
+        final taxRate = pItem['taxRate'] as double;
+        final recQty = pItem['receivedQty'] as int;
+        final damagedQty = pItem['damagedQty'] as int;
+        final lineRecDate = pItem['receivedDate'] as String;
+
+        final isItemDone = isReceived || (recQty + damagedQty) >= qty;
+        final itemRecDate = lineRecDate.isNotEmpty
+            ? lineRecDate
+            : (isItemDone ? (po['receivedDate'] as String? ?? '').trim() : '');
+        final taxSuffix = taxRate > 0 ? ' (+${taxRate == taxRate.roundToDouble() ? taxRate.toStringAsFixed(0) : taxRate.toStringAsFixed(1)}% tax)' : '';
+        final rejTag = damagedQty > 0 ? ' (Rej: $damagedQty)' : '';
+
+        itemWidgets.add(
+          AppUI.transactionItemRow(
+            context,
+            label: '$itemName x $qty @ ${formatMoney(unitCost)}$taxSuffix$rejTag',
+            isDone: isItemDone,
+            isCancelled: isCancelled,
+            trailingAmount: formatMoney(lineTotal),
+            doneDateText: (isItemDone && !isCancelled && itemRecDate.isNotEmpty)
+                ? DatabaseHelper.formatDateString(itemRecDate)
+                : null,
+          ),
+        );
       }
     }
 
@@ -6880,11 +7434,20 @@ class UniversalPOCard extends StatelessWidget {
                         onReload?.call();
                       } else if (val == 'cancel') {
                         final ok = await _confirmDialog(context, title: 'Void PO', message: 'Cancel this purchase and reverse inventory?', confirmLabel: 'Void');
-                        if (ok) { await DatabaseHelper.cancelPurchaseOrder(po['id'] as int); onReload?.call(); }
+                        if (ok) {
+                          try {
+                            await DatabaseHelper.cancelPurchaseOrder(po['id'] as int);
+                            onReload?.call();
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+                            }
+                          }
+                        }
                       }
                     },
                     itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit PO')])),
+                      if (!isCancelled) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit PO')])),
                       PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text(isReceived ? 'Vendor Bill PDF' : 'PO PDF', style: TextStyle(color: cs.primary))])),
                       PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                       if (!isCancelled) const PopupMenuItem(value: 'cancel', child: Row(children: [Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), SizedBox(width: 8), Text('Cancel PO', style: TextStyle(color: Colors.orange))])),
@@ -6946,20 +7509,8 @@ class UniversalPOCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                InkWell(
-                  onTap: onViewPayments ?? () => AppUI.showLedgerViewPicker(
-                    context,
-                    ledgerType: 'Vendor Ledger (A/P)',
-                    orderId: poId,
-                    displayDocNumber: poNum.isNotEmpty ? poNum : null,
-                    onReturn: onReload,
-                  ),
-                  borderRadius: BorderRadius.circular(6),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(Icons.receipt_long, color: cs.primary, size: 20),
-                  ),
-                ),
+                if (onViewPayments != null)
+                  AppUI.ledgerIconButton(context, onPressed: onViewPayments!),
                 if (!isReceived && !isCancelled) ...[
                   const SizedBox(width: 10),
                   ElevatedButton.icon(
@@ -7098,7 +7649,7 @@ class _SearchBar extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (controller.text.isNotEmpty)
-                      IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: onClear),
+                      IconButton(icon: const Icon(Icons.clear, size: 18), tooltip: 'Clear', onPressed: onClear),
                     if (filterOptions != null && filterValue != null && onFilterChanged != null)
                       _menuButton(
                         context: context,
@@ -7151,7 +7702,7 @@ class TransactionDialogs {
     final double absBal = signedBal.abs();
     final double baseForPct = isVendor
         ? ((po!['grandTotal'] as num?)?.toDouble() ?? absBal)
-        : group!.calculateTotalCost();
+        : group!.grandTotal;
     final double tol = appSettingsNotifier.paymentTolerance;
 
     final payC = TextEditingController(text: absBal.toStringAsFixed(2));
@@ -7162,6 +7713,7 @@ class TransactionDialogs {
     bool isBadDebt = false;
     bool autoClearShortfall = true;
     DateTime payDate = DateTime.now();
+    final stagedAttachments = <({String name, Uint8List bytes})>[];
 
     final title = isVendor
         ? (isRefund ? 'Record Vendor Refund' : 'Record Vendor Payment')
@@ -7206,9 +7758,10 @@ class TransactionDialogs {
       final isoDt = DatabaseHelper.isoDate(payDate);
 
       try {
+        int attSaved = 0;
         if (isVendor) {
           final finalAmount = isRefund ? -amt : amt;
-          await DatabaseHelper.recordPOPayment(
+          final logId = await DatabaseHelper.recordPOPayment(
             po!['id'] as int,
             finalAmount,
             method,
@@ -7218,9 +7771,25 @@ class TransactionDialogs {
             discountAmount: isRefund ? 0.0 : disc,
             referenceNo: refNo,
           );
+          if (logId != null && stagedAttachments.isNotEmpty) {
+            for (final f in stagedAttachments) {
+              try {
+                await DatabaseHelper.saveVerifiedAttachment(
+                  entityType: 'vendor_payment_log',
+                  entityId: logId,
+                  originalName: f.name,
+                  bytes: f.bytes,
+                );
+                attSaved++;
+              } catch (e) {
+                debugPrint('Failed to save vendor payment proof ${f.name}: $e');
+              }
+            }
+          }
           if (context.mounted) {
+            final attSuffix = attSaved > 0 ? ' ($attSaved proof${attSaved == 1 ? '' : 's'})' : '';
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(isRefund ? 'Vendor refund recorded.' : (isFull ? 'Vendor bill settled fully.' : 'Partial vendor payment recorded.'))),
+              SnackBar(content: Text('${isRefund ? 'Vendor refund recorded' : (isFull ? 'Vendor bill settled fully' : 'Partial vendor payment recorded')}$attSuffix.')),
             );
           }
         } else if (isBadDebt) {
@@ -7235,7 +7804,7 @@ class TransactionDialogs {
             );
           }
         } else {
-          await DatabaseHelper.addPaymentToRentalGroup(
+          final logId = await DatabaseHelper.addPaymentToRentalGroup(
             group!.items.first['id'] as int,
             isRefund ? -amt : amt,
             isFull,
@@ -7245,9 +7814,25 @@ class TransactionDialogs {
             paidAt: isoDt,
             referenceNo: refNo,
           );
+          if (logId != null && stagedAttachments.isNotEmpty) {
+            for (final f in stagedAttachments) {
+              try {
+                await DatabaseHelper.saveVerifiedAttachment(
+                  entityType: 'payment_log',
+                  entityId: logId,
+                  originalName: f.name,
+                  bytes: f.bytes,
+                );
+                attSaved++;
+              } catch (e) {
+                debugPrint('Failed to save payment proof ${f.name}: $e');
+              }
+            }
+          }
           if (context.mounted) {
+            final attSuffix = attSaved > 0 ? ' ($attSaved proof${attSaved == 1 ? '' : 's'})' : '';
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(isFull ? 'Settled fully.' : 'Partial recorded.')),
+              SnackBar(content: Text('${isFull ? 'Settled fully' : 'Partial recorded'}$attSuffix.')),
             );
           }
         }
@@ -7278,6 +7863,10 @@ class TransactionDialogs {
             shortfall > 0.01 &&
             shortfall <= tol + 0.0001;
 
+        final bool isFullAmt = (enteredAmt - absBal).abs() < 0.01;
+        final bool isHalfAmt = (enteredAmt - (absBal * 0.5)).abs() < 0.01;
+        final bool isRoundAmt = (enteredAmt - absBal.floorToDouble()).abs() < 0.01 && absBal != absBal.floorToDouble();
+
         return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(
             isRefund
@@ -7291,17 +7880,20 @@ class TransactionDialogs {
             runSpacing: 4,
             children: [
               ActionChip(
-                label: const Text('Full Bal', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                label: Text('Full Bal', style: TextStyle(fontSize: 11.5, fontWeight: isFullAmt ? FontWeight.bold : FontWeight.w500, color: isFullAmt ? cs.primary : null)),
+                side: isFullAmt ? BorderSide(color: cs.primary) : null,
                 padding: EdgeInsets.zero,
                 onPressed: () { payC.text = absBal.toStringAsFixed(2); setSt(() {}); },
               ),
               ActionChip(
-                label: const Text('50%', style: TextStyle(fontSize: 11.5)),
+                label: Text('50%', style: TextStyle(fontSize: 11.5, fontWeight: isHalfAmt ? FontWeight.bold : FontWeight.w500, color: isHalfAmt ? cs.primary : null)),
+                side: isHalfAmt ? BorderSide(color: cs.primary) : null,
                 padding: EdgeInsets.zero,
                 onPressed: () { payC.text = (absBal * 0.5).toStringAsFixed(2); setSt(() {}); },
               ),
               ActionChip(
-                label: const Text('Round Cash', style: TextStyle(fontSize: 11.5)),
+                label: Text('Round Cash', style: TextStyle(fontSize: 11.5, fontWeight: isRoundAmt ? FontWeight.bold : FontWeight.w500, color: isRoundAmt ? cs.primary : null)),
+                side: isRoundAmt ? BorderSide(color: cs.primary) : null,
                 padding: EdgeInsets.zero,
                 onPressed: () { payC.text = (absBal.floorToDouble()).toStringAsFixed(2); setSt(() {}); },
               ),
@@ -7341,37 +7933,55 @@ class TransactionDialogs {
             ),
           ],
           if (!isBadDebt) ...[
-            DropdownButtonFormField<String>(
-              initialValue: method,
-              decoration: AppUI.inputDecoration('Method', i: Icons.payment),
-              items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
-              onChanged: (v) => setSt(() => method = v!),
+            AppUI.buildMethodDateRow(
+              ctx,
+              method: method,
+              methodOptions: methodOptions,
+              onMethodChanged: (v) => setSt(() => method = v),
+              payDate: payDate,
+              onDateChanged: (p) => setSt(() => payDate = p),
             ),
             const SizedBox(height: 12),
-            AppUI.buildTextField(controller: refC, label: 'Ref / UTR / Cheque # (Optional)'),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text('Date: ${DatabaseHelper.formatDateFromDt(payDate)}'),
-              trailing: Icon(Icons.calendar_month, color: cs.primary),
-              onTap: () async {
-                final p = await AppUI.pickDateWithCurrentTime(ctx, payDate, lastDate: DateTime.now());
-                if (p != null) setSt(() => payDate = p);
-              },
+            TextFormField(
+              controller: refC,
+              decoration: AppUI.inputDecoration('Ref / UTR / Cheque # (Opt.)'),
             ),
+            if (enteredAmt > 0.0001 || manualDisc > 0.0001) ...[
+              const SizedBox(height: 10),
+              AppUI.buildStagedAttachmentsRow(
+                ctx,
+                attachments: stagedAttachments,
+                emptyLabel: 'Attach Payment Proof',
+                onAdd: () async {
+                  final added = await AppUI.pickStagedAttachments();
+                  if (added.isNotEmpty) setSt(() => stagedAttachments.addAll(added));
+                },
+                onRemove: (i) => setSt(() => stagedAttachments.removeAt(i)),
+              ),
+            ],
           ],
-          if (!isVendor && !isRefund)
+          if (!isVendor && !isRefund) ...[
+            const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Write off Bad Debt', style: TextStyle(color: Colors.red)),
               subtitle: const Text('Customer defaulted.'),
               value: isBadDebt,
               activeThumbColor: Colors.red,
-              onChanged: (v) => setSt(() { isBadDebt = v; if (v) discType = 'None'; }),
+              onChanged: (v) => setSt(() {
+                isBadDebt = v;
+                if (v) {
+                  discType = 'None';
+                  stagedAttachments.clear();
+                }
+              }),
             ),
+          ],
           if (!isBadDebt && !isRefund) ...[
-            SizedBox(height: s.gapSm),
+            SizedBox(height: s.isCompact ? 12 : 14),
             DropdownButtonFormField<String>(
               initialValue: discType,
+              isExpanded: true,
               decoration: AppUI.inputDecoration(isVendor ? 'Vendor Discount / Allowance' : 'Discount'),
               items: const [
                 DropdownMenuItem(value: 'None', child: Text('None')),
@@ -7458,6 +8068,7 @@ class TransactionDialogs {
     DateTime payDate = DateTime.now();
     bool autoClearShortfall = true;
     bool lumpManuallyEdited = false;
+    final stagedAttachments = <({String name, Uint8List bytes})>[];
 
     int selectedCount() => rows.where((r) => r['selected'] as bool).length;
     double selectedTotalDue() => rows.where((r) => r['selected'] as bool).fold(0.0, (s, r) => s + (r['bal'] as double));
@@ -7535,409 +8146,517 @@ class TransactionDialogs {
       return (tailIdx: candidateIdx, shortfall: candidateShortfall);
     }
 
-    await AppUI.showFormDialog(
-      context,
-      title: isVendor ? 'Bulk Pay Vendor (A/P)' : 'Bulk Settle Customer (A/R)',
-      onSave: () async {
-        if (selectedCount() == 0) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Tick at least one ${isVendor ? 'PO' : 'invoice'} to settle.')));
-          }
-          throw Exception('Validation Error');
-        }
-        final allocations = <Map<String, dynamic>>[];
-        double sumCash = 0.0;
-        final tolTarget = findToleranceTarget();
+    final formKey = GlobalKey<FormState>();
 
-        for (int i = 0; i < rows.length; i++) {
-          final r = rows[i];
-          if (!(r['selected'] as bool)) continue;
-          final bal = r['bal'] as double;
-          final paid = double.tryParse((r['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-          if (paid < 0 || paid > bal + 0.01) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Invalid amount for ${r['docLabel']}.')));
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final s = AppProvider.of(ctx);
+        final cs = Theme.of(ctx).colorScheme;
+        final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+
+        return PopScope(
+          onPopInvokedWithResult: (_, __) => FocusManager.instance.primaryFocus?.unfocus(),
+          child: StatefulBuilder(builder: (bCtx, setSt) {
+            final tolTarget = findToleranceTarget();
+            final selCount = selectedCount();
+            final selDue = selectedTotalDue();
+            final allSelected = selCount == rows.length;
+            final typedLump = double.tryParse(lumpC.text.trim()) ?? 0.0;
+            double totalPaid = 0.0;
+            int settledCount = 0;
+            for (int i = 0; i < rows.length; i++) {
+              if (!(rows[i]['selected'] as bool)) continue;
+              final bal = rows[i]['bal'] as double;
+              final paid = double.tryParse((rows[i]['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
+              final disc = (autoClearShortfall && tolTarget.tailIdx == i) ? tolTarget.shortfall : 0.0;
+              totalPaid += paid;
+              if ((paid + disc) >= bal - 0.01) settledCount++;
             }
-            throw Exception('Validation Error');
-          }
-          double disc = 0.0;
-          if (autoClearShortfall && tolTarget.tailIdx == i && tolTarget.shortfall > 0.01) {
-            disc = tolTarget.shortfall;
-          }
-          if (paid <= 0.0001 && disc <= 0.0001) continue;
-          sumCash += paid;
-          final isFull = (paid + disc) >= bal - 0.01;
-          if (isVendor) {
-            allocations.add({'poId': r['poId'], 'amount': paid, 'discount': disc});
-          } else {
-            allocations.add({'firstId': r['firstId'], 'allIds': r['allIds'], 'amount': paid, 'discount': disc, 'isFull': isFull});
-          }
-        }
+            final double allocDiff = lumpManuallyEdited ? (typedLump - totalPaid) : 0.0;
+            final bool hasMismatch = lumpManuallyEdited && selCount > 0 && allocDiff.abs() > 0.01;
+            final bool isFullSelAmt = selDue > 0.01 && (typedLump - selDue).abs() < 0.01;
+            final bool isHalfSelAmt = selDue > 0.01 && (typedLump - (selDue * 0.5)).abs() < 0.01;
+            final bool isRoundSelAmt = selDue > 0.01 && (typedLump - selDue.floorToDouble()).abs() < 0.01 && selDue != selDue.floorToDouble();
 
-        if (sumCash <= 0.0001 || allocations.isEmpty) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter a payment amount > 0 on ticked items.')));
-          }
-          throw Exception('Validation Error');
-        }
-
-        if (lumpManuallyEdited) {
-          final typedLump = double.tryParse(lumpC.text.trim()) ?? 0.0;
-          if ((typedLump - sumCash).abs() > 0.01) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Allocated ${formatMoney(sumCash)} does not match entered ${formatMoney(typedLump)}.')),
-              );
-            }
-            throw Exception('Validation Error');
-          }
-        }
-
-        final isoDt = DatabaseHelper.isoDate(payDate);
-        final refNo = refC.text.trim();
-        final String batchId = isVendor
-            ? await DatabaseHelper.recordBulkPOPayment(allocations: allocations, method: method, paidAt: isoDt, referenceNo: refNo)
-            : await DatabaseHelper.recordBulkOrderPayment(allocations: allocations, paymentMethod: method, paidAt: isoDt, referenceNo: refNo);
-
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Batch $batchId saved (${allocations.length} ${isVendor ? 'POs' : 'invoices'} updated).')),
-          );
-        }
-        onSuccess();
-      },
-      children: [
-        StatefulBuilder(builder: (ctx, setSt) {
-          final cs = Theme.of(ctx).colorScheme;
-          final tolTarget = findToleranceTarget();
-          final selCount = selectedCount();
-          final selDue = selectedTotalDue();
-          final allSelected = selCount == rows.length;
-          final typedLump = double.tryParse(lumpC.text.trim()) ?? 0.0;
-          double totalPaid = 0.0;
-          int settledCount = 0;
-          for (int i = 0; i < rows.length; i++) {
-            if (!(rows[i]['selected'] as bool)) continue;
-            final bal = rows[i]['bal'] as double;
-            final paid = double.tryParse((rows[i]['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-            final disc = (autoClearShortfall && tolTarget.tailIdx == i) ? tolTarget.shortfall : 0.0;
-            totalPaid += paid;
-            if ((paid + disc) >= bal - 0.01) settledCount++;
-          }
-          final double allocDiff = lumpManuallyEdited ? (typedLump - totalPaid) : 0.0;
-          final bool hasMismatch = lumpManuallyEdited && selCount > 0 && allocDiff.abs() > 0.01;
-
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(partyName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-              Text(
-                '${rows.length} open ${isVendor ? 'POs' : 'invoices'}  •  Total Due: ${formatMoney(totalDue)}',
-                style: kTabularStyle.copyWith(fontSize: 12.5, color: isVendor ? Colors.redAccent : Colors.green, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  ActionChip(
-                    label: Text(allSelected ? 'Clear All' : 'Tick All', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                    padding: EdgeInsets.zero,
-                    onPressed: () {
-                      toggleSelectAll(!allSelected);
-                      setSt(() {});
-                    },
-                  ),
-                  ActionChip(
-                    label: const Text('Full Selected', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                    padding: EdgeInsets.zero,
-                    onPressed: selDue > 0.01
-                        ? () {
-                            lumpManuallyEdited = true;
-                            lumpC.text = selDue.toStringAsFixed(2);
-                            applyFifoToSelected(selDue);
-                            setSt(() {});
-                          }
-                        : null,
-                  ),
-                  ActionChip(
-                    label: const Text('50%', style: TextStyle(fontSize: 11.5)),
-                    padding: EdgeInsets.zero,
-                    onPressed: selDue > 0.01
-                        ? () {
-                            final v = selDue * 0.5;
-                            lumpManuallyEdited = true;
-                            lumpC.text = v.toStringAsFixed(2);
-                            applyFifoToSelected(v);
-                            setSt(() {});
-                          }
-                        : null,
-                  ),
-                  ActionChip(
-                    label: const Text('Round Cash', style: TextStyle(fontSize: 11.5)),
-                    padding: EdgeInsets.zero,
-                    onPressed: selDue > 0.01
-                        ? () {
-                            final v = selDue.floorToDouble();
-                            lumpManuallyEdited = true;
-                            lumpC.text = v.toStringAsFixed(2);
-                            applyFifoToSelected(v);
-                            setSt(() {});
-                          }
-                        : null,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: lumpC,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: AppUI.inputDecoration('Lump-Sum Amount ($curr)').copyWith(hintText: 'Type amount or tick items below'),
-                onChanged: (val) {
-                  final trimmed = val.trim();
-                  if (trimmed.isEmpty) {
-                    lumpManuallyEdited = false;
-                    applyFifoToSelected(0.0);
-                  } else {
-                    lumpManuallyEdited = true;
-                    final v = double.tryParse(trimmed) ?? 0.0;
-                    applyFifoToSelected(v);
-                  }
-                  setSt(() {});
-                },
-                validator: (v) {
-                  if (selectedCount() == 0) return 'Tick at least one ${isVendor ? 'PO' : 'invoice'} below';
-                  final val = double.tryParse((v ?? '').trim());
-                  if (val == null || val <= 0) return 'Enter amount > 0';
-                  final sDue = selectedTotalDue();
-                  if (val > sDue + 0.01) return 'Exceeds selected due (${formatMoney(sDue)})';
-                  if (lumpManuallyEdited && (val - selectedAllocatedSum()).abs() > 0.01) {
-                    return 'Mismatch: rows total ${formatMoney(selectedAllocatedSum())}';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: method,
-                      isExpanded: true,
-                      decoration: AppUI.inputDecoration('Method', i: Icons.payment),
-                      items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
-                      onChanged: (v) => setSt(() => method = v!),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: InkWell(
-                      onTap: () async {
-                        final p = await AppUI.pickDateWithCurrentTime(ctx, payDate, lastDate: DateTime.now());
-                        if (p != null) setSt(() => payDate = p);
-                      },
-                      child: InputDecorator(
-                        decoration: AppUI.inputDecoration('Date', i: Icons.calendar_today),
-                        child: Text(DatabaseHelper.formatDateFromDt(payDate), style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              AppUI.buildTextField(controller: refC, label: 'Ref / UTR / Dispute Note (Optional)'),
-              if (tolTarget.tailIdx != null) ...[
-                AppUI.accentCard(
-                  ctx,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  accentColor: Colors.green,
-                  tintColor: Colors.green,
-                  child: CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    value: autoClearShortfall,
-                    onChanged: (v) => setSt(() => autoClearShortfall = v ?? true),
-                    title: Text(
-                      'Auto-clear ${formatMoney(tolTarget.shortfall)} on ${rows[tolTarget.tailIdx!]['docLabel']}',
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                    ),
-                    subtitle: Text(
-                      'Within ${formatMoney(tol)} tolerance — settles invoice cleanly.',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                  ),
-                ),
-              ],
-              if (hasMismatch)
-                AppUI.accentCard(
-                  ctx,
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  accentColor: Colors.orange,
-                  tintColor: Colors.orange,
-                  child: Row(
-                    children: [
-                      const Icon(Icons.info_outline, size: 16, color: Colors.orange),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          allocDiff > 0
-                              ? 'Unallocated: ${formatMoney(allocDiff)} left'
-                              : 'Over-allocated by ${formatMoney(allocDiff.abs())}',
-                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.orange),
-                        ),
-                      ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: () {
-                          lumpManuallyEdited = false;
-                          lumpC.text = totalPaid > 0.0001 ? totalPaid.toStringAsFixed(2) : '';
-                          setSt(() {});
-                        },
-                        child: const Text('Sync Lump-Sum', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                      ),
-                    ],
-                  ),
-                ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('Select ${isVendor ? 'POs' : 'Invoices'} ($selCount/${rows.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                  Text('$settledCount/${rows.length} full', style: TextStyle(fontSize: 11.5, color: cs.primary, fontWeight: FontWeight.w600)),
-                ],
-              ),
-              if (selCount == 0)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, bottom: 4),
-                  child: Text(
-                    typedLump > 0.0001
-                        ? 'Tick the ${isVendor ? 'POs' : 'invoices'} below to allocate ${formatMoney(typedLump)}.'
-                        : 'Tick one or more ${isVendor ? 'POs' : 'invoices'} below and adjust amounts if partial/disputed.',
-                    style: TextStyle(fontSize: 11.5, color: cs.primary, fontStyle: FontStyle.italic),
-                  ),
-                ),
-              const SizedBox(height: 6),
-              for (int i = 0; i < rows.length; i++)
-                Builder(builder: (_) {
-                  final r = rows[i];
-                  final isSel = r['selected'] as bool;
-                  final bal = r['bal'] as double;
-                  final paid = double.tryParse((r['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-                  final disc = (isSel && autoClearShortfall && tolTarget.tailIdx == i) ? tolTarget.shortfall : 0.0;
-                  final isFullRow = isSel && (paid + disc) >= bal - 0.01;
-                  final isPartialRow = isSel && paid > 0.0001 && !isFullRow;
-                  final remAfter = (bal - paid - disc).clamp(0.0, double.infinity);
-
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
+            return Padding(
+              padding: EdgeInsets.only(bottom: bottomInset),
+              child: SafeArea(
+                top: false,
+                child: Container(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.90),
+                  padding: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapMd, s.pagePadding.right, s.gapMd),
+                  child: Form(
+                    key: formKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Checkbox(
-                          value: isSel,
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          onChanged: (v) {
-                            toggleRow(i, v ?? false);
-                            setSt(() {});
-                          },
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(isVendor ? Icons.payments_outlined : Icons.account_balance_wallet_outlined, color: cs.primary),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    isVendor ? 'Bulk Pay Vendor (A/P)' : 'Bulk Settle Customer (A/R)',
+                                    style: TextStyle(fontSize: s.isCompact ? 16 : 18, fontWeight: FontWeight.bold),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    partyName,
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Theme.of(ctx).textTheme.bodyMedium?.color),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    '${rows.length} open ${isVendor ? 'POs' : 'invoices'}  •  Total Due: ${formatMoney(totalDue)}',
+                                    style: kTabularStyle.copyWith(fontSize: 12.5, color: isVendor ? Colors.redAccent : Colors.green, fontWeight: FontWeight.w700),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close),
+                              tooltip: 'Close',
+                              onPressed: () {
+                                FocusManager.instance.primaryFocus?.unfocus();
+                                Navigator.pop(bCtx);
+                              },
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: InkWell(
-                            onTap: () {
-                              toggleRow(i, !isSel);
-                              setSt(() {});
-                            },
-                            borderRadius: BorderRadius.circular(4),
+                        const Divider(height: 12),
+                        Flexible(
+                          child: SingleChildScrollView(
                             child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  r['docLabel'] as String,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 12.5,
-                                    color: isSel ? null : Theme.of(ctx).textTheme.bodySmall?.color,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    ActionChip(
+                                      avatar: Icon(allSelected ? Icons.deselect : Icons.select_all, size: 15, color: allSelected ? cs.primary : null),
+                                      label: Text(allSelected ? 'Clear All' : 'Tick All', style: TextStyle(fontSize: 11.5, fontWeight: allSelected ? FontWeight.bold : FontWeight.w500, color: allSelected ? cs.primary : null)),
+                                      side: allSelected ? BorderSide(color: cs.primary) : null,
+                                      padding: EdgeInsets.zero,
+                                      onPressed: () {
+                                        toggleSelectAll(!allSelected);
+                                        setSt(() {});
+                                      },
+                                    ),
+                                    ActionChip(
+                                      label: Text('Full Selected', style: TextStyle(fontSize: 11.5, fontWeight: isFullSelAmt ? FontWeight.bold : FontWeight.w500, color: isFullSelAmt ? cs.primary : null)),
+                                      side: isFullSelAmt ? BorderSide(color: cs.primary) : null,
+                                      padding: EdgeInsets.zero,
+                                      onPressed: selDue > 0.01
+                                          ? () {
+                                              lumpManuallyEdited = true;
+                                              lumpC.text = selDue.toStringAsFixed(2);
+                                              applyFifoToSelected(selDue);
+                                              setSt(() {});
+                                            }
+                                          : null,
+                                    ),
+                                    ActionChip(
+                                      label: Text('50%', style: TextStyle(fontSize: 11.5, fontWeight: isHalfSelAmt ? FontWeight.bold : FontWeight.w500, color: isHalfSelAmt ? cs.primary : null)),
+                                      side: isHalfSelAmt ? BorderSide(color: cs.primary) : null,
+                                      padding: EdgeInsets.zero,
+                                      onPressed: selDue > 0.01
+                                          ? () {
+                                              final v = selDue * 0.5;
+                                              lumpManuallyEdited = true;
+                                              lumpC.text = v.toStringAsFixed(2);
+                                              applyFifoToSelected(v);
+                                              setSt(() {});
+                                            }
+                                          : null,
+                                    ),
+                                    ActionChip(
+                                      label: Text('Round Cash', style: TextStyle(fontSize: 11.5, fontWeight: isRoundSelAmt ? FontWeight.bold : FontWeight.w500, color: isRoundSelAmt ? cs.primary : null)),
+                                      side: isRoundSelAmt ? BorderSide(color: cs.primary) : null,
+                                      padding: EdgeInsets.zero,
+                                      onPressed: selDue > 0.01
+                                          ? () {
+                                              final v = selDue.floorToDouble();
+                                              lumpManuallyEdited = true;
+                                              lumpC.text = v.toStringAsFixed(2);
+                                              applyFifoToSelected(v);
+                                              setSt(() {});
+                                            }
+                                          : null,
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  '${DatabaseHelper.formatDateString(r['docDate'] as String)} • Due ${formatMoney(bal)}',
-                                  style: TextStyle(fontSize: 11, color: Theme.of(ctx).textTheme.bodySmall?.color),
-                                  overflow: TextOverflow.ellipsis,
+                                const SizedBox(height: 10),
+                                TextFormField(
+                                  controller: lumpC,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: AppUI.inputDecoration('Lump-Sum Amount ($curr)').copyWith(hintText: 'Type amount or tick items below'),
+                                  onChanged: (val) {
+                                    final trimmed = val.trim();
+                                    if (trimmed.isEmpty) {
+                                      lumpManuallyEdited = false;
+                                      applyFifoToSelected(0.0);
+                                    } else {
+                                      lumpManuallyEdited = true;
+                                      final v = double.tryParse(trimmed) ?? 0.0;
+                                      applyFifoToSelected(v);
+                                    }
+                                    setSt(() {});
+                                  },
+                                  validator: (v) {
+                                    if (selectedCount() == 0) return 'Tick at least one ${isVendor ? 'PO' : 'invoice'} below';
+                                    final val = double.tryParse((v ?? '').trim());
+                                    if (val == null || val <= 0) return 'Enter amount > 0';
+                                    final sDue = selectedTotalDue();
+                                    if (val > sDue + 0.01) return 'Exceeds selected due (${formatMoney(sDue)})';
+                                    if (lumpManuallyEdited && (val - selectedAllocatedSum()).abs() > 0.01) {
+                                      return 'Mismatch: rows total ${formatMoney(selectedAllocatedSum())}';
+                                    }
+                                    return null;
+                                  },
                                 ),
-                                if (isFullRow)
-                                  Text(
-                                    disc > 0.01 ? 'Full (incl. tolerance)' : 'Full settlement',
-                                    style: const TextStyle(fontSize: 10.5, color: Colors.green, fontWeight: FontWeight.w600),
-                                  )
-                                else if (isPartialRow)
-                                  Text(
-                                    'Partial • Rem ${formatMoney(remAfter)}',
-                                    style: const TextStyle(fontSize: 10.5, color: Colors.orange, fontWeight: FontWeight.w600),
+                                const SizedBox(height: 10),
+                                AppUI.buildMethodDateRow(
+                                  ctx,
+                                  method: method,
+                                  methodOptions: methodOptions,
+                                  onMethodChanged: (v) => setSt(() => method = v),
+                                  payDate: payDate,
+                                  onDateChanged: (p) => setSt(() => payDate = p),
+                                ),
+                                const SizedBox(height: 10),
+                                AppUI.buildTextField(controller: refC, label: 'Ref / UTR / Dispute Note (Opt.)'),
+                                AppUI.buildStagedAttachmentsRow(
+                                  ctx,
+                                  attachments: stagedAttachments,
+                                  emptyLabel: 'Attach Payment Proof',
+                                  onAdd: () async {
+                                    final added = await AppUI.pickStagedAttachments();
+                                    if (added.isNotEmpty) setSt(() => stagedAttachments.addAll(added));
+                                  },
+                                  onRemove: (i) => setSt(() => stagedAttachments.removeAt(i)),
+                                ),
+                                const SizedBox(height: 10),
+                                if (tolTarget.tailIdx != null) ...[
+                                  AppUI.accentCard(
+                                    ctx,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    accentColor: Colors.green,
+                                    tintColor: Colors.green,
+                                    child: CheckboxListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      dense: true,
+                                      controlAffinity: ListTileControlAffinity.leading,
+                                      value: autoClearShortfall,
+                                      onChanged: (v) => setSt(() => autoClearShortfall = v ?? true),
+                                      title: Text(
+                                        'Auto-clear ${formatMoney(tolTarget.shortfall)} on ${rows[tolTarget.tailIdx!]['docLabel']}',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                      ),
+                                      subtitle: Text(
+                                        'Within ${formatMoney(tol)} tolerance — settles invoice cleanly.',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                    ),
                                   ),
+                                ],
+                                if (hasMismatch)
+                                  AppUI.accentCard(
+                                    ctx,
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    accentColor: Colors.orange,
+                                    tintColor: Colors.orange,
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.info_outline, size: 16, color: Colors.orange),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            allocDiff > 0
+                                                ? 'Unallocated: ${formatMoney(allocDiff)} left'
+                                                : 'Over-allocated by ${formatMoney(allocDiff.abs())}',
+                                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.orange),
+                                          ),
+                                        ),
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          onPressed: () {
+                                            lumpManuallyEdited = false;
+                                            lumpC.text = totalPaid > 0.0001 ? totalPaid.toStringAsFixed(2) : '';
+                                            setSt(() {});
+                                          },
+                                          child: const Text('Sync Lump-Sum', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('Select ${isVendor ? 'POs' : 'Invoices'} ($selCount/${rows.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                    Text('$settledCount/${rows.length} full', style: TextStyle(fontSize: 11.5, color: cs.primary, fontWeight: FontWeight.w600)),
+                                  ],
+                                ),
+                                if (selCount == 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4, bottom: 4),
+                                    child: Text(
+                                      typedLump > 0.0001
+                                          ? 'Tick the ${isVendor ? 'POs' : 'invoices'} below to allocate ${formatMoney(typedLump)}.'
+                                          : 'Tick one or more ${isVendor ? 'POs' : 'invoices'} below and adjust amounts if partial/disputed.',
+                                      style: TextStyle(fontSize: 11.5, color: cs.primary, fontStyle: FontStyle.italic),
+                                    ),
+                                  ),
+                                const SizedBox(height: 6),
+                                for (int i = 0; i < rows.length; i++)
+                                  Builder(builder: (_) {
+                                    final r = rows[i];
+                                    final isSel = r['selected'] as bool;
+                                    final bal = r['bal'] as double;
+                                    final paid = double.tryParse((r['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
+                                    final disc = (isSel && autoClearShortfall && tolTarget.tailIdx == i) ? tolTarget.shortfall : 0.0;
+                                    final isFullRow = isSel && (paid + disc) >= bal - 0.01;
+                                    final isPartialRow = isSel && paid > 0.0001 && !isFullRow;
+                                    final remAfter = (bal - paid - disc).clamp(0.0, double.infinity);
+
+                                    return Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: Row(
+                                        crossAxisAlignment: CrossAxisAlignment.center,
+                                        children: [
+                                          Checkbox(
+                                            value: isSel,
+                                            visualDensity: VisualDensity.compact,
+                                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            onChanged: (v) {
+                                              toggleRow(i, v ?? false);
+                                              setSt(() {});
+                                            },
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: InkWell(
+                                              onTap: () {
+                                                toggleRow(i, !isSel);
+                                                setSt(() {});
+                                              },
+                                              borderRadius: BorderRadius.circular(4),
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    r['docLabel'] as String,
+                                                    style: TextStyle(
+                                                      fontWeight: FontWeight.w600,
+                                                      fontSize: 13,
+                                                      color: isSel ? null : Theme.of(ctx).textTheme.bodySmall?.color,
+                                                    ),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                  Text(
+                                                    '${DatabaseHelper.formatDateString(r['docDate'] as String)}  •  Due ${formatMoney(bal)}',
+                                                    style: kTabularStyle.copyWith(fontSize: 11.5, color: Theme.of(ctx).textTheme.bodySmall?.color),
+                                                  ),
+                                                  if (isFullRow)
+                                                    Text(
+                                                      disc > 0.01 ? 'Full (incl. tolerance)' : 'Full settlement',
+                                                      style: const TextStyle(fontSize: 10.5, color: Colors.green, fontWeight: FontWeight.w600),
+                                                    )
+                                                  else if (isPartialRow)
+                                                    Text(
+                                                      'Partial • Rem ${formatMoney(remAfter)}',
+                                                      style: const TextStyle(fontSize: 10.5, color: Colors.orange, fontWeight: FontWeight.w600),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          SizedBox(
+                                            width: 100,
+                                            child: TextFormField(
+                                              controller: r['ctrl'] as TextEditingController,
+                                              enabled: isSel,
+                                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                              textAlign: TextAlign.right,
+                                              style: kTabularStyle.copyWith(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: isSel ? null : Theme.of(ctx).disabledColor,
+                                              ),
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              validator: (v) {
+                                                if (!(r['selected'] as bool)) return null;
+                                                final p = double.tryParse((v ?? '').trim());
+                                                if (p == null || p < 0) return 'Invalid';
+                                                if (p > bal + 0.01) return 'Max ${bal.toStringAsFixed(2)}';
+                                                return null;
+                                              },
+                                              onChanged: (_) {
+                                                if (!lumpManuallyEdited) {
+                                                  final sum = selectedAllocatedSum();
+                                                  lumpC.text = selectedCount() == 0 ? '' : sum.toStringAsFixed(2);
+                                                }
+                                                setSt(() {});
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }),
                               ],
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: 92,
-                          child: TextFormField(
-                            controller: r['ctrl'] as TextEditingController,
-                            enabled: isSel,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            textAlign: TextAlign.right,
-                            style: kTabularStyle.copyWith(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: isSel ? null : Theme.of(ctx).disabledColor,
+                        const Divider(height: 12),
+                        if (selCount > 0) AppUI.finRow('Selected Due:', formatMoney(selDue)),
+                        AppUI.finRow('Total Allocated:', formatMoney(totalPaid), bold: true, color: cs.primary),
+                        if (autoClearShortfall && tolTarget.tailIdx != null)
+                          AppUI.finRow('Tolerance Discount:', formatMoney(tolTarget.shortfall), color: Colors.green),
+                        SizedBox(height: s.gapSm),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: () {
+                                FocusManager.instance.primaryFocus?.unfocus();
+                                Navigator.pop(bCtx);
+                              },
+                              child: const Text('Cancel'),
                             ),
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              border: OutlineInputBorder(),
+                            const SizedBox(width: 8),
+                            ElevatedButton.icon(
+                              icon: const Icon(Icons.check_circle_outline, size: 18),
+                              label: const Text('Save'),
+                              onPressed: () async {
+                                if (!formKey.currentState!.validate()) return;
+                                if (selectedCount() == 0) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Tick at least one ${isVendor ? 'PO' : 'invoice'} to settle.')));
+                                  }
+                                  return;
+                                }
+                                final allocations = <Map<String, dynamic>>[];
+                                double sumCash = 0.0;
+                                final tolT = findToleranceTarget();
+
+                                for (int i = 0; i < rows.length; i++) {
+                                  final r = rows[i];
+                                  if (!(r['selected'] as bool)) continue;
+                                  final bal = r['bal'] as double;
+                                  final paid = double.tryParse((r['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
+                                  if (paid < 0 || paid > bal + 0.01) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Invalid amount for ${r['docLabel']}.')));
+                                    }
+                                    return;
+                                  }
+                                  double disc = 0.0;
+                                  if (autoClearShortfall && tolT.tailIdx == i && tolT.shortfall > 0.01) {
+                                    disc = tolT.shortfall;
+                                  }
+                                  if (paid <= 0.0001 && disc <= 0.0001) continue;
+                                  sumCash += paid;
+                                  final isFull = (paid + disc) >= bal - 0.01;
+                                  if (isVendor) {
+                                    allocations.add({'poId': r['poId'], 'amount': paid, 'discount': disc});
+                                  } else {
+                                    allocations.add({'firstId': r['firstId'], 'allIds': r['allIds'], 'amount': paid, 'discount': disc, 'isFull': isFull});
+                                  }
+                                }
+
+                                if (sumCash <= 0.0001 || allocations.isEmpty) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter a payment amount > 0 on ticked items.')));
+                                  }
+                                  return;
+                                }
+
+                                if (lumpManuallyEdited) {
+                                  final typedLump = double.tryParse(lumpC.text.trim()) ?? 0.0;
+                                  if ((typedLump - sumCash).abs() > 0.01) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text('Allocated ${formatMoney(sumCash)} does not match entered ${formatMoney(typedLump)}.')),
+                                      );
+                                    }
+                                    return;
+                                  }
+                                }
+
+                                final isoDt = DatabaseHelper.isoDate(payDate);
+                                final refNo = refC.text.trim();
+                                final result = isVendor
+                                    ? await DatabaseHelper.recordBulkPOPayment(allocations: allocations, method: method, paidAt: isoDt, referenceNo: refNo)
+                                    : await DatabaseHelper.recordBulkOrderPayment(allocations: allocations, paymentMethod: method, paidAt: isoDt, referenceNo: refNo);
+
+                                int attSaved = 0;
+                                if (stagedAttachments.isNotEmpty && result.logIds.isNotEmpty) {
+                                  for (final logId in result.logIds) {
+                                    for (final f in stagedAttachments) {
+                                      try {
+                                        await DatabaseHelper.saveVerifiedAttachment(
+                                          entityType: isVendor ? 'vendor_payment_log' : 'payment_log',
+                                          entityId: logId,
+                                          originalName: f.name,
+                                          bytes: f.bytes,
+                                          notes: 'Batch ${result.batchId}',
+                                        );
+                                        attSaved++;
+                                      } catch (e) {
+                                        debugPrint('Failed to save bulk payment proof ${f.name}: $e');
+                                      }
+                                    }
+                                  }
+                                }
+
+                                FocusManager.instance.primaryFocus?.unfocus();
+                                if (bCtx.mounted) Navigator.pop(bCtx);
+                                if (context.mounted) {
+                                  final attSuffix = attSaved > 0 ? ' • ${stagedAttachments.length} proof${stagedAttachments.length == 1 ? '' : 's'} attached' : '';
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Batch ${result.batchId} saved (${allocations.length} ${isVendor ? 'POs' : 'invoices'} updated$attSuffix).')),
+                                  );
+                                }
+                                onSuccess();
+                              },
                             ),
-                            validator: (v) {
-                              if (!(r['selected'] as bool)) return null;
-                              final p = double.tryParse((v ?? '').trim());
-                              if (p == null || p < 0) return 'Invalid';
-                              if (p > bal + 0.01) return 'Max ${bal.toStringAsFixed(2)}';
-                              return null;
-                            },
-                            onChanged: (_) {
-                              if (!lumpManuallyEdited) {
-                                final sum = selectedAllocatedSum();
-                                lumpC.text = selectedCount() == 0 ? '' : sum.toStringAsFixed(2);
-                              }
-                              setSt(() {});
-                            },
-                          ),
+                          ],
                         ),
                       ],
                     ),
-                  );
-                }),
-              const Divider(height: 12),
-              if (selCount > 0)
-                AppUI.finRow('Selected Due:', formatMoney(selDue)),
-              AppUI.finRow('Total Allocated:', formatMoney(totalPaid), bold: true, color: cs.primary),
-              if (autoClearShortfall && tolTarget.tailIdx != null)
-                AppUI.finRow('Tolerance Discount:', formatMoney(tolTarget.shortfall), color: Colors.green),
-            ],
-          );
-        }),
-      ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      },
     );
 
+    FocusManager.instance.primaryFocus?.unfocus();
     AppUI.disposeAfterDialog([lumpC, refC, ...rows.map((r) => r['ctrl'] as TextEditingController)]);
   }
 
@@ -7949,7 +8668,12 @@ class TransactionDialogs {
     DateTime cDt = DateTime.tryParse(g.checkoutDate) ?? DateTime(2000);
     DateTime retDt = DateTime.now();
     String returnMode = 'Full';
+    String invPreview = g.invoiceNumber.isNotEmpty
+        ? g.invoiceNumber
+        : (g.orderId != null ? await DatabaseHelper.peekNextSequence('INV', retDt) : '');
+    if (!context.mounted) return;
 
+    final custRefC = TextEditingController(text: g.customerRefNo);
     final Map<int, TextEditingController> goodC = {};
     final Map<int, TextEditingController> lostC = {};
     final Map<int, TextEditingController> penC = {};
@@ -7997,46 +8721,62 @@ class TransactionDialogs {
                         ),
                         IconButton(
                           icon: const Icon(Icons.close),
+                          tooltip: 'Close',
                           onPressed: () => Navigator.pop(bCtx),
                         ),
                       ],
                     ),
                     const Divider(),
                     SizedBox(height: s.gapSm),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(value: 'Full', label: Text('Full Return'), icon: Icon(Icons.done_all, size: 16)),
-                              ButtonSegment(value: 'Partial', label: Text('Partial Return'), icon: Icon(Icons.pie_chart_outline, size: 16)),
-                            ],
-                            selected: {returnMode},
-                            onSelectionChanged: (val) {
-                              setSt(() => returnMode = val.first);
-                            },
-                          ),
-                        ),
+                    AppUI.pillToggle<String>(
+                      bCtx,
+                      selected: returnMode,
+                      expand: true,
+                      onChanged: (val) => setSt(() => returnMode = val),
+                      options: const [
+                        (value: 'Full', label: 'Full Return', icon: Icons.done_all, activeColor: null, tooltip: null),
+                        (value: 'Partial', label: 'Partial Return', icon: Icons.pie_chart_outline, activeColor: null, tooltip: null),
                       ],
-                    ),
-                    SizedBox(height: s.gapSm),
-                    Card(
-                      margin: EdgeInsets.zero,
-                      child: ListTile(
-                        dense: true,
-                        title: Text('Return Date: ${DatabaseHelper.formatDateFromDt(retDt)}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                        trailing: Icon(Icons.calendar_month, color: cs.primary, size: 20),
-                        onTap: () async {
-                          final p = await AppUI.pickDateWithCurrentTime(bCtx, retDt, firstDate: cDt);
-                          if (p != null) setSt(() => retDt = p);
-                        },
-                      ),
                     ),
                     SizedBox(height: s.gapSm),
                     Flexible(
                       child: SingleChildScrollView(
                         child: Column(
                           children: [
+                            if (g.orderId != null) ...[
+                              const SizedBox(height: 4),
+                              AppUI.buildDocAndRefRow(
+                                bCtx,
+                                docLabel: 'Invoice # (Auto)',
+                                docPreview: invPreview,
+                                refLabel: 'Cust. PO / Ref',
+                                refController: custRefC,
+                              ),
+                              SizedBox(height: s.gapSm),
+                            ],
+                            Card(
+                              margin: EdgeInsets.zero,
+                              child: ListTile(
+                                dense: true,
+                                title: Text('Return Date: ${DatabaseHelper.formatDateFromDt(retDt)}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                trailing: Icon(Icons.calendar_month, color: cs.primary, size: 20),
+                                onTap: () async {
+                                  final p = await AppUI.pickDateWithCurrentTime(bCtx, retDt, firstDate: cDt);
+                                  if (p != null) {
+                                    final nextInv = (g.orderId != null && g.invoiceNumber.isEmpty)
+                                        ? await DatabaseHelper.peekNextSequence('INV', p)
+                                        : invPreview;
+                                    if (bCtx.mounted) {
+                                      setSt(() {
+                                        retDt = p;
+                                        invPreview = nextInv;
+                                      });
+                                    }
+                                  }
+                                },
+                              ),
+                            ),
+                            SizedBox(height: s.gapSm),
                             if (returnMode == 'Full') ...[
                               Card(
                                 child: Padding(
@@ -8124,8 +8864,9 @@ class TransactionDialogs {
                         label: Text(returnMode == 'Full' ? 'Confirm Full Return' : 'Confirm Partial Return'),
                         style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
                         onPressed: () async {
+                          final refText = g.orderId != null ? custRefC.text.trim() : null;
                           if (returnMode == 'Full') {
-                            await DatabaseHelper.returnOrderGroup(activeItems, DatabaseHelper.isoDate(retDt));
+                            await DatabaseHelper.returnOrderGroup(activeItems, DatabaseHelper.isoDate(retDt), customerRefNo: refText);
                             FocusManager.instance.primaryFocus?.unfocus();
                             if (bCtx.mounted) Navigator.pop(bCtx);
                             onSuccess();
@@ -8134,9 +8875,16 @@ class TransactionDialogs {
                             final returns = <Map<String, dynamic>>[];
                             for (final r in activeItems) {
                               final id = r['id'] as int;
-                              final good = int.tryParse(goodC[id]!.text) ?? 0;
-                              final lost = int.tryParse(lostC[id]!.text) ?? 0;
-                              final pen = double.tryParse(penC[id]!.text) ?? 0.0;
+                              final goodTxt = goodC[id]!.text.trim();
+                              final lostTxt = lostC[id]!.text.trim();
+                              final penTxt = penC[id]!.text.trim();
+                              final good = goodTxt.isEmpty ? 0 : int.tryParse(goodTxt);
+                              final lost = lostTxt.isEmpty ? 0 : int.tryParse(lostTxt);
+                              final pen = penTxt.isEmpty ? 0.0 : double.tryParse(penTxt);
+                              if (good == null || lost == null || pen == null || good < 0 || lost < 0 || pen < 0) {
+                                messenger.showSnackBar(const SnackBar(content: Text('Quantities and penalty must be valid non-negative numbers.')));
+                                return;
+                              }
                               if (good + lost > (r['qty'] as int)) {
                                 messenger.showSnackBar(SnackBar(content: Text('Cannot return > rented for ${r['itemName']}')));
                                 return;
@@ -8153,7 +8901,7 @@ class TransactionDialogs {
                               return;
                             }
                             try {
-                              await DatabaseHelper.returnMultiplePartial(returns, DatabaseHelper.isoDate(retDt));
+                              await DatabaseHelper.returnMultiplePartial(returns, DatabaseHelper.isoDate(retDt), customerRefNo: refText);
                               FocusManager.instance.primaryFocus?.unfocus();
                               if (bCtx.mounted) Navigator.pop(bCtx);
                               onSuccess();
@@ -8174,7 +8922,7 @@ class TransactionDialogs {
       },
     );
 
-    AppUI.disposeAfterDialog([...goodC.values, ...lostC.values, ...penC.values]);
+    AppUI.disposeAfterDialog([custRefC, ...goodC.values, ...lostC.values, ...penC.values]);
   }
 
   static Future<void> handlePOReceipt(BuildContext context, Map<String, dynamic> po, List<Map<String, dynamic>> poItems, VoidCallback onSuccess) async {
@@ -8238,27 +8986,23 @@ class TransactionDialogs {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('Equipment Receipt', style: TextStyle(fontSize: s.isCompact ? 16 : 18, fontWeight: FontWeight.bold)),
-                              Text('${po['supplierName'] ?? 'Vendor'} — PO #${po['poNumber'] ?? po['id']}', style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color)),
+                              Text(po['supplierName'] as String? ?? 'Vendor', style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color)),
                             ],
                           ),
                         ),
-                        IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(bCtx)),
+                        IconButton(icon: const Icon(Icons.close), tooltip: 'Close', onPressed: () => Navigator.pop(bCtx)),
                       ],
                     ),
                     const Divider(),
                     SizedBox(height: s.gapSm),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(value: 'Full', label: Text('Full Receipt'), icon: Icon(Icons.done_all, size: 16)),
-                              ButtonSegment(value: 'Partial', label: Text('Partial Receipt'), icon: Icon(Icons.pie_chart_outline, size: 16)),
-                            ],
-                            selected: {receiveMode},
-                            onSelectionChanged: (val) => setSt(() => receiveMode = val.first),
-                          ),
-                        ),
+                    AppUI.pillToggle<String>(
+                      bCtx,
+                      selected: receiveMode,
+                      expand: true,
+                      onChanged: (val) => setSt(() => receiveMode = val),
+                      options: const [
+                        (value: 'Full', label: 'Full Receipt', icon: Icons.done_all, activeColor: null, tooltip: null),
+                        (value: 'Partial', label: 'Partial Receipt', icon: Icons.pie_chart_outline, activeColor: null, tooltip: null),
                       ],
                     ),
                     SizedBox(height: s.gapSm),
@@ -8266,7 +9010,15 @@ class TransactionDialogs {
                       child: SingleChildScrollView(
                         child: Column(
                           children: [
-                            AppUI.buildTextField(controller: billNumC, label: 'Vendor Bill / Invoice # (Optional)'),
+                            const SizedBox(height: 4),
+                            AppUI.buildDocAndRefRow(
+                              bCtx,
+                              docLabel: 'PO Number',
+                              docPreview: (po['poNumber'] as String? ?? '').isNotEmpty ? po['poNumber'] as String : 'PO-${po['id']}',
+                              refLabel: 'Vendor Bill No.',
+                              refController: billNumC,
+                            ),
+                            SizedBox(height: s.gapSm),
                             Card(
                               margin: EdgeInsets.zero,
                               child: ListTile(
@@ -8324,7 +9076,7 @@ class TransactionDialogs {
                                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                             children: [
                                               Expanded(child: Text(item['itemName'] as String? ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14))),
-                                              AppUI.tag('Pending: $rem / $qty', Colors.amber),
+                                              AppUI.tag(rem < qty ? 'Pending: $rem / $qty' : 'Pending: $rem', Colors.amber),
                                             ],
                                           ),
                                           SizedBox(height: s.gapSm),
@@ -8448,7 +9200,16 @@ class TransactionDialogs {
   }
 
   static Future<void> editGroup(BuildContext context, RentalGroup g, VoidCallback onSuccess) async {
-    final nameC = TextEditingController(text: g.contractor), phoneC = TextEditingController(text: g.phone), phone2C = TextEditingController(text: g.phone2), addC = TextEditingController(text: g.address), advC = TextEditingController(text: g.advance > 0 ? g.advance.toStringAsFixed(2) : ''), noteC = TextEditingController(text: g.notes);
+    if (g.isCancelled) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot edit a cancelled/voided order.')));
+      return;
+    }
+    if (g.orderId != null && g.invoiceNumber.isNotEmpty && !appSettingsNotifier.allowFinalInvoiceEditing) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot edit: A final invoice has already been issued. Enable "Allow Invoice Editing" in Settings.')));
+      return;
+    }
+    final isNegativePaid = g.advance < -0.0001;
+    final nameC = TextEditingController(text: g.contractor), phoneC = TextEditingController(text: g.phone), phone2C = TextEditingController(text: g.phone2), addC = TextEditingController(text: g.address), advC = TextEditingController(text: g.advance.abs() > 0.0001 ? g.advance.toStringAsFixed(2) : ''), noteC = TextEditingController(text: g.notes), custRefC = TextEditingController(text: g.customerRefNo);
     final methodOptions = availablePaymentMethods(g.paymentMethod);
     String meth = g.paymentMethod.isNotEmpty ? g.paymentMethod : methodOptions.first;
     DateTime dt = DateTime.tryParse(g.checkoutDate) ?? DateTime.now();
@@ -8457,7 +9218,7 @@ class TransactionDialogs {
     await AppUI.showFormDialog(context, title: g.isGroup ? 'Edit Order #${g.orderId}' : 'Edit Rental',
         onSave: () async {
           try {
-            await DatabaseHelper.updateRentalGroup(g, contractor: nameC.text.trim(), phone: phoneC.text.trim(), phone2: phone2C.text.trim(), address: addC.text.trim(), advanceDeposit: double.tryParse(advC.text) ?? 0.0, paymentMethod: meth, checkoutDate: DatabaseHelper.isoDate(dt), notes: noteC.text.trim(), expectedReturnDate: expDt != null ? DatabaseHelper.isoDate(expDt!) : '');
+            await DatabaseHelper.updateRentalGroup(g, contractor: nameC.text.trim(), phone: phoneC.text.trim(), phone2: phone2C.text.trim(), address: addC.text.trim(), advanceDeposit: isNegativePaid ? g.advance : (double.tryParse(advC.text) ?? 0.0), paymentMethod: meth, checkoutDate: DatabaseHelper.isoDate(dt), notes: noteC.text.trim(), expectedReturnDate: expDt != null ? DatabaseHelper.isoDate(expDt!) : '', customerRefNo: g.orderId != null ? custRefC.text.trim() : null);
             onSuccess();
           } catch (e) {
             if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Save failed: $e')));
@@ -8466,8 +9227,22 @@ class TransactionDialogs {
         }, children: [
           StatefulBuilder(builder: (ctx, setSt) => Column(mainAxisSize: MainAxisSize.min, children: [
             if (g.isGroup) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Editing shared details for ${g.items.length} records.', style: const TextStyle(fontSize: 12, color: Colors.grey))),
-            AppUI.buildTextField(controller: nameC, label: 'Contractor Name *', validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null), AppUI.buildTextField(controller: phoneC, label: 'Phone', type: TextInputType.phone), AppUI.buildTextField(controller: phone2C, label: 'Alt Phone', type: TextInputType.phone), AppUI.buildTextField(controller: addC, label: 'Address'),
-            Row(children: [ Expanded(child: AppUI.buildTextField(controller: advC, label: 'Advance ($curr)', type: const TextInputType.numberWithOptions(decimal: true), validator: (v) { if (v == null || v.trim().isEmpty) return null; final p = double.tryParse(v.trim()); return (p == null || p < 0) ? 'Invalid' : null; })), const SizedBox(width: 8), Expanded(child: DropdownButtonFormField<String>(initialValue: meth, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) => setSt(() => meth = v!))) ]),
+            AppUI.buildTextField(controller: nameC, label: 'Contractor Name *', validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null),
+            if (g.orderId != null) AppUI.buildTextField(controller: custRefC, label: 'Customer PO / Ref # (Opt.)', icon: Icons.receipt),
+            AppUI.buildTextField(controller: phoneC, label: 'Phone', type: TextInputType.phone), AppUI.buildTextField(controller: phone2C, label: 'Alt Phone', type: TextInputType.phone), AppUI.buildTextField(controller: addC, label: 'Address'),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: AppUI.buildTextField(
+                controller: advC,
+                label: isNegativePaid ? 'Net Paid ($curr)' : 'Advance ($curr)',
+                readOnly: isNegativePaid,
+                suffixIcon: isNegativePaid ? const Icon(Icons.lock_outline, size: 18) : null,
+                helperText: isNegativePaid ? 'Refund balance active; edit via Payment History' : null,
+                type: const TextInputType.numberWithOptions(decimal: true),
+                validator: isNegativePaid ? null : (v) { if (v == null || v.trim().isEmpty) return null; final p = double.tryParse(v.trim()); return (p == null || p < 0) ? 'Invalid' : null; },
+              )),
+              const SizedBox(width: 8),
+              Expanded(child: DropdownButtonFormField<String>(initialValue: meth, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) => setSt(() => meth = v!))),
+            ]),
             AppUI.buildTextField(controller: noteC, label: 'Notes', maxLines: 2),
             ListTile(contentPadding: EdgeInsets.zero, title: Text('Checkout: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt); if (p != null) setSt(() => dt = p); }),
             ListTile(
@@ -8489,16 +9264,33 @@ class TransactionDialogs {
             ),
           ]))
         ]);
-    AppUI.disposeAfterDialog([nameC, phoneC, phone2C, addC, advC, noteC]);
+    AppUI.disposeAfterDialog([nameC, phoneC, phone2C, addC, advC, noteC, custRefC]);
   }
 
   static Future<void> editPO(BuildContext context, Map<String, dynamic> po, VoidCallback onSuccess) async {
+    if ((po['isCancelled'] as int? ?? 0) == 1) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot edit a cancelled/voided PO.')));
+      return;
+    }
+    if ((po['isReceived'] as int? ?? 1) == 1 && !appSettingsNotifier.allowFinalInvoiceEditing) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot edit: Vendor Bill has already been received. Enable "Allow Invoice Editing" in Settings.')));
+      return;
+    }
+
     final poId = po['id'] as int;
+    final db = await DatabaseHelper.getDatabase();
+    await DatabaseHelper._ensureVendorPaymentLogsTableExists(db);
+    final firstVLog = (await db.query('vendor_payment_logs', columns: ['method'], where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC', limit: 1)).firstOrNull;
+    if (!context.mounted) return;
+
+    final initialPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+    final isNegativePaid = initialPaid < -0.0001;
     final billNumC = TextEditingController(text: po['billNumber'] as String? ?? '');
-    final advC = TextEditingController(text: ((po['amountPaid'] as num?)?.toDouble() ?? 0.0) > 0 ? (po['amountPaid'] as num).toDouble().toStringAsFixed(2) : '');
+    final advC = TextEditingController(text: initialPaid.abs() > 0.0001 ? initialPaid.toStringAsFixed(2) : '');
     final noteC = TextEditingController(text: po['notes'] as String? ?? '');
-    final methodOptions = availablePaymentMethods(po['paymentMethod'] as String?);
-    String meth = po['paymentMethod'] as String? ?? methodOptions.first;
+    final recordedMeth = firstVLog?['method'] as String?;
+    final methodOptions = availablePaymentMethods(recordedMeth);
+    String meth = (recordedMeth != null && recordedMeth.isNotEmpty) ? recordedMeth : methodOptions.first;
     if (!methodOptions.contains(meth)) meth = methodOptions.first;
     DateTime dt = DateTime.tryParse(po['orderDate'] as String? ?? '') ?? DateTime.now();
     DateTime? expDt = (po['expectedDeliveryDate'] as String? ?? '').isNotEmpty ? DateTime.tryParse(po['expectedDeliveryDate'] as String) : null;
@@ -8509,8 +9301,26 @@ class TransactionDialogs {
       onSave: () async {
         try {
           final db = await DatabaseHelper.getDatabase();
-          final newAmountPaid = double.tryParse(advC.text.trim()) ?? 0.0;
+          final newAmountPaid = isNegativePaid ? initialPaid : (double.tryParse(advC.text.trim()) ?? 0.0);
           await db.transaction((txn) async {
+            final freshPo = (await txn.query('purchase_orders', columns: ['isReceived', 'isCancelled'], where: 'id = ?', whereArgs: [poId])).firstOrNull;
+            if (freshPo != null && (freshPo['isCancelled'] as int? ?? 0) == 1) {
+              throw Exception('Cannot edit a cancelled/voided PO.');
+            }
+            if (freshPo != null && (freshPo['isReceived'] as int? ?? 1) == 1 && !appSettingsNotifier.allowFinalInvoiceEditing) {
+              throw Exception('Cannot edit: Vendor Bill has already been received. Change the lock setting in Settings.');
+            }
+
+            await DatabaseHelper._ensureVendorPaymentLogsTableExists(txn);
+            final logs = await txn.query('vendor_payment_logs', where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC');
+            final laterSum = logs.length > 1
+                ? logs.skip(1).fold<double>(0.0, (s, l) => s + ((l['amount'] as num?)?.toDouble() ?? 0.0))
+                : 0.0;
+            final firstTarget = newAmountPaid - laterSum;
+            if (logs.length > 1 && laterSum > 0.0001 && firstTarget < -0.0001) {
+              throw Exception('Advance/Paid cannot be less than subsequent recorded payments (${formatMoney(laterSum)}). Delete later payment logs first.');
+            }
+
             await txn.update(
               'purchase_orders',
               {
@@ -8523,15 +9333,11 @@ class TransactionDialogs {
               where: 'id = ?',
               whereArgs: [poId],
             );
-            await DatabaseHelper._ensureVendorPaymentLogsTableExists(txn);
-            final logs = await txn.query('vendor_payment_logs', where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC');
-            final laterSum = logs.length > 1
-                ? logs.skip(1).fold<double>(0.0, (s, l) => s + ((l['amount'] as num?)?.toDouble() ?? 0.0))
-                : 0.0;
-            final firstTarget = newAmountPaid - laterSum;
+
             if (logs.isNotEmpty) {
               final firstLogId = logs.first['id'] as int;
-              if (firstTarget.abs() < 0.0001) {
+              final firstDisc = (logs.first['discount'] as num?)?.toDouble() ?? 0.0;
+              if (firstTarget.abs() < 0.0001 && firstDisc <= 0.0001) {
                 await txn.delete('vendor_payment_logs', where: 'id = ?', whereArgs: [firstLogId]);
               } else {
                 await txn.update('vendor_payment_logs', {'amount': firstTarget, 'method': meth}, where: 'id = ?', whereArgs: [firstLogId]);
@@ -8554,8 +9360,16 @@ class TransactionDialogs {
       children: [
         StatefulBuilder(builder: (ctx, setSt) => Column(mainAxisSize: MainAxisSize.min, children: [
           AppUI.buildTextField(controller: billNumC, label: 'Vendor Bill / Invoice #'),
-          Row(children: [
-            Expanded(child: AppUI.buildTextField(controller: advC, label: 'Advance ($curr)', type: const TextInputType.numberWithOptions(decimal: true), validator: (v) { if (v == null || v.trim().isEmpty) return null; final p = double.tryParse(v.trim()); return (p == null || p < 0) ? 'Invalid' : null; })),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: AppUI.buildTextField(
+              controller: advC,
+              label: isNegativePaid ? 'Net Paid ($curr)' : 'Advance ($curr)',
+              readOnly: isNegativePaid,
+              suffixIcon: isNegativePaid ? const Icon(Icons.lock_outline, size: 18) : null,
+              helperText: isNegativePaid ? 'Refund balance active; edit via Payment History' : null,
+              type: const TextInputType.numberWithOptions(decimal: true),
+              validator: isNegativePaid ? null : (v) { if (v == null || v.trim().isEmpty) return null; final p = double.tryParse(v.trim()); return (p == null || p < 0) ? 'Invalid' : null; },
+            )),
             const SizedBox(width: 8),
             Expanded(child: DropdownButtonFormField<String>(
               initialValue: meth,
@@ -8642,7 +9456,7 @@ class _SearchablePickerSheetState<T> extends State<SearchablePickerSheet<T>> {
             decoration: InputDecoration(
               hintText: 'Search...',
               prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _searchCtrl.text.isNotEmpty ? IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: () { _searchCtrl.clear(); _filter(''); }) : null,
+              suffixIcon: _searchCtrl.text.isNotEmpty ? IconButton(icon: const Icon(Icons.clear, size: 18), tooltip: 'Clear', onPressed: () { _searchCtrl.clear(); _filter(''); }) : null,
             ),
             onChanged: _filter,
           ),
@@ -8712,6 +9526,165 @@ class AppUI {
     ]);
   }
 
+  static Widget buildMethodDateRow(
+    BuildContext context, {
+    required String method,
+    required List<String> methodOptions,
+    required ValueChanged<String> onMethodChanged,
+    required DateTime payDate,
+    required ValueChanged<DateTime> onDateChanged,
+    DateTime? lastDate,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: DropdownButtonFormField<String>(
+            initialValue: method,
+            isExpanded: true,
+            decoration: inputDecoration('Method', i: Icons.payment).copyWith(
+              prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            ),
+            items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
+            onChanged: (v) {
+              if (v != null) onMethodChanged(v);
+            },
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () async {
+              final p = await pickDateWithCurrentTime(context, payDate, lastDate: lastDate ?? DateTime.now());
+              if (p != null) onDateChanged(p);
+            },
+            child: InputDecorator(
+              decoration: inputDecoration('Date').copyWith(
+                suffixIcon: Icon(Icons.calendar_today, size: 17, color: cs.primary),
+                suffixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(DatabaseHelper.formatDateFromDt(payDate), style: const TextStyle(fontSize: 13), maxLines: 1, softWrap: false),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static Widget buildExpectedDateAndTaxModeRow({
+    required BuildContext context,
+    required String dateLabel,
+    required DateTime? expectedDate,
+    required DateTime baseDate,
+    required ValueChanged<DateTime?> onExpectedDateChanged,
+    required String taxMode,
+    required ValueChanged<String> onTaxModeChanged,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () async {
+              final picked = await showDatePicker(
+                context: context,
+                initialDate: expectedDate ?? baseDate.add(const Duration(days: 7)),
+                firstDate: DateTime(baseDate.year, baseDate.month, baseDate.day),
+                lastDate: DateTime(2100),
+              );
+              if (picked != null) onExpectedDateChanged(picked);
+            },
+            child: InputDecorator(
+              decoration: inputDecoration(dateLabel, i: Icons.event_available).copyWith(
+                prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                suffixIcon: expectedDate != null
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 17),
+                        tooltip: 'Clear',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        onPressed: () => onExpectedDateChanged(null),
+                      )
+                    : null,
+                suffixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
+              child: Text(
+                expectedDate != null ? DatabaseHelper.formatDateFromDt(expectedDate) : 'Not set',
+                style: TextStyle(fontSize: 13, color: expectedDate != null ? null : Theme.of(context).hintColor),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: DropdownButtonFormField<String>(
+            initialValue: taxMode,
+            isExpanded: true,
+            decoration: inputDecoration('Tax Mode'),
+            items: const [
+              DropdownMenuItem(value: 'exclusive', child: Text('Excl.', overflow: TextOverflow.ellipsis, maxLines: 1)),
+              DropdownMenuItem(value: 'inclusive', child: Text('Incl.', overflow: TextOverflow.ellipsis, maxLines: 1)),
+            ],
+            onChanged: (v) {
+              if (v != null) onTaxModeChanged(v);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  static Widget buildDocAndRefRow(
+    BuildContext context, {
+    required String docLabel,
+    required String docPreview,
+    IconData docIcon = Icons.receipt_long,
+    required String refLabel,
+    required TextEditingController refController,
+    IconData refIcon = Icons.receipt,
+  }) {
+    final hintCol = Theme.of(context).hintColor;
+    return Row(
+      children: [
+        Expanded(
+          child: InputDecorator(
+            decoration: inputDecoration(docLabel, i: docIcon).copyWith(
+              prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              suffixIcon: Icon(Icons.lock_outline, size: 15, color: hintCol),
+              suffixIconConstraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                docPreview.isNotEmpty ? docPreview : 'Auto',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: hintCol),
+                maxLines: 1,
+                softWrap: false,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: TextFormField(
+            controller: refController,
+            decoration: inputDecoration(refLabel, i: refIcon).copyWith(
+              prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   static Widget buildLineItemsList({
     required BuildContext context,
     required List<TransactionLineItem> lines,
@@ -8748,15 +9721,19 @@ class AppUI {
                           items: inventoryItems,
                           filter: (item, q) => (item['name']?.toString().toLowerCase() ?? '').contains(q.toLowerCase()),
                           itemBuilder: (item) {
-                            final avail = (item['total'] as int? ?? 0) - (item['rented'] as int? ?? 0);
+                            final total = item['total'] as int? ?? 0;
+                            final rented = item['rented'] as int? ?? 0;
+                            final lost = item['lostQty'] as int? ?? 0;
+                            final avail = (total - rented - lost).clamp(0, total);
                             final bu = ((item['billingUnit'] as String?) ?? 'day') == 'month' ? 'Monthly' : 'Daily';
                             final itemTax = item['defaultTaxRate'] != null ? ' | Tax: ${fmtRate((item['defaultTaxRate'] as num).toDouble())}%' : '';
                             final defRate = item['defaultRentalRate'] != null ? (item['defaultRentalRate'] as num).toDouble() : null;
                             final rateTxt = (!priceLabel.contains('Cost') && defRate != null && defRate > 0) ? ' | ${formatMoney(defRate)}/${bu == 'Monthly' ? 'mo' : 'd'}' : '';
+                            final lostTxt = lost > 0 ? ' (Lost: $lost)' : '';
                             return ListTile(
                               leading: const Icon(Icons.inventory_2_outlined),
                               title: Text(item['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-                              subtitle: Text('Stock: ${item['total']} | Avail: $avail | $bu$rateTxt$itemTax'),
+                              subtitle: Text('Stock: $total$lostTxt | Avail: $avail | $bu$rateTxt$itemTax'),
                               trailing: const Icon(Icons.chevron_right, size: 16),
                             );
                           },
@@ -8809,6 +9786,7 @@ class AppUI {
                   if (lines.length > 1)
                     IconButton(
                       icon: const Icon(Icons.remove_circle, color: Colors.redAccent),
+                      tooltip: 'Remove item',
                       onPressed: () => onRemoveLine(i),
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(),
@@ -8886,6 +9864,53 @@ class AppUI {
     );
   }
 
+  static bool validateTransactionInputs(
+    BuildContext context, {
+    required List<TransactionLineItem> lines,
+    required String amountText,
+    required String amountLabel,
+    required String rateLabel,
+  }) {
+    final messenger = ScaffoldMessenger.of(context);
+    final trimmedAmt = amountText.trim();
+    if (trimmedAmt.isNotEmpty) {
+      final parsedAmt = double.tryParse(trimmedAmt);
+      if (parsedAmt == null || parsedAmt < 0) {
+        messenger.showSnackBar(SnackBar(content: Text('$amountLabel must be a valid non-negative number.')));
+        return false;
+      }
+    }
+    bool hasValidLine = false;
+    for (final l in lines) {
+      if (l.itemId == null) continue;
+      final qtyStr = l.qtyC.text.trim();
+      final qty = int.tryParse(qtyStr);
+      if (qtyStr.isEmpty || qty == null || qty < 0) {
+        messenger.showSnackBar(const SnackBar(content: Text('Quantity must be a valid non-negative whole number.')));
+        return false;
+      }
+      if (qty == 0) continue;
+      final priceStr = l.priceC.text.trim();
+      final price = priceStr.isEmpty ? 0.0 : double.tryParse(priceStr);
+      if (price == null || price < 0) {
+        messenger.showSnackBar(SnackBar(content: Text('Enter a valid non-negative $rateLabel.')));
+        return false;
+      }
+      final taxStr = l.taxRateC.text.trim();
+      final taxRate = taxStr.isEmpty ? 0.0 : double.tryParse(taxStr);
+      if (taxRate == null || taxRate < 0 || taxRate > 100) {
+        messenger.showSnackBar(const SnackBar(content: Text('Tax % must be a valid number between 0 and 100.')));
+        return false;
+      }
+      hasValidLine = true;
+    }
+    if (!hasValidLine) {
+      messenger.showSnackBar(const SnackBar(content: Text('Add at least one item with quantity >= 1.')));
+      return false;
+    }
+    return true;
+  }
+
   static Future<T?> showSearchablePicker<T>({
     required BuildContext context,
     required String title,
@@ -8927,16 +9952,139 @@ class AppUI {
     );
   }
 
-  static InputDecoration inputDecoration(String l, {IconData? i, String? p}) => InputDecoration(
+  static Widget pillToggle<T>(
+    BuildContext context, {
+    required T selected,
+    required List<({T value, String label, IconData? icon, Color? activeColor, String? tooltip})> options,
+    required ValueChanged<T> onChanged,
+    bool expand = false,
+    bool compact = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final s = AppProvider.of(context);
+    final dense = compact || s.isCompact;
+    final fg = Theme.of(context).appBarTheme.foregroundColor ?? cs.onSurface;
+
+    Widget buildOption(({T value, String label, IconData? icon, Color? activeColor, String? tooltip}) opt) {
+      final isSel = opt.value == selected;
+      final accent = opt.activeColor ?? cs.primary;
+      final pill = InkWell(
+        onTap: () {
+          if (!isSel) {
+            HapticFeedback.selectionClick();
+            onChanged(opt.value);
+          }
+        },
+        borderRadius: BorderRadius.circular(8),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          padding: EdgeInsets.symmetric(
+            horizontal: dense ? (expand ? 10 : 9) : (expand ? 14 : 12),
+            vertical: dense ? 5 : 7,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            color: isSel ? accent.withValues(alpha: 0.18) : Colors.transparent,
+            border: Border.all(
+              color: isSel ? accent.withValues(alpha: 0.55) : Colors.transparent,
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (opt.icon != null) ...[
+                Icon(
+                  opt.icon,
+                  size: dense ? 14 : 16,
+                  color: isSel ? accent : fg.withValues(alpha: 0.6),
+                ),
+                SizedBox(width: dense ? 4 : 6),
+              ],
+              Flexible(
+                child: Text(
+                  opt.label,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: dense ? 12 : 13,
+                    fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                    color: isSel ? accent : fg.withValues(alpha: 0.7),
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      final wrapped = opt.tooltip != null ? Tooltip(message: opt.tooltip!, child: pill) : pill;
+      return expand ? Expanded(child: wrapped) : wrapped;
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.85), width: 1),
+      ),
+      child: Row(
+        mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+        children: options.map(buildOption).toList(),
+      ),
+    );
+  }
+
+  static Widget arApToggle(
+    BuildContext context, {
+    required bool isAP,
+    required ValueChanged<bool> onChanged,
+    bool expand = false,
+    bool compact = false,
+    String arLabel = 'A/R',
+    String apLabel = 'A/P',
+  }) {
+    return pillToggle<bool>(
+      context,
+      selected: isAP,
+      expand: expand,
+      compact: compact,
+      onChanged: onChanged,
+      options: [
+        (
+          value: false,
+          label: arLabel,
+          icon: Icons.people_outline,
+          activeColor: Colors.green,
+          tooltip: 'Accounts Receivable (Customers)',
+        ),
+        (
+          value: true,
+          label: apLabel,
+          icon: Icons.domain,
+          activeColor: Colors.redAccent,
+          tooltip: 'Accounts Payable (Suppliers)',
+        ),
+      ],
+    );
+  }
+
+  static InputDecoration inputDecoration(String l, {IconData? i, String? p, Widget? suffixIcon, String? helperText}) => InputDecoration(
     labelText: l,
     prefixIcon: i != null ? Icon(i, size: 19) : null,
     prefixText: p,
+    suffixIcon: suffixIcon,
+    helperText: helperText,
+    helperMaxLines: 2,
     isDense: true,
   );
 
-  static Widget buildTextField({required TextEditingController controller, required String label, IconData? icon, TextInputType? type, String? prefix, int maxLines = 1, String? Function(String?)? validator}) => Padding(
+  static Widget buildTextField({required TextEditingController controller, required String label, IconData? icon, TextInputType? type, String? prefix, int maxLines = 1, bool readOnly = false, Widget? suffixIcon, String? helperText, String? Function(String?)? validator}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
-    child: TextFormField(controller: controller, decoration: inputDecoration(label, i: icon, p: prefix), keyboardType: type, maxLines: maxLines, validator: validator),
+    child: TextFormField(controller: controller, decoration: inputDecoration(label, i: icon, p: prefix, suffixIcon: suffixIcon, helperText: helperText), keyboardType: type, maxLines: maxLines, readOnly: readOnly, validator: validator),
   );
 
   static void disposeAfterDialog(Iterable<ChangeNotifier> disposables) {
@@ -8947,24 +10095,124 @@ class AppUI {
     });
   }
 
-  static Future<void> showFormDialog(BuildContext ctx, {required String title, required List<Widget> children, required Future<void> Function() onSave}) async {
+  static Future<void> showFormDialog(BuildContext ctx, {required String title, required List<Widget> children, required Future<void> Function() onSave, String saveLabel = 'Save'}) async {
     final fKey = GlobalKey<FormState>();
+    final s = appSettingsNotifier;
+    final hInset = s.isCompact ? 14.0 : 18.0;
+    final hPad = s.isCompact ? 18.0 : 22.0;
     await showDialog(
       context: ctx,
       builder: (dCtx) => PopScope(
         onPopInvokedWithResult: (_, __) => FocusManager.instance.primaryFocus?.unfocus(),
         child: AlertDialog(
+          insetPadding: EdgeInsets.symmetric(horizontal: hInset, vertical: 20),
+          titlePadding: EdgeInsets.fromLTRB(hPad, s.isCompact ? 16 : 20, hPad, 8),
+          contentPadding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
+          actionsPadding: EdgeInsets.fromLTRB(hPad, 4, hPad, s.isCompact ? 12 : 16),
           title: Text(title),
-          content: SingleChildScrollView(child: Form(key: fKey, child: Column(mainAxisSize: MainAxisSize.min, children: children))),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(child: Form(key: fKey, child: Column(mainAxisSize: MainAxisSize.min, children: children))),
+            ),
+          ),
           actions: [
             TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(dCtx); }, child: const Text('Cancel')),
-            ElevatedButton(onPressed: () async { if (fKey.currentState!.validate()) { await onSave(); FocusManager.instance.primaryFocus?.unfocus(); if (dCtx.mounted) Navigator.pop(dCtx); } }, child: const Text('Save')),
+            ElevatedButton(onPressed: () async { if (fKey.currentState!.validate()) { await onSave(); FocusManager.instance.primaryFocus?.unfocus(); if (dCtx.mounted) Navigator.pop(dCtx); } }, child: Text(saveLabel)),
           ],
         ),
       ),
     );
     FocusManager.instance.primaryFocus?.unfocus();
     await Future.delayed(const Duration(milliseconds: 320));
+  }
+
+  static Future<void> showInfoDialog(
+    BuildContext ctx, {
+    required String title,
+    required Widget content,
+    IconData? icon,
+    Color? iconColor,
+    String closeLabel = 'OK',
+    List<Widget>? extraActions,
+  }) {
+    return showDialog<void>(
+      context: ctx,
+      builder: (dCtx) => AlertDialog(
+        title: icon != null
+            ? Row(children: [
+                Icon(icon, color: iconColor ?? Theme.of(dCtx).colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(child: Text(title)),
+              ])
+            : Text(title),
+        content: content,
+        actions: [
+          ...?extraActions,
+          ElevatedButton(onPressed: () => Navigator.pop(dCtx), child: Text(closeLabel)),
+        ],
+      ),
+    );
+  }
+
+  static Future<void> showSelectionDialog<T>(
+    BuildContext ctx, {
+    required String title,
+    required List<({T value, String title, String? subtitle, IconData? icon, Color? iconColor})> options,
+    required ValueChanged<T> onSelected,
+    T? currentValue,
+  }) {
+    return showDialog<void>(
+      context: ctx,
+      builder: (dCtx) => SimpleDialog(
+        title: Text(title),
+        children: options.map((opt) => ListTile(
+          leading: opt.icon != null ? Icon(opt.icon, color: opt.iconColor ?? Theme.of(dCtx).colorScheme.primary) : null,
+          title: Text(opt.title),
+          subtitle: opt.subtitle != null ? Text(opt.subtitle!) : null,
+          trailing: currentValue != null && currentValue == opt.value
+              ? Icon(Icons.check, color: Theme.of(dCtx).colorScheme.primary)
+              : null,
+          onTap: () {
+            Navigator.pop(dCtx);
+            onSelected(opt.value);
+          },
+        )).toList(),
+      ),
+    );
+  }
+
+  static Future<String?> showPromptDialog(
+    BuildContext ctx, {
+    required String title,
+    required String label,
+    String? hintText,
+    String initialValue = '',
+    String confirmLabel = 'Save',
+    String? Function(String?)? validator,
+  }) async {
+    final ctrl = TextEditingController(text: initialValue);
+    String? result;
+    await showFormDialog(
+      ctx,
+      title: title,
+      saveLabel: confirmLabel,
+      onSave: () async { result = ctrl.text.trim(); },
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: TextFormField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: inputDecoration(label).copyWith(hintText: hintText),
+            validator: validator ?? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+          ),
+        ),
+      ],
+    );
+    disposeAfterDialog([ctrl]);
+    return result;
   }
 
   static Widget accentCard(
@@ -9055,6 +10303,62 @@ class AppUI {
         border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    );
+  }
+
+  static Widget transactionItemRow(
+    BuildContext context, {
+    required String label,
+    required bool isDone,
+    bool isCancelled = false,
+    String? trailingAmount,
+    String? doneDateText,
+  }) {
+    final compact = AppProvider.of(context).isCompact;
+    final muted = isCancelled || isDone;
+    final strike = isCancelled ? TextDecoration.lineThrough : null;
+    final mutedColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: compact ? 1.5 : 3.5),
+      child: Row(
+        children: [
+          Icon(
+            isCancelled ? Icons.cancel : (isDone ? Icons.check_circle : Icons.radio_button_checked),
+            size: compact ? 14 : 16,
+            color: isCancelled ? Colors.redAccent : (isDone ? Colors.green : Colors.redAccent),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: kTabularStyle.copyWith(
+                fontSize: 12.5,
+                decoration: strike,
+                color: muted ? mutedColor : null,
+              ),
+            ),
+          ),
+          if (trailingAmount != null || (isDone && !isCancelled && doneDateText != null && doneDateText.isNotEmpty))
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (trailingAmount != null)
+                  Text(
+                    trailingAmount,
+                    style: kTabularStyle.copyWith(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      decoration: strike,
+                      color: muted ? mutedColor : null,
+                    ),
+                  ),
+                if (isDone && !isCancelled && doneDateText != null && doneDateText.isNotEmpty)
+                  Text(doneDateText, style: const TextStyle(color: Colors.green, fontSize: 11)),
+              ],
+            ),
+        ],
+      ),
     );
   }
 
@@ -9168,6 +10472,7 @@ class AppUI {
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, size: 20),
+                    tooltip: 'Close',
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
@@ -9408,38 +10713,74 @@ class AppUI {
                   constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                   onPressed: onShare,
                 ),
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.attach_file, size: 20),
-                      tooltip: 'Attachments',
-                      padding: const EdgeInsets.all(6),
-                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                      onPressed: onAttachments,
-                    ),
-                    if (attachmentCount > 0)
-                      Positioned(
-                        right: 2,
-                        top: 2,
-                        child: Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle),
-                          constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
-                          child: Text(
-                            '$attachmentCount',
-                            style: const TextStyle(color: Colors.black, fontSize: 9.5, fontWeight: FontWeight.bold),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ),
-                  ],
+                attachmentIconButton(
+                  context,
+                  count: attachmentCount,
+                  padding: const EdgeInsets.all(6),
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  badgeOffset: 2,
+                  onPressed: onAttachments,
                 ),
               ],
             ),
           ],
         ),
       ),
+    );
+  }
+
+  static Widget attachmentIconButton(
+    BuildContext context, {
+    required int count,
+    required VoidCallback onPressed,
+    String tooltip = 'Attachments',
+    EdgeInsetsGeometry? padding,
+    BoxConstraints? constraints,
+    double badgeOffset = 6,
+  }) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        IconButton(
+          icon: const Icon(Icons.attach_file, size: 20),
+          tooltip: tooltip,
+          padding: padding,
+          constraints: constraints,
+          onPressed: onPressed,
+        ),
+        if (count > 0)
+          Positioned(
+            right: badgeOffset,
+            top: badgeOffset,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle),
+                constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
+                child: Text(
+                  '$count',
+                  style: const TextStyle(color: Colors.black, fontSize: 9.5, fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  static Widget ledgerIconButton(
+    BuildContext context, {
+    required VoidCallback onPressed,
+    String tooltip = 'Transaction Ledger',
+  }) {
+    return IconButton(
+      icon: Icon(Icons.receipt_long, color: Theme.of(context).colorScheme.primary, size: 20),
+      tooltip: tooltip,
+      padding: const EdgeInsets.all(4),
+      constraints: const BoxConstraints(),
+      visualDensity: VisualDensity.compact,
+      onPressed: onPressed,
     );
   }
 
@@ -9584,6 +10925,248 @@ class AppUI {
       ),
     );
   }
+
+  static List<Widget> buildBankDetailsFields({
+    required String countryCode,
+    required TextEditingController bankNameC,
+    required TextEditingController bankAccountNameC,
+    required TextEditingController bankAccountNoC,
+    required TextEditingController bankCodeC,
+    required TextEditingController bankExtraC,
+    required TextEditingController upiIdC,
+    required TextEditingController upiNameC,
+    required TextEditingController paymentLinkC,
+  }) {
+    final rMeta = regionMeta(countryCode);
+    final supportsUpi = rMeta['supportsUpi'] == true;
+    return [
+      buildTextField(controller: bankNameC, label: 'Bank Name', icon: Icons.account_balance_outlined),
+      buildTextField(controller: bankAccountNameC, label: 'Account Holder Name', icon: Icons.person_outline),
+      buildTextField(controller: bankAccountNoC, label: rMeta['bankAccountLabel'] as String, icon: Icons.numbers),
+      buildTextField(controller: bankCodeC, label: rMeta['bankCodeLabel'] as String, icon: Icons.pin_outlined),
+      buildTextField(controller: bankExtraC, label: rMeta['bankExtraLabel'] as String, icon: Icons.info_outline),
+      if (supportsUpi) ...[
+        buildTextField(controller: upiIdC, label: 'UPI ID (e.g. 9999999999@ybl)', icon: Icons.qr_code_2),
+        buildTextField(controller: upiNameC, label: 'UPI Account Name', icon: Icons.person),
+      ] else
+        buildTextField(
+          controller: paymentLinkC,
+          label: 'Payment Link / QR URL (Optional)',
+          icon: Icons.qr_code_2,
+          type: TextInputType.url,
+        ),
+    ];
+  }
+
+  static Future<bool> showPartyFormDialog(
+    BuildContext context, {
+    required String partyType,
+    Map<String, dynamic>? existing,
+    int initialAttachmentCount = 0,
+  }) async {
+    final biz = await DatabaseHelper.getBusinessInfo();
+    if (!context.mounted) return false;
+    final isTax = (biz['taxType'] ?? 'none') != 'none';
+    final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
+    final isEdit = existing != null;
+
+    final nC = TextEditingController(text: existing?['name'] ?? '');
+    final p1C = TextEditingController(text: existing?['phone'] ?? '');
+    final p2C = TextEditingController(text: existing?['phone2'] ?? '');
+    final eC = TextEditingController(text: existing?['email'] ?? '');
+    final aC = TextEditingController(text: existing?['address'] ?? '');
+    final ntC = TextEditingController(text: existing?['notes'] ?? '');
+    final tC = TextEditingController(text: existing?['taxRegNo'] ?? '');
+    final bnC = TextEditingController(text: existing?['bankName'] ?? '');
+    final baNameC = TextEditingController(text: existing?['bankAccountName'] ?? '');
+    final baNoC = TextEditingController(text: existing?['bankAccountNo'] ?? '');
+    final bcC = TextEditingController(text: existing?['bankCode'] ?? '');
+    final beC = TextEditingController(text: existing?['bankExtra'] ?? '');
+    final upiC = TextEditingController(text: existing?['upiId'] ?? '');
+    final upiNameC = TextEditingController(text: existing?['upiName'] ?? '');
+    final payLinkC = TextEditingController(text: existing?['paymentLink'] ?? '');
+
+    bool isBl = (existing?['isBlacklisted'] as int? ?? 0) == 1;
+    final hasBankDetails = [
+      bnC.text,
+      baNameC.text,
+      baNoC.text,
+      bcC.text,
+      beC.text,
+      upiC.text,
+      upiNameC.text,
+      payLinkC.text,
+    ].any((v) => v.trim().isNotEmpty);
+
+    final stagedAttachments = <({String name, Uint8List bytes})>[];
+    int existingAttCount = initialAttachmentCount;
+    bool changed = false;
+
+    await showFormDialog(
+      context,
+      title: isEdit ? 'Edit $partyType' : 'Add $partyType',
+      onSave: () async {
+        String cNum = existing?['customerNumber'] as String? ?? '';
+        if (cNum.isEmpty) {
+          final s = appSettingsNotifier;
+          if (partyType == 'Customer') {
+            cNum = '${s.customerPrefix}${s.customerSequence.toString().padLeft(4, '0')}';
+            s.setCustomerSequence(s.customerSequence + 1);
+          } else if (partyType == 'Supplier') {
+            cNum = '${s.supplierPrefix}${s.supplierSequence.toString().padLeft(4, '0')}';
+            s.setSupplierSequence(s.supplierSequence + 1);
+          }
+        }
+
+        if (isEdit) {
+          await DatabaseHelper.updateCustomer(
+            existing['id'],
+            nC.text.trim(),
+            p1C.text.trim(),
+            p2C.text.trim(),
+            eC.text.trim(),
+            aC.text.trim(),
+            notes: ntC.text.trim(),
+            joinedDate: existing['joinedDate'] ?? '',
+            isBlacklisted: isBl ? 1 : 0,
+            partyType: partyType,
+            taxRegNo: tC.text.trim(),
+            customerNumber: cNum,
+            bankName: bnC.text.trim(),
+            bankAccountName: baNameC.text.trim(),
+            bankAccountNo: baNoC.text.trim(),
+            bankCode: bcC.text.trim(),
+            bankExtra: beC.text.trim(),
+            upiId: upiC.text.trim(),
+            upiName: upiNameC.text.trim(),
+            paymentLink: payLinkC.text.trim(),
+          );
+        } else {
+          final newId = await DatabaseHelper.insertCustomer(
+            nC.text.trim(),
+            p1C.text.trim(),
+            p2C.text.trim(),
+            eC.text.trim(),
+            aC.text.trim(),
+            notes: ntC.text.trim(),
+            partyType: partyType,
+            taxRegNo: tC.text.trim(),
+            customerNumber: cNum,
+            bankName: bnC.text.trim(),
+            bankAccountName: baNameC.text.trim(),
+            bankAccountNo: baNoC.text.trim(),
+            bankCode: bcC.text.trim(),
+            bankExtra: beC.text.trim(),
+            upiId: upiC.text.trim(),
+            upiName: upiNameC.text.trim(),
+            paymentLink: payLinkC.text.trim(),
+          );
+          for (final att in stagedAttachments) {
+            await DatabaseHelper.saveVerifiedAttachment(
+              entityType: 'party',
+              entityId: newId,
+              originalName: att.name,
+              bytes: att.bytes,
+            );
+          }
+        }
+        changed = true;
+      },
+      children: [
+        buildTextField(controller: nC, label: 'Name *', validator: (v) => v?.trim().isEmpty == true ? 'Required' : null),
+        if (isTax) buildTextField(controller: tC, label: '${DatabaseHelper._taxRegLabel(biz['taxType'])} (Optional)', icon: Icons.badge_outlined),
+        buildTextField(controller: p1C, label: 'Primary Phone', type: TextInputType.phone),
+        buildTextField(controller: p2C, label: 'Alternate Phone', type: TextInputType.phone),
+        buildTextField(controller: eC, label: 'Email', type: TextInputType.emailAddress),
+        buildTextField(controller: aC, label: 'Address'),
+        buildTextField(controller: ntC, label: 'Notes', maxLines: 2),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(top: 6),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          leading: Icon(Icons.account_balance_outlined, size: 20, color: Theme.of(context).colorScheme.primary),
+          title: Text(
+            'Bank Account & Payment Details',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary),
+          ),
+          subtitle: Text(
+            hasBankDetails ? 'Configured (tap to edit)' : 'Optional (tap to add)',
+            style: TextStyle(fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
+          ),
+          initiallyExpanded: hasBankDetails,
+          children: buildBankDetailsFields(
+            countryCode: countryCode,
+            bankNameC: bnC,
+            bankAccountNameC: baNameC,
+            bankAccountNoC: baNoC,
+            bankCodeC: bcC,
+            bankExtraC: beC,
+            upiIdC: upiC,
+            upiNameC: upiNameC,
+            paymentLinkC: payLinkC,
+          ),
+        ),
+        if (isEdit)
+          StatefulBuilder(
+            builder: (ctx, setSt) => SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Blacklist Party'),
+              value: isBl,
+              activeThumbColor: Colors.red,
+              onChanged: (v) => setSt(() => isBl = v),
+            ),
+          ),
+        if (!isEdit)
+          StatefulBuilder(
+            builder: (ctx, setSt) => Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: buildStagedAttachmentsRow(
+                ctx,
+                attachments: stagedAttachments,
+                emptyLabel: 'Attach KYC / Doc',
+                onAdd: () async {
+                  final added = await pickStagedAttachments();
+                  if (added.isNotEmpty) setSt(() => stagedAttachments.addAll(added));
+                },
+                onRemove: (idx) => setSt(() => stagedAttachments.removeAt(idx)),
+              ),
+            ),
+          )
+        else
+          StatefulBuilder(
+            builder: (ctx, setSt) => Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.attach_file, size: 18),
+                  label: Text(existingAttCount > 0 ? 'Manage Documents ($existingAttCount)' : 'Attach KYC / Documents'),
+                  onPressed: () async {
+                    final partyId = existing['id'] as int;
+                    final titleName = nC.text.trim().isNotEmpty ? nC.text.trim() : (existing['name'] as String? ?? partyType);
+                    await AttachmentSheet.show(
+                      ctx,
+                      entityType: 'party',
+                      entityId: partyId,
+                      title: 'Docs — $titleName',
+                    );
+                    final counts = await DatabaseHelper.getAttachmentCountsByEntity('party');
+                    changed = true;
+                    setSt(() => existingAttCount = counts[partyId] ?? 0);
+                  },
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+    disposeAfterDialog([
+      nC, p1C, p2C, eC, aC, ntC, tC,
+      bnC, baNameC, baNoC, bcC, beC, upiC, upiNameC, payLinkC,
+    ]);
+    return changed;
+  }
 }
 
 // ========Universal Payment Label========
@@ -9601,7 +11184,7 @@ class _PaymentLabel extends StatelessWidget {
   }
 }
 
-// ========Universal Attachment Sheet (POs, Orders, Expenses)========
+// ========Universal Attachment Sheet (POs, Orders, Expenses, Parties, Accounts)========
 class AttachmentSheet extends StatefulWidget {
   final String entityType;
   final int entityId;
@@ -9698,6 +11281,28 @@ class _AttachmentSheetState extends State<AttachmentSheet> {
     );
   }
 
+  Future<void> _deleteAttachment(Map<String, dynamic> att) async {
+    final name = att['originalName'] as String? ?? 'Attachment';
+    final confirmed = await _confirmDialog(
+      context,
+      title: 'Delete Attachment',
+      message: 'Permanently delete "$name" from this record?',
+      confirmLabel: 'Delete',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await DatabaseHelper.deleteAttachment(att['id'] as int);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Removed "$name".')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      _load();
+    }
+  }
+
   Future<void> _openPreview(Map<String, dynamic> att) async {
     if (att['valid'] != true) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cannot open: integrity status is ${att['status']}')));
@@ -9723,10 +11328,11 @@ class _AttachmentSheetState extends State<AttachmentSheet> {
             children: [
               AppBar(
                 title: Text(name, style: const TextStyle(fontSize: 15), overflow: TextOverflow.ellipsis),
-                leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(dCtx)),
+                leading: IconButton(icon: const Icon(Icons.close), tooltip: 'Close', onPressed: () => Navigator.pop(dCtx)),
                 actions: [
                   IconButton(
                     icon: const Icon(Icons.share),
+                    tooltip: 'Share',
                     onPressed: () => Share.shareXFiles([XFile(filePath)], subject: name),
                   ),
                 ],
@@ -9789,7 +11395,7 @@ class _AttachmentSheetState extends State<AttachmentSheet> {
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text('No bills, PDFs, or images attached yet.\nTap "Add" to store a verified copy inside app storage.', textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color)),
+                      child: Text('No documents, PDFs, or images attached yet.\nTap "Add" to store a verified copy inside app storage.', textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color)),
                     ),
                   )
                 : ListView.builder(
@@ -9844,13 +11450,22 @@ class _AttachmentSheetState extends State<AttachmentSheet> {
                               ),
                             ],
                           ),
-                          trailing: (valid && filePath.isNotEmpty)
-                              ? IconButton(
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (valid && filePath.isNotEmpty)
+                                IconButton(
                                   icon: const Icon(Icons.share, size: 19),
                                   tooltip: 'Share',
                                   onPressed: () => Share.shareXFiles([XFile(filePath)], subject: att['originalName'] as String? ?? 'Attachment'),
-                                )
-                              : null,
+                                ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline, size: 19, color: Colors.redAccent),
+                                tooltip: 'Delete',
+                                onPressed: _busy ? null : () => _deleteAttachment(att),
+                              ),
+                            ],
+                          ),
                         ),
                       );
                     },
@@ -9940,48 +11555,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _editQuickActions() {
     List<String> currentSelected = List.from(appSettingsNotifier.quickActions);
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) {
-          return AlertDialog(
-            title: const Text('Edit Quick Actions'),
-            content: SingleChildScrollView(
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: _allActions.keys.map((key) {
-                  final isSelected = currentSelected.contains(key);
-                  return FilterChip(
-                    label: Text(key),
-                    selected: isSelected,
-                    onSelected: (selected) {
-                      setState(() {
-                        if (selected) {
-                          if (currentSelected.length < 6) currentSelected.add(key);
-                        } else {
-                          currentSelected.remove(key);
-                        }
-                      });
-                    },
-                  );
-                }).toList(),
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-              ElevatedButton(
-                onPressed: () {
-                  appSettingsNotifier.setQuickActions(currentSelected);
-                  Navigator.pop(ctx);
-                  this.setState(() {});
+    AppUI.showFormDialog(
+      context,
+      title: 'Edit Quick Actions',
+      onSave: () async {
+        await appSettingsNotifier.setQuickActions(currentSelected);
+        if (mounted) setState(() {});
+      },
+      children: [
+        StatefulBuilder(
+          builder: (_, setSt) => Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: _allActions.keys.map((key) {
+              final isSelected = currentSelected.contains(key);
+              return FilterChip(
+                label: Text(key),
+                selected: isSelected,
+                onSelected: (selected) {
+                  setSt(() {
+                    if (selected) {
+                      if (currentSelected.length < 6) currentSelected.add(key);
+                    } else {
+                      currentSelected.remove(key);
+                    }
+                  });
                 },
-                child: const Text('Save'),
-              ),
-            ],
-          );
-        },
-      ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -10315,76 +11919,62 @@ class _InventoryTabState extends State<InventoryTab> {
   // MAINTENANCE ENTRY SCREEN
   // =================================================
   Future<void> _showMaintenanceDialog(Map<String, dynamic> item) async {
-    final formKey = GlobalKey<FormState>();
-    final descC   = TextEditingController();
-    final costC   = TextEditingController();
+    final descC = TextEditingController();
+    final costC = TextEditingController();
     DateTime date = DateTime.now();
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setSt) => AlertDialog(
-          title: Text('Log Repair: ${item['name']}'),
-          content: Form(key: formKey, child: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextFormField(controller: descC, decoration: const InputDecoration(labelText: 'Repair Description *'),
-                validator: (v) => v==null||v.trim().isEmpty ? 'Required' : null),
-            const SizedBox(height: 10),
-            TextFormField(controller: costC, decoration: InputDecoration(labelText: 'Repair Cost ($curr) *'),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                validator: (v) { final p = double.tryParse(v?.trim() ?? ''); return (p == null || p <= 0) ? 'Enter cost > 0' : null; }),
-            const SizedBox(height: 12),
-            Row(children: [
-              Expanded(child: Text('Date: ${DatabaseHelper.formatDateFromDt(date)}')),
-              TextButton(onPressed: () async {
-                final d = await AppUI.pickDateWithCurrentTime(context, date, lastDate: DateTime.now());
-                if (d != null) setSt(() => date = d);
-              }, child: const Text('Pick Date'))
-            ]),
-          ])),
-          actions: [
-            TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Cancel')),
-            ElevatedButton(onPressed: () async {
-              if (!formKey.currentState!.validate()) return;
-              await DatabaseHelper.logMaintenance(item['id'] as int, item['name'] as String, descC.text.trim(), double.parse(costC.text), DatabaseHelper.isoDate(date));
-              FocusManager.instance.primaryFocus?.unfocus();
-              if (ctx.mounted) Navigator.pop(ctx);
-            }, child: const Text('Save Repair')),
-          ],
-        ),
-      ),
+    await AppUI.showFormDialog(
+      context,
+      title: 'Log Repair: ${item['name']}',
+      saveLabel: 'Save Repair',
+      onSave: () async {
+        await DatabaseHelper.logMaintenance(item['id'] as int, item['name'] as String, descC.text.trim(), double.parse(costC.text), DatabaseHelper.isoDate(date));
+      },
+      children: [
+        StatefulBuilder(builder: (ctx, setSt) => Column(mainAxisSize: MainAxisSize.min, children: [
+          AppUI.buildTextField(controller: descC, label: 'Repair Description *', validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null),
+          AppUI.buildTextField(controller: costC, label: 'Repair Cost ($curr) *', type: const TextInputType.numberWithOptions(decimal: true), validator: (v) { final p = double.tryParse(v?.trim() ?? ''); return (p == null || p <= 0) ? 'Enter cost > 0' : null; }),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('Date: ${DatabaseHelper.formatDateFromDt(date)}'),
+            trailing: const Icon(Icons.calendar_month),
+            onTap: () async {
+              final d = await AppUI.pickDateWithCurrentTime(ctx, date, lastDate: DateTime.now());
+              if (d != null) setSt(() => date = d);
+            },
+          ),
+        ])),
+      ],
     );
-    await Future.delayed(const Duration(milliseconds: 280));
-    descC.dispose(); costC.dispose();
+    AppUI.disposeAfterDialog([descC, costC]);
   }
 
   Future<void> _showMaintenanceHistory(Map<String, dynamic> item) async {
     final history = await DatabaseHelper.getMaintenanceHistory(item['id'] as int);
     if (!mounted) return;
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Repair History: ${item['name']}'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: history.isEmpty
-              ? const Padding(padding: EdgeInsets.all(20), child: Text('No repair logs found for this item.'))
-              : ListView.separated(
-            shrinkWrap: true,
-            itemCount: history.length,
-            separatorBuilder: (_, __) => const Divider(),
-            itemBuilder: (ctx, i) {
-              final log = history[i];
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(log['description']),
-                subtitle: Text(DatabaseHelper.formatDateString(log['logDate'])),
-                trailing: Text(formatMoney(log['cost'] as double), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: Colors.redAccent)),
-              );
-            },
-          ),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+    AppUI.showInfoDialog(
+      context,
+      title: 'Repair History: ${item['name']}',
+      closeLabel: 'Close',
+      content: SizedBox(
+        width: double.maxFinite,
+        child: history.isEmpty
+            ? const Padding(padding: EdgeInsets.all(20), child: Text('No repair logs found for this item.'))
+            : ListView.separated(
+                shrinkWrap: true,
+                itemCount: history.length,
+                separatorBuilder: (_, __) => const Divider(),
+                itemBuilder: (ctx, i) {
+                  final log = history[i];
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(log['description']),
+                    subtitle: Text(DatabaseHelper.formatDateString(log['logDate'])),
+                    trailing: Text(formatMoney(log['cost'] as double), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: Colors.redAccent)),
+                  );
+                },
+              ),
       ),
     );
   }
@@ -10415,7 +12005,7 @@ class _InventoryTabState extends State<InventoryTab> {
                     Icon(Icons.people_outline, color: cs.primary, size: 20),
                     const SizedBox(width: 8),
                     Expanded(child: Text('${item['name']} — Active Renters', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
-                    IconButton(icon: const Icon(Icons.close, size: 20), onPressed: () => Navigator.pop(ctx)),
+                    IconButton(icon: const Icon(Icons.close, size: 20), tooltip: 'Close', onPressed: () => Navigator.pop(ctx)),
                   ],
                 ),
                 Text('Out: $rented  •  Free: $avail  •  Total: $total', style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).textTheme.bodySmall?.color)),
@@ -10480,6 +12070,7 @@ class _InventoryTabState extends State<InventoryTab> {
     final editData  = item ?? {};
     final nameC     = TextEditingController(text: (editData['name']     ?? '') as String);
     final totalC    = TextEditingController(text: isEdit ? (editData['total'] ?? '').toString() : '');
+    final lostC     = TextEditingController(text: (editData['lostQty'] ?? 0).toString());
     final categoryC = TextEditingController(text: (editData['category'] ?? 'General') as String);
     final notesC    = TextEditingController(text: (editData['notes']    ?? '') as String);
 
@@ -10490,6 +12081,8 @@ class _InventoryTabState extends State<InventoryTab> {
     final defRateC  = TextEditingController(text: editData['defaultRentalRate'] != null ? (editData['defaultRentalRate'] as num).toString() : '');
     String billingUnit = ((editData['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
     DateTime pDate  = DateTime.tryParse(editData['purchaseDate'] as String? ?? '') ?? DateTime.now();
+    final int existingRented = editData['rented'] as int? ?? 0;
+    final bool showLostField = isEdit || ((editData['lostQty'] as int? ?? 0) > 0);
 
     await AppUI.showFormDialog(context,
       title: isEdit ? 'Edit Material' : 'Add Material',
@@ -10500,20 +12093,46 @@ class _InventoryTabState extends State<InventoryTab> {
         final defTax = rawDefTax?.clamp(0.0, 100.0).toDouble();
         final defRate = defRateC.text.trim().isEmpty ? null : double.tryParse(defRateC.text.trim());
         final tCode = taxCodeC.text.trim();
+        final parsedLost = showLostField ? (int.tryParse(lostC.text.trim()) ?? 0) : null;
         final kArgs = {'purchasePrice': (double.tryParse(priceC.text) ?? 0.0).clamp(0.0, double.infinity), 'purchaseDate': DatabaseHelper.isoDate(pDate), 'expectedLifeMonths': (int.tryParse(lifeC.text) ?? 0).clamp(0, 1200)};
-        isEdit ? await DatabaseHelper.updateItem(editData['id'], args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, defaultRentalRate: defRate)
+        isEdit ? await DatabaseHelper.updateItem(editData['id'], args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, defaultRentalRate: defRate, lostQty: parsedLost)
             : await DatabaseHelper.insertItem(args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, defaultRentalRate: defRate);
         _load();
       },
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(flex: 2, child: AppUI.buildTextField(controller: nameC, label: 'Name *', validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null)),
-            const SizedBox(width: 8),
-            Expanded(flex: 1, child: AppUI.buildTextField(controller: totalC, label: 'Total Stock *', type: TextInputType.number, validator: (v) { final p = int.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? 'Invalid' : null; })),
-          ],
-        ),
+        if (!showLostField)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 2, child: AppUI.buildTextField(controller: nameC, label: 'Name *', validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null)),
+              const SizedBox(width: 8),
+              Expanded(flex: 1, child: AppUI.buildTextField(controller: totalC, label: 'Total Stock *', type: TextInputType.number, validator: (v) { final p = int.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? 'Invalid' : null; })),
+            ],
+          )
+        else ...[
+          AppUI.buildTextField(controller: nameC, label: 'Name *', validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: AppUI.buildTextField(controller: totalC, label: 'Total Stock *', type: TextInputType.number, validator: (v) { final p = int.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? 'Invalid' : null; })),
+              const SizedBox(width: 8),
+              Expanded(child: AppUI.buildTextField(
+                controller: lostC,
+                label: 'Lost / Damaged',
+                type: TextInputType.number,
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) return null;
+                  final p = int.tryParse(v.trim());
+                  if (p == null || p < 0) return 'Invalid';
+                  final curTotal = int.tryParse(totalC.text.trim()) ?? 0;
+                  final maxLost = (curTotal - existingRented).clamp(0, curTotal);
+                  if (p > maxLost) return 'Max $maxLost';
+                  return null;
+                },
+              )),
+            ],
+          ),
+        ],
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -10596,7 +12215,7 @@ class _InventoryTabState extends State<InventoryTab> {
         ),
       ],
     );
-    AppUI.disposeAfterDialog([nameC, totalC, categoryC, notesC, priceC, lifeC, taxRateC, taxCodeC, defRateC]);
+    AppUI.disposeAfterDialog([nameC, totalC, lostC, categoryC, notesC, priceC, lifeC, taxRateC, taxCodeC, defRateC]);
     if (mounted) _load();
   }
 
@@ -10715,6 +12334,7 @@ class ActiveRentalsTab extends StatefulWidget {
 
 class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
   List<RentalGroup> _groups = [];
+  Map<int, int> _attachmentCounts = {};
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
@@ -10731,7 +12351,8 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
 
   Future<void> _load() async {
     final all = groupRentalsByInvoice(await DatabaseHelper.getAllRentals(search: _isScoped ? '' : _searchCtrl.text));
-    var active = all.where((g) => !g.isFullyReturned).toList();
+    final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
+    var active = all.where((g) => !g.isFullyReturned && !g.isCancelled).toList();
     if (_isScoped) {
       active = active.where((g) {
         if (widget.initialOrderId != null) return g.orderId == widget.initialOrderId;
@@ -10745,7 +12366,10 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
     }
     _applySort(active, _sortMode);
     if (!mounted) return;
-    setState(() => _groups = active);
+    setState(() {
+      _groups = active;
+      _attachmentCounts = attCounts;
+    });
   }
 
   void _onSearch(String _) {
@@ -10767,13 +12391,43 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
   Future<void> _editGroup(RentalGroup group) async { await TransactionDialogs.editGroup(context, group, _load); }
   Future<void> _handleReturn(RentalGroup group) async { await TransactionDialogs.handleReturn(context, group, _load); }
 
+  Future<void> _cancel(RentalGroup group) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final label = group.isFullyReturned ? 'Invoice' : 'Order';
+    final ok = await _confirmDialog(
+      context,
+      title: 'Cancel $label',
+      message: 'Are you sure you want to cancel this ${label.toLowerCase()}? Rented stock will be reclaimed and it will be marked as CANCELLED.',
+    );
+    if (!ok) return;
+    await DatabaseHelper.cancelRentalGroup(group.items.map((i) => i['id'] as int).toList());
+    if (!mounted) return;
+    _load();
+    messenger.showSnackBar(SnackBar(content: Text('$label successfully cancelled.')));
+  }
+
   Widget _buildCard(RentalGroup g) {
+    final docNum = g.invoiceNumber.isNotEmpty
+        ? g.invoiceNumber
+        : (g.proformaNumber.isNotEmpty ? g.proformaNumber : null);
     return UniversalRentalCard(
       group: g,
+      attachmentCount: g.orderId != null ? (_attachmentCounts[g.orderId!] ?? 0) : 0,
       showCustomerName: true,
+      onReload: _load,
       onEdit: () => _editGroup(g),
       onReturn: () => _handleReturn(g),
+      onCancel: !g.isCancelled ? () => _cancel(g) : null,
       onProforma: g.orderId != null ? () => _openProformaPdf(g.orderId!) : null,
+      onViewPayments: (g.advance.abs() > 0.01 || g.discount > 0.01)
+          ? () => AppUI.showLedgerViewPicker(
+                context,
+                orderId: g.orderId,
+                fallbackRentalId: g.orderId == null ? (g.fallbackId ?? (g.items.firstOrNull?['id'] as int?)) : null,
+                displayDocNumber: docNum,
+                onReturn: _load,
+              )
+          : null,
     );
   }
 
@@ -10837,6 +12491,7 @@ class HistoryTab extends StatefulWidget {
 class _HistoryTabState extends State<HistoryTab> {
   List<RentalGroup> _groups = [];
   Map<String, List<Map<String, dynamic>>> _paymentLogsByGroup = {};
+  Map<int, int> _attachmentCounts = {};
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
@@ -10849,20 +12504,22 @@ class _HistoryTabState extends State<HistoryTab> {
 
   Future<void> _load() async {
     final all = groupRentalsByInvoice(await DatabaseHelper.getAllRentals(search: _searchCtrl.text));
-    List<RentalGroup> history = all.where((g) => g.isFullyReturned).toList();
+    List<RentalGroup> history = all.where((g) => g.isFullyReturned || g.isCancelled).toList();
     if (_filterMode == 'Settled / Closed') {
-      history = history.where((g) => !g.isCancelled && (g.isSettled || g.balance <= 0.01)).toList();
+      history = history.where((g) => !g.isCancelled && (g.isSettled || g.balance.abs() <= 0.01)).toList();
     } else if (_filterMode == 'Outstanding / Open') {
-      history = history.where((g) => !g.isCancelled && !g.isSettled && g.balance > 0.01).toList();
+      history = history.where((g) => !g.isCancelled && !g.isSettled && g.balance.abs() > 0.01).toList();
     } else if (_filterMode == 'Cancelled') {
       history = history.where((g) => g.isCancelled).toList();
     }
     _applySort(history, _sortMode);
     final paymentMap = await DatabaseHelper.getPaymentLogsForGroups(history);
+    final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
     if (!mounted) return;
     setState(() {
       _groups = history;
       _paymentLogsByGroup = paymentMap;
+      _attachmentCounts = attCounts;
     });
   }
 
@@ -10949,7 +12606,10 @@ class _HistoryTabState extends State<HistoryTab> {
               return UniversalRentalCard(
                 group: g,
                 paymentLogs: payments,
+                attachmentCount: g.orderId != null ? (_attachmentCounts[g.orderId!] ?? 0) : 0,
                 showCustomerName: true,
+                onReload: _load,
+                onSettle: () => TransactionDialogs.settle(context, g, _load),
                 onPdf: g.orderId != null ? () => _openInvoicePdf(g.orderId!) : null,
                 onEdit: () => _editGroup(g),
                 onCancel: () => _cancel(g),
@@ -10991,6 +12651,7 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
   int _fyStartMonth = 4; // Default to April
   Uint8List? _logoBytes;
   bool _logoBusy = false;
+  int _accountAttachmentCount = 0;
 
   static const List<String> _currencyChips = ['\u20B9', '\$', '\u20AC', '\u00A3', '\u00A5', 'AED', 'A\$', 'C\$', '\u0E3F'];
 
@@ -11070,9 +12731,11 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
   Future<void> _load() async {
     final info = await DatabaseHelper.getBusinessInfo();
     final logoBytes = await DatabaseHelper.getVerifiedBusinessLogoBytes();
+    final accAttCounts = await DatabaseHelper.getAttachmentCountsByEntity('business_account');
     if (!mounted) return;
     setState(() {
       _logoBytes          = logoBytes;
+      _accountAttachmentCount = accAttCounts[1] ?? 0;
       _nameC.text         = (info['name']    as String?) ?? '';
       _phoneC.text        = (info['phone']   as String?) ?? '';
       _phone2C.text       = (info['phone2']  as String?) ?? '';
@@ -11138,16 +12801,36 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Business logo removed.')));
   }
 
+  Future<void> _openAccountAttachments() async {
+    final label = _nameC.text.trim().isNotEmpty ? _nameC.text.trim() : 'Business Account';
+    await AttachmentSheet.show(
+      context,
+      entityType: 'business_account',
+      entityId: 1,
+      title: 'Account Docs — $label',
+    );
+    final counts = await DatabaseHelper.getAttachmentCountsByEntity('business_account');
+    if (mounted) setState(() => _accountAttachmentCount = counts[1] ?? 0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final cs = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final rMeta = regionMeta(_countryCode);
-    final supportsUpi = rMeta['supportsUpi'] == true;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Business Info')),
+      appBar: AppBar(
+        title: const Text('Business Info'),
+        actions: [
+          AppUI.attachmentIconButton(
+            context,
+            count: _accountAttachmentCount,
+            tooltip: 'Account Documents & Certificates',
+            onPressed: _openAccountAttachments,
+          ),
+        ],
+      ),
       body: Scrollbar(
         child: SingleChildScrollView(
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -11201,6 +12884,65 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
                                   style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
                                 ),
                             ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            SizedBox(height: s.gapMd),
+            Card(
+              child: Padding(
+                padding: s.cardPadding,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+                      ),
+                      child: Icon(Icons.folder_copy_outlined, color: cs.primary),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  'Account Documents & Certificates',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                                ),
+                              ),
+                              if (_accountAttachmentCount > 0)
+                                AppUI.tag(
+                                  '$_accountAttachmentCount doc${_accountAttachmentCount == 1 ? '' : 's'}',
+                                  cs.primary,
+                                  fontSize: 10.5,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Registration certificates, tax filings, bank letters, or QR files (SHA-256 verified).',
+                            style: TextStyle(fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: _openAccountAttachments,
+                            icon: const Icon(Icons.attach_file, size: 16),
+                            label: Text(_accountAttachmentCount > 0 ? 'Manage Documents ($_accountAttachmentCount)' : 'Attach Document'),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 32),
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                            ),
                           ),
                         ],
                       ),
@@ -11367,27 +13109,18 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
             SizedBox(height: s.gapMd + 10),
             Text('Bank Account & Payment Details (Invoices)', style: TextStyle(fontWeight: FontWeight.bold, color: cs.primary)),
             const SizedBox(height: 10),
-            TextFormField(controller: _bankNameC,     decoration: AppUI.inputDecoration('Bank Name', i: Icons.account_balance_outlined)),
+            ...AppUI.buildBankDetailsFields(
+              countryCode: _countryCode,
+              bankNameC: _bankNameC,
+              bankAccountNameC: _bankAcctNameC,
+              bankAccountNoC: _bankAcctNoC,
+              bankCodeC: _bankCodeC,
+              bankExtraC: _bankExtraC,
+              upiIdC: _upiC,
+              upiNameC: _upiNameC,
+              paymentLinkC: _paymentLinkC,
+            ),
             const SizedBox(height: 12),
-            TextFormField(controller: _bankAcctNameC, decoration: AppUI.inputDecoration('Account Holder Name', i: Icons.person_outline)),
-            const SizedBox(height: 12),
-            TextFormField(controller: _bankAcctNoC,   decoration: AppUI.inputDecoration(rMeta['bankAccountLabel'] as String, i: Icons.numbers)),
-            const SizedBox(height: 12),
-            TextFormField(controller: _bankCodeC,     decoration: AppUI.inputDecoration(rMeta['bankCodeLabel'] as String, i: Icons.pin_outlined)),
-            const SizedBox(height: 12),
-            TextFormField(controller: _bankExtraC,    decoration: AppUI.inputDecoration(rMeta['bankExtraLabel'] as String, i: Icons.info_outline)),
-            const SizedBox(height: 12),
-            if (supportsUpi) ...[
-              TextFormField(controller: _upiC,     decoration: AppUI.inputDecoration('UPI ID (e.g. 9999999999@ybl)', i: Icons.qr_code_2)),
-              const SizedBox(height: 12),
-              TextFormField(controller: _upiNameC, decoration: AppUI.inputDecoration('UPI Account Name', i: Icons.person)),
-            ] else
-              TextFormField(
-                controller: _paymentLinkC,
-                keyboardType: TextInputType.url,
-                decoration: AppUI.inputDecoration('Payment Link / QR URL (Optional)', i: Icons.qr_code_2),
-              ),
-            const SizedBox(height: 24),
             SizedBox(width: double.infinity, child: ElevatedButton.icon(
               icon: const Icon(Icons.save), label: const Text('Save Business Info'),
               onPressed: () async {
@@ -11453,7 +13186,7 @@ class _PartiesListTab extends StatefulWidget {
 }
 
 class _PartiesListTabState extends State<_PartiesListTab> {
-  List<Map<String, dynamic>> _parties = []; Map<int, double> _owedBalances = {};
+  List<Map<String, dynamic>> _parties = []; Map<int, double> _owedBalances = {}; Map<int, int> _attachmentCounts = {};
   final _searchCtrl = TextEditingController(); Timer? _debounce;
   String _filterMode = 'All';
 
@@ -11462,6 +13195,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
 
   Future<void> _load() async {
     final data = await DatabaseHelper.getCustomers(search: _searchCtrl.text, partyType: widget.partyType);
+    final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('party');
     final bals = <int, double>{};
     for (final c in data) {
       final id = c['id'] as int;
@@ -11480,6 +13214,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
     setState(() {
       _parties = filtered;
       _owedBalances = bals;
+      _attachmentCounts = attCounts;
     });
   }
 
@@ -11498,42 +13233,28 @@ class _PartiesListTabState extends State<_PartiesListTab> {
     }
     if (p1.isNotEmpty && p2.isNotEmpty) {
       if (!mounted) return;
-      showDialog(context: context, builder: (ctx) => SimpleDialog(title: const Text('Call'), children: [ListTile(leading: const Icon(Icons.phone, color: Colors.green), title: Text(p1), onTap: () { Navigator.pop(ctx); dial(p1); }), ListTile(leading: const Icon(Icons.phone, color: Colors.green), title: Text(p2), onTap: () { Navigator.pop(ctx); dial(p2); })]));
+      AppUI.showSelectionDialog<String>(
+        context,
+        title: 'Call',
+        options: [
+          (value: p1, title: p1, subtitle: null, icon: Icons.phone, iconColor: Colors.green),
+          (value: p2, title: p2, subtitle: null, icon: Icons.phone, iconColor: Colors.green),
+        ],
+        onSelected: dial,
+      );
     } else {
       dial(p1.isNotEmpty ? p1 : p2);
     }
   }
 
   Future<void> _showPartyDialog({Map<String, dynamic>? existing}) async {
-    final biz = await DatabaseHelper.getBusinessInfo();
-    if (!mounted) return;
-    final isTax = (biz['taxType'] ?? 'none') != 'none', isEdit = existing != null;
-    final nC = TextEditingController(text: existing?['name'] ?? ''), p1C = TextEditingController(text: existing?['phone'] ?? ''), p2C = TextEditingController(text: existing?['phone2'] ?? ''), eC = TextEditingController(text: existing?['email'] ?? ''), aC = TextEditingController(text: existing?['address'] ?? ''), ntC = TextEditingController(text: existing?['notes'] ?? ''), tC = TextEditingController(text: existing?['taxRegNo'] ?? '');
-    bool isBl = (existing?['isBlacklisted'] as int? ?? 0) == 1;
-
-    await AppUI.showFormDialog(context, title: isEdit ? 'Edit ${widget.partyType}' : 'Add ${widget.partyType}', onSave: () async {
-      String cNum = existing?['customerNumber'] as String? ?? '';
-      if (cNum.isEmpty) {
-        final s = appSettingsNotifier;
-        if (widget.partyType == 'Customer') {
-          cNum = '${s.customerPrefix}${s.customerSequence.toString().padLeft(4, '0')}';
-          s.setCustomerSequence(s.customerSequence + 1);
-        } else if (widget.partyType == 'Supplier') {
-          cNum = '${s.supplierPrefix}${s.supplierSequence.toString().padLeft(4, '0')}';
-          s.setSupplierSequence(s.supplierSequence + 1);
-        }
-      }
-
-      isEdit ? await DatabaseHelper.updateCustomer(existing['id'], nC.text.trim(), p1C.text.trim(), p2C.text.trim(), eC.text.trim(), aC.text.trim(), notes: ntC.text.trim(), joinedDate: existing['joinedDate'], isBlacklisted: isBl ? 1 : 0, partyType: widget.partyType, taxRegNo: tC.text.trim(), customerNumber: cNum) : await DatabaseHelper.insertCustomer(nC.text.trim(), p1C.text.trim(), p2C.text.trim(), eC.text.trim(), aC.text.trim(), notes: ntC.text.trim(), partyType: widget.partyType, taxRegNo: tC.text.trim(), customerNumber: cNum);
-      _load();
-    }, children: [
-      AppUI.buildTextField(controller: nC, label: 'Name *', validator: (v) => v?.trim().isEmpty == true ? 'Required' : null),
-      if (isTax) AppUI.buildTextField(controller: tC, label: '${DatabaseHelper._taxRegLabel(biz['taxType'])} (Optional)', icon: Icons.badge_outlined),
-      AppUI.buildTextField(controller: p1C, label: 'Primary Phone', type: TextInputType.phone), AppUI.buildTextField(controller: p2C, label: 'Alternate Phone', type: TextInputType.phone),
-      AppUI.buildTextField(controller: eC, label: 'Email', type: TextInputType.emailAddress), AppUI.buildTextField(controller: aC, label: 'Address'), AppUI.buildTextField(controller: ntC, label: 'Notes', maxLines: 2),
-      if (isEdit) StatefulBuilder(builder: (ctx, setSt) => SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Blacklist Party'), value: isBl, activeThumbColor: Colors.red, onChanged: (v) => setSt(() => isBl = v))),
-    ]);
-    AppUI.disposeAfterDialog([nC, p1C, p2C, eC, aC, ntC, tC]);
+    final changed = await AppUI.showPartyFormDialog(
+      context,
+      partyType: widget.partyType,
+      existing: existing,
+      initialAttachmentCount: existing != null ? (_attachmentCounts[existing['id']] ?? 0) : 0,
+    );
+    if (changed && mounted) _load();
   }
 
   @override Widget build(BuildContext context) {
@@ -11557,7 +13278,8 @@ class _PartiesListTabState extends State<_PartiesListTab> {
             padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 76 + bottomInset),
             itemCount: _parties.length,
             itemBuilder: (_, i) {
-              final c = _parties[i], name = c['name'] as String? ?? '', owed = _owedBalances[c['id']] ?? 0.0, isBl = (c['isBlacklisted'] as int? ?? 0) == 1;
+              final c = _parties[i], name = c['name'] as String? ?? '', owed = _owedBalances[c['id']] ?? 0.0, isBl = (c['isBlacklisted'] as int? ?? 0) == 1, attCount = _attachmentCounts[c['id']] ?? 0;
+              final partyNum = c['customerNumber'] as String? ?? '';
               return AppUI.accentCard(
                 context,
                 accentColor: isBl ? Colors.redAccent : null,
@@ -11573,12 +13295,63 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                   const SizedBox(width: 10),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [if (isBl) const Padding(padding: EdgeInsets.only(right: 5), child: Icon(Icons.block, size: 14, color: Colors.red)), Expanded(child: Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: isBl ? Colors.red : null)))]),
-                    if ((c['customerNumber'] ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4, bottom: 2), child: Container(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(4)), child: Text(c['customerNumber'] as String? ?? '', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.onPrimaryContainer)))),
+                    if (partyNum.isNotEmpty || attCount > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4, bottom: 2),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (partyNum.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(4)),
+                                child: Text(partyNum, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.onPrimaryContainer)),
+                              ),
+                            if (attCount > 0)
+                              AppUI.tag(
+                                '$attCount doc${attCount == 1 ? '' : 's'}',
+                                Theme.of(context).colorScheme.primary,
+                                fontSize: 10,
+                                radius: 4,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              ),
+                          ],
+                        ),
+                      ),
                     if ((c['phone'] ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text('${c['phone']}${c['phone2'].isNotEmpty ? ' / ${c['phone2']}' : ''}', style: const TextStyle(fontSize: 13))),
                     if ((c['joinedDate'] ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Since ${DatabaseHelper.formatDateString(c['joinedDate'])}', style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color))),
                   ])),
                   Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    SizedBox(height: 28, child: PopupMenuButton<String>(icon: const Icon(Icons.more_vert, size: 20), padding: EdgeInsets.zero, onSelected: (v) { if (v=='call') { _makePhoneCall(c['phone']??'', c['phone2']??''); } if (v=='edit') { _showPartyDialog(existing: c); } }, itemBuilder: (_) => const [PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.call, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call')])), PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')]))])),
+                    SizedBox(
+                      height: 28,
+                      child: PopupMenuButton<String>(
+                        icon: const Icon(Icons.more_vert, size: 20),
+                        tooltip: 'Options',
+                        padding: EdgeInsets.zero,
+                        onSelected: (v) async {
+                          if (v == 'call') {
+                            _makePhoneCall(c['phone'] ?? '', c['phone2'] ?? '');
+                          } else if (v == 'edit') {
+                            _showPartyDialog(existing: c);
+                          } else if (v == 'attachments') {
+                            await AttachmentSheet.show(
+                              context,
+                              entityType: 'party',
+                              entityId: c['id'] as int,
+                              title: 'Docs — $name',
+                            );
+                            if (mounted) _load();
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.call, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call')])),
+                          const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
+                          PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(attCount > 0 ? 'Documents ($attCount)' : 'Documents')])),
+                        ],
+                      ),
+                    ),
                     if (owed > 0) AppUI.tag('${widget.partyType == 'Supplier' ? 'Payable' : 'Owes'} ${formatMoney(owed, decimals: 0)}', widget.partyType == 'Supplier' ? Colors.redAccent : Colors.green, fontSize: 11, radius: 8, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), margin: const EdgeInsets.only(top: 10)),
                   ])
                 ]),
@@ -11600,22 +13373,6 @@ class PartyProfileScreen extends StatefulWidget {
   @override State<PartyProfileScreen> createState() => _PartyProfileScreenState();
 }
 
-class CustomerProfileScreen extends StatelessWidget {
-  final Map<String, dynamic> customer;
-  const CustomerProfileScreen({super.key, required this.customer});
-
-  @override
-  Widget build(BuildContext context) => PartyProfileScreen(party: customer, partyType: 'Customer');
-}
-
-class SupplierProfileScreen extends StatelessWidget {
-  final Map<String, dynamic> supplier;
-  const SupplierProfileScreen({super.key, required this.supplier});
-
-  @override
-  Widget build(BuildContext context) => PartyProfileScreen(party: supplier, partyType: 'Supplier');
-}
-
 class _PartyProfileScreenState extends State<PartyProfileScreen> {
   late Map<String, dynamic> _customer;
   List<RentalGroup> _allHistory = [], _history = [];
@@ -11623,6 +13380,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   Map<String, List<Map<String, dynamic>>> _paymentLogsByGroup = {};
   Map<int, List<Map<String, dynamic>>> _paymentLogsByPO = {};
   Map<int, int> _attachmentCounts = {};
+  int _partyAttachmentCount = 0;
   Map<String, dynamic> _stats = {};
   bool _loading = true;
   final _searchCtrl = TextEditingController();
@@ -11635,6 +13393,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   Future<void> _load() async {
     final id = _customer['id'] as int, name = _customer['name'] as String? ?? '';
     final isSupplier = widget.partyType == 'Supplier';
+    final partyAttCounts = await DatabaseHelper.getAttachmentCountsByEntity('party');
 
     if (isSupplier) {
       final stats = await DatabaseHelper.getSupplierLifetimeStats(id, name);
@@ -11645,13 +13404,14 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
         final pId = l['poId'] as int;
         logMap.putIfAbsent(pId, () => []).add(l);
       }
-      final updated = (await DatabaseHelper.getCustomers()).where((c) => c['id'] == id).firstOrNull;
+      final updated = (await DatabaseHelper.getCustomers(partyType: widget.partyType)).where((c) => c['id'] == id).firstOrNull;
       if (!mounted) return;
       setState(() {
         if (updated != null) _customer = updated;
         _stats = stats;
         _paymentLogsByPO = logMap;
         _attachmentCounts = attCounts;
+        _partyAttachmentCount = partyAttCounts[id] ?? 0;
         _allPOs = List<Map<String, dynamic>>.from(stats['pos'] ?? []);
         _applyFilter();
         _loading = false;
@@ -11660,17 +13420,32 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
       final history = await DatabaseHelper.getCustomerRentalHistory(id, name);
       final paymentMap = await DatabaseHelper.getPaymentLogsForGroups(history);
       final stats = await DatabaseHelper.getCustomerLifetimeStats(id, name);
-      final updated = (await DatabaseHelper.getCustomers()).where((c) => c['id'] == id).firstOrNull;
+      final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
+      final updated = (await DatabaseHelper.getCustomers(partyType: widget.partyType)).where((c) => c['id'] == id).firstOrNull;
       if (!mounted) return;
       setState(() {
         if (updated != null) _customer = updated;
         _allHistory = history;
         _paymentLogsByGroup = paymentMap;
+        _attachmentCounts = attCounts;
+        _partyAttachmentCount = partyAttCounts[id] ?? 0;
         _stats = stats;
         _applyFilter();
         _loading = false;
       });
     }
+  }
+
+  Future<void> _openPartyAttachments() async {
+    final id = _customer['id'] as int;
+    final name = _customer['name'] as String? ?? widget.partyType;
+    await AttachmentSheet.show(
+      context,
+      entityType: 'party',
+      entityId: id,
+      title: 'Docs — $name',
+    );
+    if (mounted) _load();
   }
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), () => setState(_applyFilter)); }
@@ -11684,7 +13459,16 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
       _supplierPOs = f;
     } else {
       var f = List<RentalGroup>.from(_allHistory);
-      if (q.isNotEmpty) f = f.where((g) => (g.orderId?.toString() ?? '').contains(q) || g.items.any((i) => (i['itemName'] as String? ?? '').toLowerCase().contains(q))).toList();
+      if (q.isNotEmpty) {
+        f = f.where((g) =>
+          (g.orderId?.toString() ?? '').contains(q) ||
+          g.proformaNumber.toLowerCase().contains(q) ||
+          g.invoiceNumber.toLowerCase().contains(q) ||
+          g.customerRefNo.toLowerCase().contains(q) ||
+          g.notes.toLowerCase().contains(q) ||
+          g.items.any((i) => (i['itemName'] as String? ?? '').toLowerCase().contains(q)),
+        ).toList();
+      }
       _applySort(f, _sortMode);
       _history = f;
     }
@@ -11711,21 +13495,33 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   Future<void> _handleReturn(RentalGroup g) async => await TransactionDialogs.handleReturn(context, g, _load);
   Future<void> _settleGroup(RentalGroup g) async => await TransactionDialogs.settle(context, g, _load);
 
-  Widget _buildCard(RentalGroup g) => UniversalRentalCard(
-    group: g,
-    paymentLogs: _paymentLogsByGroup[g.paymentGroupKey],
-    showCustomerName: false,
-    onEdit: () => TransactionDialogs.editGroup(context, g, _load),
-    onReturn: !g.isFullyReturned ? () => _handleReturn(g) : null,
-    onSettle: (g.isFullyReturned || g.isCancelled) && !g.isSettled && (!g.isCancelled || g.balance < -0.01) ? () => _settleGroup(g) : null,
-    onPdf: g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: true) : null,
-    onCancel: g.isFullyReturned && !g.isCancelled ? () async { final confirmed = await _confirmDialog(context, title: 'Cancel', message: 'Cancel Invoice?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.cancelRentalGroup(g.items.map((i) => i['id'] as int).toList()); _load(); } } : null,
-    onViewPayments: () => AppUI.showLedgerViewPicker(
-      context,
-      orderId: g.orderId,
-      fallbackRentalId: g.orderId == null ? (g.fallbackId ?? g.items.firstOrNull?['id']) : null,
-    ),
-  );
+  Widget _buildCard(RentalGroup g) {
+    final docNum = g.invoiceNumber.isNotEmpty
+        ? g.invoiceNumber
+        : (g.proformaNumber.isNotEmpty ? g.proformaNumber : null);
+    return UniversalRentalCard(
+      group: g,
+      paymentLogs: _paymentLogsByGroup[g.paymentGroupKey],
+      attachmentCount: g.orderId != null ? (_attachmentCounts[g.orderId!] ?? 0) : 0,
+      showCustomerName: false,
+      onReload: _load,
+      onEdit: () => TransactionDialogs.editGroup(context, g, _load),
+      onReturn: !g.isFullyReturned ? () => _handleReturn(g) : null,
+      onSettle: (g.isFullyReturned || g.isCancelled) && !g.isSettled && (!g.isCancelled || g.balance < -0.01) ? () => _settleGroup(g) : null,
+      onProforma: !g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: false) : null,
+      onPdf: g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: true) : null,
+      onCancel: !g.isCancelled ? () async { final label = g.isFullyReturned ? 'Invoice' : 'Order'; final confirmed = await _confirmDialog(context, title: 'Cancel $label', message: 'Cancel $label?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.cancelRentalGroup(g.items.map((i) => i['id'] as int).toList()); _load(); } } : null,
+      onViewPayments: (g.isFullyReturned || g.isCancelled || g.advance.abs() > 0.01 || g.discount > 0.01)
+          ? () => AppUI.showLedgerViewPicker(
+                context,
+                orderId: g.orderId,
+                fallbackRentalId: g.orderId == null ? (g.fallbackId ?? g.items.firstOrNull?['id']) : null,
+                displayDocNumber: docNum,
+                onReturn: _load,
+              )
+          : null,
+    );
+  }
 
   @override Widget build(BuildContext context) {
     final s = AppProvider.of(context);
@@ -11733,10 +13529,53 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final isSupplier = widget.partyType == 'Supplier';
     final name = _customer['name'] as String? ?? '', isBl = (_customer['isBlacklisted'] as int? ?? 0) == 1, owed = (_stats['owedBalance'] as double?) ?? 0.0, ref = (_stats['refundBalance'] as double?) ?? 0.0;
+    final rMeta = regionMeta(s.activeCountryCode);
+    final bankName = (_customer['bankName'] as String? ?? '').trim();
+    final bankAccountName = (_customer['bankAccountName'] as String? ?? '').trim();
+    final bankAccountNo = (_customer['bankAccountNo'] as String? ?? '').trim();
+    final bankCode = (_customer['bankCode'] as String? ?? '').trim();
+    final bankExtra = (_customer['bankExtra'] as String? ?? '').trim();
+    final upiId = (_customer['upiId'] as String? ?? '').trim();
+    final upiName = (_customer['upiName'] as String? ?? '').trim();
+    final paymentLink = (_customer['paymentLink'] as String? ?? '').trim();
+    final hasBank = bankName.isNotEmpty ||
+        bankAccountName.isNotEmpty ||
+        bankAccountNo.isNotEmpty ||
+        bankCode.isNotEmpty ||
+        bankExtra.isNotEmpty ||
+        upiId.isNotEmpty ||
+        upiName.isNotEmpty ||
+        paymentLink.isNotEmpty;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(name),
-        actions: [IconButton(icon: Icon(isBl ? Icons.block : Icons.person_off_outlined, color: isBl ? Colors.red : null), onPressed: _toggleBlacklist)],
+        actions: [
+          AppUI.attachmentIconButton(
+            context,
+            count: _partyAttachmentCount,
+            tooltip: '${widget.partyType} Documents & KYC',
+            onPressed: _openPartyAttachments,
+          ),
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'Edit ${widget.partyType}',
+            onPressed: () async {
+              final changed = await AppUI.showPartyFormDialog(
+                context,
+                partyType: widget.partyType,
+                existing: _customer,
+                initialAttachmentCount: _partyAttachmentCount,
+              );
+              if (changed && mounted) _load();
+            },
+          ),
+          IconButton(
+            icon: Icon(isBl ? Icons.block : Icons.person_off_outlined, color: isBl ? Colors.red : null),
+            tooltip: isBl ? 'Remove Flag / Unblacklist' : 'Flag / Blacklist ${widget.partyType}',
+            onPressed: _toggleBlacklist,
+          ),
+        ],
       ),
       body: _loading ? const Center(child: CircularProgressIndicator()) : Column(children: [
         Expanded(child: RefreshIndicator(onRefresh: _load, child: Scrollbar(
@@ -11748,6 +13587,82 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                 Row(children: [CircleAvatar(radius: s.isCompact ? 24 : 28, backgroundColor: isBl ? Colors.red.withValues(alpha: 0.15) : cs.primary.withValues(alpha: 0.18), child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?', style: TextStyle(fontSize: s.isCompact ? 20 : 24, fontWeight: FontWeight.bold, color: isBl ? Colors.red : cs.primary))), const SizedBox(width: 14), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(children: [Expanded(child: Text(name, style: TextStyle(fontSize: s.isCompact ? 18 : 20, fontWeight: FontWeight.bold))), if (isBl) AppUI.tag('FLAGGED / BLACKLISTED', Colors.red, fontSize: 10, radius: 4)]), if ((_customer['joinedDate'] ?? '').isNotEmpty) Text('Since ${DatabaseHelper.formatDateString(_customer['joinedDate'])}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color))]))]),
                 if ((_customer['phone']??'').isNotEmpty || (_customer['email']??'').isNotEmpty || (_customer['address']??'').isNotEmpty || (_customer['notes']??'').isNotEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
                 if ((_customer['phone']??'').isNotEmpty) _InfoRow(icon: Icons.phone, text: '${_customer['phone']}${(_customer['phone2']??'').isNotEmpty ? ' / ${_customer['phone2']}' : ''}'), if ((_customer['email']??'').isNotEmpty) _InfoRow(icon: Icons.email, text: _customer['email']), if ((_customer['address']??'').isNotEmpty) _InfoRow(icon: Icons.location_on, text: _customer['address']), if ((_customer['notes']??'').isNotEmpty) _InfoRow(icon: Icons.notes, text: _customer['notes']),
+                if (hasBank) ...[
+                  const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
+                  Row(
+                    children: [
+                      Icon(Icons.account_balance_outlined, size: 16, color: cs.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Bank Account & Payment Details',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: cs.primary),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.copy_outlined, size: 17),
+                        tooltip: 'Copy bank details',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        onPressed: () async {
+                          final lines = <String>[
+                            if (bankName.isNotEmpty) 'Bank: $bankName',
+                            if (bankAccountName.isNotEmpty) 'A/C Name: $bankAccountName',
+                            if (bankAccountNo.isNotEmpty) '${rMeta['bankAccountLabel']}: $bankAccountNo',
+                            if (bankCode.isNotEmpty) '${rMeta['bankCodeLabel']}: $bankCode',
+                            if (bankExtra.isNotEmpty) 'Branch/Info: $bankExtra',
+                            if (upiId.isNotEmpty) 'UPI ID: $upiId${upiName.isNotEmpty ? ' ($upiName)' : ''}',
+                            if (paymentLink.isNotEmpty) 'Payment Link: $paymentLink',
+                          ];
+                          await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Bank details copied')));
+                        },
+                      ),
+                    ],
+                  ),
+                  if (bankName.isNotEmpty) _InfoRow(icon: Icons.account_balance, text: 'Bank: $bankName'),
+                  if (bankAccountName.isNotEmpty) _InfoRow(icon: Icons.person_outline, text: 'A/C Holder: $bankAccountName'),
+                  if (bankAccountNo.isNotEmpty) _InfoRow(icon: Icons.numbers, text: '${rMeta['bankAccountLabel']}: $bankAccountNo'),
+                  if (bankCode.isNotEmpty) _InfoRow(icon: Icons.pin_outlined, text: '${rMeta['bankCodeLabel']}: $bankCode'),
+                  if (bankExtra.isNotEmpty) _InfoRow(icon: Icons.info_outline, text: bankExtra),
+                  if (upiId.isNotEmpty || upiName.isNotEmpty)
+                    _InfoRow(
+                      icon: Icons.qr_code_2,
+                      text: upiId.isNotEmpty
+                          ? 'UPI: $upiId${upiName.isNotEmpty ? ' ($upiName)' : ''}'
+                          : 'UPI Name: $upiName',
+                    ),
+                  if (paymentLink.isNotEmpty) _InfoRow(icon: Icons.link, text: 'Payment Link: $paymentLink'),
+                ],
+                const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1)),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: _openPartyAttachments,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(Icons.attach_file, size: 16, color: cs.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _partyAttachmentCount > 0
+                                ? '$_partyAttachmentCount verified document${_partyAttachmentCount == 1 ? '' : 's'} attached'
+                                : 'Documents & KYC (Tap to attach)',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: _partyAttachmentCount > 0 ? cs.primary : null,
+                            ),
+                          ),
+                        ),
+                        Icon(Icons.chevron_right, size: 18, color: Theme.of(context).textTheme.bodySmall?.color),
+                      ],
+                    ),
+                  ),
+                ),
               ]))),
               SizedBox(height: s.gapMd),
               Builder(builder: (_) {
@@ -11784,12 +13699,14 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                       : (isSupplier ? Colors.green : Colors.orange);
                   final List<dynamic> openDocs = owed > 0
                       ? (isSupplier
-                          ? _allPOs.where((po) => (po['isCancelled'] as int? ?? 0) == 0 && (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0)) > 0.01).toList()
+                          ? _allPOs.where((po) => (po['isCancelled'] as int? ?? 0) == 0 && (po['isReceived'] as int? ?? 1) == 1 && (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0)) > 0.01).toList()
                           : _allHistory.where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).toList())
                       : (ref > 0
                           ? (isSupplier
                               ? _allPOs.where((po) {
                                   final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
+                                  final isRec = (po['isReceived'] as int? ?? 1) == 1;
+                                  if (!isCanc && !isRec) return false;
                                   final gt = isCanc ? 0.0 : ((po['grandTotal'] as num?)?.toDouble() ?? 0.0);
                                   final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
                                   return (gt - ap) < -0.01;
@@ -11855,13 +13772,29 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
               SizedBox(height: s.gapMd),
               if (isSupplier) ...[
                 if (_supplierPOs.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('No procurement history matches.', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color))))
-                else ..._supplierPOs.map((po) => UniversalPOCard(
-                  po: po,
-                  paymentLogs: _paymentLogsByPO[po['id'] as int],
-                  attachmentCount: _attachmentCounts[po['id'] as int] ?? 0,
-                  onReload: _load,
-                  onSettle: () => TransactionDialogs.settlePO(context, po, _load),
-                )),
+                else ..._supplierPOs.map((po) {
+                  final poId = po['id'] as int;
+                  final isRec = (po['isReceived'] as int? ?? 1) == 1;
+                  final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+                  final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+                  final poNum = po['poNumber'] as String? ?? '';
+                  return UniversalPOCard(
+                    po: po,
+                    paymentLogs: _paymentLogsByPO[poId],
+                    attachmentCount: _attachmentCounts[poId] ?? 0,
+                    onReload: _load,
+                    onSettle: () => TransactionDialogs.settlePO(context, po, _load),
+                    onViewPayments: (isRec || ap.abs() > 0.01 || disc > 0.01)
+                        ? () => AppUI.showLedgerViewPicker(
+                              context,
+                              ledgerType: 'Vendor Ledger (A/P)',
+                              orderId: poId,
+                              displayDocNumber: poNum.isNotEmpty ? poNum : null,
+                              onReturn: _load,
+                            )
+                        : null,
+                  );
+                }),
               ] else ...[
                 if (_history.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('No rental history matches.', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color))))
                 else ..._history.map(_buildCard),
@@ -11874,7 +13807,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   }
 }
 
-// Helpers used by CustomerProfileScreen
+// Helpers used by PartyProfileScreen
 class _InfoRow extends StatelessWidget {
   final IconData icon; final String text;
   const _InfoRow({required this.icon, required this.text});
@@ -11909,14 +13842,20 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
   final List<TransactionLineItem> _lines = [];
   final List<({String name, Uint8List bytes})> _stagedAttachments = [];
   int? _selectedCustomerId; DateTime _selectedDate = DateTime.now(); DateTime? _expectedReturnDate; String _selectedPaymentMethod = 'Cash';
-  final _advC = TextEditingController(), _notesC = TextEditingController(), _dateCtrl = TextEditingController();
+  final _advC = TextEditingController(), _notesC = TextEditingController(), _dateCtrl = TextEditingController(), _custRefC = TextEditingController();
   bool _isFormExpanded = true;
+  String _orderPreviewNo = '';
   String _bizTaxType = 'none';
   double _bizDefaultTaxRate = 0.0;
   String _taxMode = 'exclusive';
 
   @override void initState() { super.initState(); _dateCtrl.text = DatabaseHelper.formatDateFromDt(_selectedDate); _addLine(); _load(); }
-  @override void dispose() { for (final l in _lines) { l.dispose(); } _advC.dispose(); _notesC.dispose(); _dateCtrl.dispose(); super.dispose(); }
+  @override void dispose() { for (final l in _lines) { l.dispose(); } _advC.dispose(); _notesC.dispose(); _dateCtrl.dispose(); _custRefC.dispose(); super.dispose(); }
+
+  Future<void> _updateOrderPreview(DateTime date) async {
+    final nextOrd = await DatabaseHelper.peekNextSequence('ORD', date);
+    if (mounted) setState(() => _orderPreviewNo = nextOrd);
+  }
 
   void _addLine() => setState(() {
     final l = TransactionLineItem();
@@ -11972,10 +13911,12 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
         }
       }
     });
+    _updateOrderPreview(_selectedDate);
   }
 
   Future<void> _saveOrder() async {
     if (_selectedCustomerId == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a customer.'))); return; }
+    if (!AppUI.validateTransactionInputs(context, lines: _lines, amountText: _advC.text, amountLabel: 'Advance deposit', rateLabel: 'rental rate')) return;
     final cust = _customers.firstWhere((c) => c['id']==_selectedCustomerId, orElse: () => <String,dynamic>{});
 
     // CPA Control: Verify financial standing and blacklist status before committing inventory.
@@ -11993,20 +13934,12 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
     if (!mounted || !proceed) return;
 
     final advDeposit = double.tryParse(_advC.text.trim()) ?? 0.0;
-    if (advDeposit < 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Advance deposit cannot be negative.')));
-      return;
-    }
 
     final sel = <Map<String,dynamic>>[]; bool isFirst = true;
     for (final l in _lines) {
       if (l.itemId == null) continue;
-      final qty = int.tryParse(l.qtyC.text) ?? 0; if (qty <= 0) continue;
-      final rate = double.tryParse(l.priceC.text) ?? 0.0;
-      if (rate < 0) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rental rate cannot be negative.')));
-        return;
-      }
+      final qty = int.tryParse(l.qtyC.text.trim()) ?? 0; if (qty <= 0) continue;
+      final rate = double.tryParse(l.priceC.text.trim()) ?? 0.0;
       final lineTaxRate = (double.tryParse(l.taxRateC.text.trim()) ?? 0.0).clamp(0.0, 100.0);
       final effectiveTaxType = lineTaxRate > 0 ? (_bizTaxType == 'none' ? 'gst' : _bizTaxType) : 'none';
       sel.add({
@@ -12042,7 +13975,7 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
         await DatabaseHelper.updateCustomer(cust['id'], cust['name'], cust['phone'] ?? '', cust['phone2'] ?? '', cust['email'] ?? '', cust['address'] ?? '', notes: cust['notes'] ?? '', joinedDate: cust['joinedDate'] ?? '', isBlacklisted: cust['isBlacklisted'] ?? 0, partyType: cust['partyType'] ?? 'Customer', taxRegNo: cust['taxRegNo'] ?? '', customerNumber: cNum);
       }
 
-      final oid = await DatabaseHelper.createOrder(cust['id'], sel.first['contractor'], DatabaseHelper.isoDate(_selectedDate), taxModeOverride: _taxMode);
+      final oid = await DatabaseHelper.createOrder(cust['id'], sel.first['contractor'], DatabaseHelper.isoDate(_selectedDate), taxModeOverride: _taxMode, customerRefNo: _custRefC.text.trim());
       await DatabaseHelper.createOrderRentals(oid, sel);
       int attSaved = 0;
       for (final f in _stagedAttachments) {
@@ -12077,56 +14010,28 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
             partyList: _customers, filter: (c, q) => (c['name']?.toString().toLowerCase() ?? '').contains(q.toLowerCase()) || (c['phone']?.toString() ?? '').contains(q),
             itemBuilder: (c) => ListTile(leading: const CircleAvatar(child: Icon(Icons.person, size: 20)), title: Text(c['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)), subtitle: Text(c['phone']?.toString().isNotEmpty == true ? c['phone'] : 'No phone'), trailing: const Icon(Icons.chevron_right, size: 16)),
             onPartySelected: (id) => setState(() => _selectedCustomerId = id),
-            selectedDate: _selectedDate, dateCtrl: _dateCtrl, dateLabel: 'Checkout Date', onDateSelected: (d) => setState(() => _selectedDate = d),
+            selectedDate: _selectedDate, dateCtrl: _dateCtrl, dateLabel: 'Checkout Date', onDateSelected: (d) { setState(() => _selectedDate = d); _updateOrderPreview(d); },
           ),
           const SizedBox(height: 12),
           Row(children: [ Expanded(child: TextFormField(controller: _advC, decoration: AppUI.inputDecoration('Advance ($curr)', i: Icons.payments), keyboardType: const TextInputType.numberWithOptions(decimal: true))), const SizedBox(width: 8), Expanded(child: DropdownButtonFormField<String>(initialValue: _selectedPaymentMethod, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: availablePaymentMethods(_selectedPaymentMethod).map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) { if (v != null) setState(() => _selectedPaymentMethod = v); })) ]),
           const SizedBox(height: 12),
-          Row(children: [
-            Expanded(
-              flex: 2,
-              child: InkWell(
-                onTap: () async {
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: _expectedReturnDate ?? _selectedDate.add(const Duration(days: 7)),
-                    firstDate: DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day),
-                    lastDate: DateTime(2100),
-                  );
-                  if (picked != null) setState(() => _expectedReturnDate = picked);
-                },
-                child: InputDecorator(
-                  decoration: AppUI.inputDecoration('Expected Return (Opt.)', i: Icons.event_available).copyWith(
-                    suffixIcon: _expectedReturnDate != null
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 18),
-                            onPressed: () => setState(() => _expectedReturnDate = null),
-                          )
-                        : null,
-                  ),
-                  child: Text(
-                    _expectedReturnDate != null ? DatabaseHelper.formatDateFromDt(_expectedReturnDate!) : 'Not set',
-                    style: TextStyle(fontSize: 13, color: _expectedReturnDate != null ? null : Theme.of(context).hintColor),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 1,
-              child: DropdownButtonFormField<String>(
-                initialValue: _taxMode,
-                isExpanded: true,
-                decoration: AppUI.inputDecoration('Tax Mode'),
-                items: const [
-                  DropdownMenuItem(value: 'exclusive', child: Text('Excl.', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                  DropdownMenuItem(value: 'inclusive', child: Text('Incl.', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                ],
-                onChanged: (v) { if (v != null) setState(() => _taxMode = v); },
-              ),
-            ),
-          ]),
+          AppUI.buildDocAndRefRow(
+            context,
+            docLabel: 'Order No. (Auto)',
+            docPreview: _orderPreviewNo,
+            refLabel: 'Cust. PO / Ref',
+            refController: _custRefC,
+          ),
+          const SizedBox(height: 12),
+          AppUI.buildExpectedDateAndTaxModeRow(
+            context: context,
+            dateLabel: 'Expected Return (Opt.)',
+            expectedDate: _expectedReturnDate,
+            baseDate: _selectedDate,
+            onExpectedDateChanged: (d) => setState(() => _expectedReturnDate = d),
+            taxMode: _taxMode,
+            onTaxModeChanged: (v) => setState(() => _taxMode = v),
+          ),
           const SizedBox(height: 12),
           TextFormField(controller: _notesC, decoration: AppUI.inputDecoration('Order Notes', i: Icons.notes)),
           const SizedBox(height: 8),
@@ -12170,169 +14075,6 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
   }
 }
 
-// ========Orders List Screen========
-
-class OrdersListScreen extends StatefulWidget {
-  final bool isTab;
-  const OrdersListScreen({super.key, this.isTab = false});
-  @override
-  State<OrdersListScreen> createState() => _OrdersListScreenState();
-}
-
-class _OrdersListScreenState extends State<OrdersListScreen> {
-  List<Map<String, dynamic>> _orders = [];
-  Map<int, RentalGroup> _orderGroups = {};
-  Map<int, int> _attachmentCounts = {};
-  bool _isLoading = true;
-  final _searchCtrl = TextEditingController();
-  Timer? _debounce;
-  String _filterMode = 'All Orders';
-  String _sortMode = 'Date (Newest)';
-
-  @override
-  void initState() { super.initState(); _load(); }
-
-  @override
-  void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
-
-  Future<void> _load() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
-    try {
-      final data = await DatabaseHelper.getOrders();
-      final groups = groupRentalsByInvoice(await DatabaseHelper.getAllRentals());
-      final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
-      final groupMap = <int, RentalGroup>{
-        for (final g in groups)
-          if (g.orderId != null) g.orderId!: g,
-      };
-
-      List<Map<String, dynamic>> filtered = List.from(data);
-      final q = _searchCtrl.text.trim().toLowerCase();
-      if (q.isNotEmpty) {
-        filtered = filtered.where((o) =>
-          (o['customerName']?.toString().toLowerCase() ?? '').contains(q) ||
-          (o['proformaNumber']?.toString().toLowerCase() ?? '').contains(q) ||
-          (o['invoiceNumber']?.toString().toLowerCase() ?? '').contains(q)
-        ).toList();
-      }
-      bool isOrderVoided(Map<String, dynamic> o) {
-        final oid = o['id'] as int;
-        return (o['voidedAt'] as String? ?? '').isNotEmpty || (groupMap[oid]?.isCancelled ?? false);
-      }
-
-      if (_filterMode == 'Invoices Only') {
-        filtered = filtered.where((o) => (o['invoiceNumber'] as String? ?? '').isNotEmpty).toList();
-      } else if (_filterMode == 'Proformas Only') {
-        filtered = filtered.where((o) => (o['proformaNumber'] as String? ?? '').isNotEmpty && (o['invoiceNumber'] as String? ?? '').isEmpty && !isOrderVoided(o)).toList();
-      } else if (_filterMode == 'Voided / Cancelled') {
-        filtered = filtered.where(isOrderVoided).toList();
-      }
-
-      if (_sortMode == 'Date (Newest)') {
-        filtered.sort((a, b) => (b['createdDate'] ?? '').toString().compareTo((a['createdDate'] ?? '').toString()));
-      } else if (_sortMode == 'Date (Oldest)') {
-        filtered.sort((a, b) => (a['createdDate'] ?? '').toString().compareTo((b['createdDate'] ?? '').toString()));
-      } else if (_sortMode == 'Highest Amount') {
-        filtered.sort((a, b) {
-          final gtA = groupMap[a['id'] as int]?.grandTotal ?? 0.0;
-          final gtB = groupMap[b['id'] as int]?.grandTotal ?? 0.0;
-          return gtB.compareTo(gtA);
-        });
-      } else if (_sortMode == 'Customer Name') {
-        filtered.sort((a, b) => (a['customerName'] ?? '').toString().compareTo((b['customerName'] ?? '').toString()));
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _orders = filtered;
-        _orderGroups = groupMap;
-        _attachmentCounts = attCounts;
-        _isLoading = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
-
-  Future<void> _openPdf(int orderId, String docLabel, {bool share = false}) => AppUI.openPdfDocument(
-    context,
-    buildPdf: (size) => DatabaseHelper.generatePdfProformaForOrder(orderId, pageSize: size),
-    previewTitle: 'Proforma Preview ($docLabel)',
-    shareFilename: 'proforma_order_$orderId.pdf',
-    loadingMessage: 'Generating Proforma PDF...',
-    share: share,
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppProvider.of(context);
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    return Scaffold(
-      appBar: widget.isTab ? null : AppBar(title: const Text('Proforma')),
-      body: Column(
-        children: [
-          _SearchBar(
-            controller: _searchCtrl,
-            hint: 'Search proforma, customer...',
-            onClear: () { _searchCtrl.clear(); _load(); },
-            onChanged: _onSearch,
-            filterValue: _filterMode,
-            filterOptions: const ['All Orders', 'Invoices Only', 'Proformas Only', 'Voided / Cancelled'],
-            onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
-            sortValue: _sortMode,
-            sortOptions: const ['Date (Newest)', 'Date (Oldest)', 'Highest Amount', 'Customer Name'],
-            onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
-          ),
-          SizedBox(height: s.gapSm),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _orders.isEmpty
-                    ? const Center(child: Text('No proforma documents found.'))
-                    : RefreshIndicator(
-                        onRefresh: _load,
-                        child: ListView.builder(
-                          padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20 + bottomInset),
-                          itemCount: _orders.length,
-                          itemBuilder: (_, i) {
-                            final o = _orders[i];
-                            final orderId = o['id'] as int;
-                            final group = _orderGroups[orderId];
-                            final name = (o['customerName'] as String? ?? '').isNotEmpty ? o['customerName'] as String : 'Walk-in Customer';
-                            final docNum = (o['proformaNumber'] as String? ?? '').isNotEmpty ? o['proformaNumber'] as String : 'ORD-#$orderId';
-                            final isCancelled = (o['voidedAt'] as String? ?? '').isNotEmpty || (group?.isCancelled ?? false);
-                            final estTotal = group?.grandTotal ?? 0.0;
-                            final attCount = _attachmentCounts[orderId] ?? 0;
-
-                            return AppUI.documentCard(
-                              context,
-                              icon: Icons.receipt_long,
-                              partyName: name,
-                              docNumber: docNum,
-                              dateText: 'Order Date: ${DatabaseHelper.formatDateString(o['createdDate'] as String? ?? '')}',
-                              amountText: 'Est. Total: ${formatMoney(estTotal, decimals: 0)}',
-                              isCancelled: isCancelled,
-                              attachmentCount: attCount,
-                              onPdf: () => _openPdf(orderId, docNum),
-                              onShare: () => _openPdf(orderId, docNum, share: true),
-                              onAttachments: () async {
-                                await AttachmentSheet.show(context, entityType: 'order', entityId: orderId, title: 'Attachments - $docNum');
-                                _load();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 // ========Purchase Orders List Screen========
 
 class PurchaseOrdersScreen extends StatefulWidget {
@@ -12360,7 +14102,17 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
-  String _filterMode = 'All POs';
+  late String _filterMode;
+
+  List<String> get _filterOptions {
+    if (widget.isReceivedFilter == false) {
+      return const ['All POs', 'Awaiting Receipt', 'Cancelled'];
+    }
+    if (widget.isReceivedFilter == true) {
+      return const ['All Bills', 'Settled / Paid', 'Unsettled / Due', 'Cancelled'];
+    }
+    return const ['All POs', 'Unpaid / Due', 'Fully Paid', 'Cancelled'];
+  }
 
   bool get _isScoped =>
       widget.initialPoId != null ||
@@ -12369,6 +14121,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   @override
   void initState() {
     super.initState();
+    _filterMode = _filterOptions.first;
     _loadData();
   }
 
@@ -12399,21 +14152,28 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
 
       List<Map<String, dynamic>> filtered = List.from(data);
 
-      if (_isScoped && widget.initialPoId != null) {
-        filtered = filtered.where((p) => p['id'] == widget.initialPoId).toList();
+      if (_isScoped) {
+        if (widget.initialPoId != null) {
+          filtered = filtered.where((p) => p['id'] == widget.initialPoId).toList();
+        } else if (widget.initialDisplayDocNumber != null) {
+          filtered = filtered.where((p) => p['poNumber'] == widget.initialDisplayDocNumber).toList();
+        }
       } else {
         final q = _searchCtrl.text.trim().toLowerCase();
         if (q.isNotEmpty) {
           filtered = filtered.where((p) =>
-          (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
-              (p['poNumber']?.toString().toLowerCase() ?? '').contains(q)
+            (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
+            (p['poNumber']?.toString().toLowerCase() ?? '').contains(q) ||
+            (p['billNumber']?.toString().toLowerCase() ?? '').contains(q),
           ).toList();
         }
 
-        if (_filterMode == 'Unpaid / Due') {
-          filtered = filtered.where((p) => ((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0) > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
-        } else if (_filterMode == 'Fully Paid') {
-          filtered = filtered.where((p) => ((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0) <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
+        if (_filterMode == 'Awaiting Receipt') {
+          filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 0 && (p['isReceived'] as int? ?? 1) == 0).toList();
+        } else if (_filterMode == 'Unpaid / Due' || _filterMode == 'Unsettled / Due') {
+          filtered = filtered.where((p) => (((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0)).abs() > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
+        } else if (_filterMode == 'Fully Paid' || _filterMode == 'Settled / Paid') {
+          filtered = filtered.where((p) => (((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0)).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
         } else if (_filterMode == 'Cancelled') {
           filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
         }
@@ -12464,7 +14224,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
               onClear: () { _searchCtrl.clear(); _loadData(); },
               onChanged: _onSearch,
               filterValue: _filterMode,
-              filterOptions: const ['All POs', 'Unpaid / Due', 'Fully Paid', 'Cancelled'],
+              filterOptions: _filterOptions,
               onFilterChanged: (v) { setState(() => _filterMode = v); _loadData(); },
               sortValue: _sortMode,
               sortOptions: kSortOptions,
@@ -12486,11 +14246,25 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                   itemBuilder: (context, index) {
                     final po = _pos[index];
                     final poId = po['id'] as int;
+                    final isReceived = (po['isReceived'] as int? ?? 1) == 1;
+                    final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+                    final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+                    final poNum = po['poNumber'] as String? ?? '';
                     return UniversalPOCard(
                       po: po,
                       paymentLogs: _paymentLogsByPO[poId],
                       attachmentCount: _attachmentCounts[poId] ?? 0,
                       onReload: _loadData,
+                      onSettle: () => TransactionDialogs.settlePO(context, po, _loadData),
+                      onViewPayments: (isReceived || ap.abs() > 0.01 || disc > 0.01)
+                          ? () => AppUI.showLedgerViewPicker(
+                                context,
+                                ledgerType: 'Vendor Ledger (A/P)',
+                                orderId: poId,
+                                displayDocNumber: poNum.isNotEmpty ? poNum : null,
+                                onReturn: _loadData,
+                              )
+                          : null,
                     );
                   },
                 ),
@@ -12530,13 +14304,12 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
   DateTime? _expectedDeliveryDate;
   String _selectedPaymentMethod = 'Cash';
   bool _isFormExpanded = true;
-  bool _isReceived = false;
+  String _poPreviewNo = '';
   String _bizTaxType = 'none';
   double _bizDefaultTaxRate = 0.0;
   String _taxMode = 'exclusive';
 
   final _dateCtrl = TextEditingController();
-  final _poNumC = TextEditingController();
   final _billNumC = TextEditingController();
   final _notesC = TextEditingController();
   final _amountPaidC = TextEditingController(text: '0');
@@ -12555,7 +14328,6 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
   @override
   void dispose() {
     _dateCtrl.dispose();
-    _poNumC.dispose();
     _billNumC.dispose();
     _notesC.dispose();
     _amountPaidC.dispose();
@@ -12565,7 +14337,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
 
   Future<void> _updatePoNumber(DateTime date) async {
     final nextPo = await DatabaseHelper.peekNextSequence('PO', date);
-    if (mounted) setState(() => _poNumC.text = nextPo);
+    if (mounted) setState(() => _poPreviewNo = nextPo);
   }
 
   Future<void> _loadData() async {
@@ -12628,6 +14400,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
 
   Future<void> _savePO() async {
     if (_selectedSupplierId == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a supplier.'))); return; }
+    if (!AppUI.validateTransactionInputs(context, lines: _lines, amountText: _amountPaidC.text, amountLabel: 'Amount paid', rateLabel: 'unit cost')) return;
 
     final supplier = _suppliers.firstWhere((s) => s['id'] == _selectedSupplierId, orElse: () => <String, dynamic>{});
     final isBlacklisted = (supplier['isBlacklisted'] as int? ?? 0) == 1;
@@ -12650,21 +14423,13 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
 
     final totals = _calculatePOTotals();
     final amountPaid = double.tryParse(_amountPaidC.text.trim()) ?? 0.0;
-    if (amountPaid < 0) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Amount paid cannot be negative.')));
-      return;
-    }
 
     List<Map<String, dynamic>> processedItems = [];
     for (var l in _lines) {
       if (l.itemId == null) continue;
-      final qty = int.tryParse(l.qtyC.text) ?? 0;
-      final cost = double.tryParse(l.priceC.text) ?? 0.0;
+      final qty = int.tryParse(l.qtyC.text.trim()) ?? 0;
+      final cost = double.tryParse(l.priceC.text.trim()) ?? 0.0;
       if (qty <= 0) continue;
-      if (cost < 0) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Unit cost cannot be negative.')));
-        return;
-      }
       final lineRaw = qty * cost;
       final rate = (double.tryParse(l.taxRateC.text.trim()) ?? 0.0).clamp(0.0, 100.0);
       final double lineTax = rate <= 0
@@ -12692,7 +14457,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
 
     final poData = {
       'supplierId': _selectedSupplierId,
-      'poNumber': _poNumC.text.trim(),
+      'poNumber': '',
       'billNumber': _billNumC.text.trim(),
       'orderDate': DatabaseHelper.isoDate(_orderDate),
       'expectedDeliveryDate': _expectedDeliveryDate != null ? DatabaseHelper.isoDate(_expectedDeliveryDate!) : '',
@@ -12704,7 +14469,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
       'notes': _notesC.text.trim(),
       'taxType': totals.taxAmount > 0 ? (_bizTaxType == 'none' ? 'gst' : _bizTaxType) : 'none',
       'taxMode': _taxMode,
-      'isReceived': _isReceived,
+      'isReceived': false,
     };
 
     try {
@@ -12726,9 +14491,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
       if (!mounted) return;
       final attSuffix = attSaved > 0 ? ' ($attSaved attachment${attSaved == 1 ? '' : 's'})' : '';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_isReceived
-            ? 'Vendor Bill saved$attSuffix. Stock & costs updated.'
-            : 'Active Purchase Order saved$attSuffix. Pending delivery.')),
+        SnackBar(content: Text('Active Purchase Order saved$attSuffix. Pending delivery.')),
       );
       Navigator.pop(context);
     } catch (e) {
@@ -12755,72 +14518,25 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
                 selectedDate: _orderDate, dateCtrl: _dateCtrl, dateLabel: 'Order Date', onDateSelected: (d) { setState(() { _orderDate = d; }); _updatePoNumber(d); }
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(value: true, label: Text('Received (Vendor Bill)'), icon: Icon(Icons.inventory, size: 16)),
-                      ButtonSegment(value: false, label: Text('Pending (Active PO)'), icon: Icon(Icons.pending_actions, size: 16)),
-                    ],
-                    selected: {_isReceived},
-                    onSelectionChanged: (val) {
-                      setState(() => _isReceived = val.first);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
             Row(children: [ Expanded(child: TextFormField(controller: _amountPaidC, decoration: AppUI.inputDecoration('Advance ($curr)', i: Icons.payments), keyboardType: const TextInputType.numberWithOptions(decimal: true))), const SizedBox(width: 8), Expanded(child: DropdownButtonFormField<String>(initialValue: _selectedPaymentMethod, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: availablePaymentMethods(_selectedPaymentMethod).map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) { if (v != null) setState(() => _selectedPaymentMethod = v); })) ]),
             const SizedBox(height: 12),
-            Row(children: [ Expanded(child: TextFormField(controller: _poNumC, decoration: AppUI.inputDecoration('PO Number', i: Icons.receipt_long))), const SizedBox(width: 8), Expanded(child: TextFormField(controller: _billNumC, decoration: AppUI.inputDecoration('Vendor Bill No.', i: Icons.receipt))) ]),
+            AppUI.buildDocAndRefRow(
+              context,
+              docLabel: 'PO No. (Auto)',
+              docPreview: _poPreviewNo,
+              refLabel: 'Vendor Bill No.',
+              refController: _billNumC,
+            ),
             const SizedBox(height: 12),
-            Row(children: [
-              Expanded(
-                flex: 2,
-                child: InkWell(
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: _expectedDeliveryDate ?? _orderDate.add(const Duration(days: 7)),
-                      firstDate: DateTime(_orderDate.year, _orderDate.month, _orderDate.day),
-                      lastDate: DateTime(2100),
-                    );
-                    if (picked != null) setState(() => _expectedDeliveryDate = picked);
-                  },
-                  child: InputDecorator(
-                    decoration: AppUI.inputDecoration('Expected Delivery (Opt.)', i: Icons.event_available).copyWith(
-                      suffixIcon: _expectedDeliveryDate != null
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () => setState(() => _expectedDeliveryDate = null),
-                            )
-                          : null,
-                    ),
-                    child: Text(
-                      _expectedDeliveryDate != null ? DatabaseHelper.formatDateFromDt(_expectedDeliveryDate!) : 'Not set',
-                      style: TextStyle(fontSize: 13, color: _expectedDeliveryDate != null ? null : Theme.of(context).hintColor),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 1,
-                child: DropdownButtonFormField<String>(
-                  initialValue: _taxMode,
-                  isExpanded: true,
-                  decoration: AppUI.inputDecoration('Tax Mode'),
-                  items: const [
-                    DropdownMenuItem(value: 'exclusive', child: Text('Excl.', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    DropdownMenuItem(value: 'inclusive', child: Text('Incl.', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                  ],
-                  onChanged: (v) { if (v != null) setState(() => _taxMode = v); },
-                ),
-              ),
-            ]),
+            AppUI.buildExpectedDateAndTaxModeRow(
+              context: context,
+              dateLabel: 'Expected Delivery (Opt.)',
+              expectedDate: _expectedDeliveryDate,
+              baseDate: _orderDate,
+              onExpectedDateChanged: (d) => setState(() => _expectedDeliveryDate = d),
+              taxMode: _taxMode,
+              onTaxModeChanged: (v) => setState(() => _taxMode = v),
+            ),
             const SizedBox(height: 12),
             TextFormField(controller: _notesC, decoration: AppUI.inputDecoration('Order Notes', i: Icons.notes)),
             const SizedBox(height: 8),
@@ -12879,6 +14595,7 @@ class PaymentLedgerScreen extends StatefulWidget {
 
 class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
   List<RentalGroup> _ledger = []; List<Map<String, dynamic>> _vendorLedger = [];
+  Map<int, int> _docAttachmentCounts = {};
   String _filterMode = kLedgerFilterOptions.first; String _ledgerType = 'Customer Ledger (A/R)';
   final _searchCtrl = TextEditingController(), _scrollCtrl = ScrollController(); Timer? _debounce;
   bool _isLoadingMore = false, _hasMore = true; int _offset = 0; final int _limit = 20;
@@ -12895,16 +14612,20 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
     try {
       if (_ledgerType == 'Customer Ledger (A/R)') {
         final totals = await DatabaseHelper.getLedgerTotals(filterMode: _filterMode, search: _searchCtrl.text, orderId: _scopedOrderId, fallbackRentalId: _scopedFallbackRentalId);
-        if (!mounted) return; setState(() { _totalDue = totals['totalDue'] ?? 0.0; _totalRefund = totals['totalRefund'] ?? 0.0; _totalCount = (totals['count'] ?? 0).toInt(); });
+        final docAtts = await DatabaseHelper.getAttachmentCountsByEntity('order');
+        if (!mounted) return; setState(() { _docAttachmentCounts = docAtts; _totalDue = totals['totalDue'] ?? 0.0; _totalRefund = totals['totalRefund'] ?? 0.0; _totalCount = (totals['count'] ?? 0).toInt(); });
         await _fetchPage();
       } else {
         final pos = await DatabaseHelper.getPurchaseOrders();
+        final docAtts = await DatabaseHelper.getAttachmentCountsByEntity('purchase_order');
         List<Map<String, dynamic>> outstanding = [];
         double tDue = 0.0;
         double tRef = 0.0;
         final s = _searchCtrl.text.trim().toLowerCase();
         for (var po in pos) {
           final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
+          final isReceived = (po['isReceived'] as int? ?? 1) == 1;
+          if (!isReceived && !isCancelled) continue;
           // Conceptually, a cancelled PO has a billed total of $0.00
           final gt = isCancelled ? 0.0 : (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
           final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
@@ -12922,14 +14643,19 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
           if (_filterMode == 'Refund Due' && bal >= -0.01) continue;
           if (_filterMode == 'All' && bal.abs() <= 0.01) continue;
 
-          if (s.isNotEmpty && !(po['supplierName']?.toString().toLowerCase().contains(s) ?? false) && !(po['poNumber']?.toString().toLowerCase().contains(s) ?? false)) continue;
+          if (s.isNotEmpty &&
+              !(po['supplierName']?.toString().toLowerCase().contains(s) ?? false) &&
+              !(po['poNumber']?.toString().toLowerCase().contains(s) ?? false) &&
+              !(po['billNumber']?.toString().toLowerCase().contains(s) ?? false)) {
+            continue;
+          }
 
           outstanding.add(po);
           if (bal > 0) tDue += bal;
           if (bal < 0) tRef += bal.abs();
         }
         if (!mounted) return;
-        setState(() { _vendorLedger = outstanding; _totalDue = tDue; _totalRefund = tRef; _totalCount = outstanding.length; _hasMore = false; _isLoadingMore = false; });
+        setState(() { _vendorLedger = outstanding; _docAttachmentCounts = docAtts; _totalDue = tDue; _totalRefund = tRef; _totalCount = outstanding.length; _hasMore = false; _isLoadingMore = false; });
       }
     } catch (e) { if (mounted) setState(() { _totalDue = 0.0; _totalRefund = 0.0; _totalCount = 0; _hasMore = false; _isLoadingMore = false; }); if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'))); }
   }
@@ -12952,7 +14678,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
     final Map<String, List<dynamic>> byParty = {};
 
     if (isVendor) {
-      final pos = await DatabaseHelper.getPurchaseOrders();
+      final pos = await DatabaseHelper.getPurchaseOrders(isReceived: true);
       for (final po in pos) {
         if ((po['isCancelled'] as int? ?? 0) == 1) continue;
         final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
@@ -13035,37 +14761,39 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
   Widget _txtRow(String l, String r, {bool strike = false, bool bld = false, Color? c}) => Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(l, style: TextStyle(fontWeight: bld ? FontWeight.bold : null)), Text(r, style: TextStyle(fontWeight: bld ? FontWeight.bold : null, decoration: strike ? TextDecoration.lineThrough : null, color: c))]);
 
   @override Widget build(BuildContext context) {
-    final appBarFg = Theme.of(context).appBarTheme.foregroundColor ?? Theme.of(context).colorScheme.onSurface;
     final isScoped = _scopedOrderId != null || _scopedFallbackRentalId != null || _displayDocNumber != null;
+    final isVendor = _ledgerType == 'Vendor Ledger (A/P)';
     return DefaultTabController(length: 2, initialIndex: _initialTabIndex, child: Scaffold(
       appBar: AppBar(
-        titleSpacing: 0,
-        title: Padding(
-          padding: const EdgeInsets.only(left: 16.0),
-          child: isScoped
-              ? Text(_ledgerType, style: TextStyle(fontSize: 17, color: appBarFg, fontWeight: FontWeight.bold))
-              : DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                  value: _ledgerType,
-                  icon: Icon(Icons.arrow_drop_down, color: appBarFg),
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: appBarFg),
-                  dropdownColor: Theme.of(context).cardColor,
-                  selectedItemBuilder: (BuildContext context) {
-                    return ['Customer Ledger (A/R)', 'Vendor Ledger (A/P)'].map((String value) {
-                      return Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(value, style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: appBarFg)),
-                      );
-                    }).toList();
-                  },
-                  items: const [
-                    DropdownMenuItem(value: 'Customer Ledger (A/R)', child: Text('Customer Ledger (A/R)')),
-                    DropdownMenuItem(value: 'Vendor Ledger (A/P)', child: Text('Vendor Ledger (A/P)')),
-                  ],
-                  onChanged: (v) { if (v != null) setState((){ _ledgerType = v; _searchCtrl.clear(); _load(); }); }
-              )
-          ),
+        centerTitle: isScoped,
+        title: Text(
+          isScoped ? _ledgerType : (isVendor ? 'Vendor Ledger' : 'Customer Ledger'),
+          overflow: TextOverflow.ellipsis,
         ),
+        actions: isScoped
+            ? null
+            : [
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: Center(
+                    child: AppUI.arApToggle(
+                      context,
+                      isAP: isVendor,
+                      compact: true,
+                      onChanged: (ap) {
+                        final next = ap ? 'Vendor Ledger (A/P)' : 'Customer Ledger (A/R)';
+                        if (next != _ledgerType) {
+                          setState(() {
+                            _ledgerType = next;
+                            _searchCtrl.clear();
+                            _load();
+                          });
+                        }
+                      },
+                    ),
+                  ),
+                ),
+              ],
         bottom: AppUI.pillTabBar(context, const [Tab(text: 'OUTSTANDING'), Tab(text: 'HISTORY')]),
       ),
       body: TabBarView(children: [_buildLedgerTab(), PaymentHistoryScreen(key: ValueKey('hist_${_scopedOrderId??'n'}_${_scopedFallbackRentalId??'n'}_$_ledgerType'), isTab: true, initialOrderId: _scopedOrderId, initialFallbackRentalId: _scopedFallbackRentalId, initialDisplayDocNumber: _displayDocNumber, ledgerType: _ledgerType, onPaymentMutated: _load)]),
@@ -13108,38 +14836,85 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
 
           if (isVendor) {
             final g = _vendorLedger[i];
+            final poId = g['id'] as int?;
+            final attCount = poId != null ? (_docAttachmentCounts[poId] ?? 0) : 0;
+            final billNum = (g['billNumber'] as String? ?? '').trim();
             final isCancelled = (g['isCancelled'] as int? ?? 0) == 1;
-            final gt = isCancelled ? 0.0 : ((g['grandTotal'] as num?)?.toDouble() ?? 0.0);
+            final rawGt = (g['grandTotal'] as num?)?.toDouble() ?? 0.0;
+            final gt = isCancelled ? 0.0 : rawGt;
+            final disc = (g['discount'] as num?)?.toDouble() ?? 0.0;
+            final preDiscBilled = isCancelled ? rawGt : (rawGt + disc);
             final ap = (g['amountPaid'] as num?)?.toDouble() ?? 0.0;
             final bal = gt - ap;
             final isRef = bal < 0;
             final col = isCancelled ? Colors.redAccent : (isRef ? Colors.green : Colors.redAccent);
+            final poLabel = (g['poNumber'] as String? ?? '').isNotEmpty ? g['poNumber'] as String : 'PO-#$poId';
 
             return AppUI.accentCard(
               context,
               accentColor: isCancelled ? Colors.redAccent : (isRef ? Colors.green : null),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(g['supplierName'] ?? 'Unknown', style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)), Text(g['poNumber'] ?? '', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500))]),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(g['supplierName'] ?? 'Unknown', style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)), Text(billNum.isNotEmpty ? '$poLabel • $billNum' : poLabel, style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500))]),
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Date: ${DatabaseHelper.formatDateString(g['orderDate'] as String?)}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12)), if (isCancelled) AppUI.tag('CANCELLED PO', Colors.redAccent)]),
                 Divider(height: s.isCompact ? 12 : 16),
-                _txtRow('Total Billed:', formatMoney(isCancelled ? ((g['grandTotal'] as num?)?.toDouble() ?? 0.0) : gt), strike: isCancelled), _txtRow('Paid:', '- ${formatMoney(ap)}'),
+                _txtRow('Total Billed:', formatMoney(preDiscBilled), strike: isCancelled), _txtRow('Paid:', '- ${formatMoney(ap)}'),
+                if (!isCancelled && disc > 0) _txtRow('Discount:', '- ${formatMoney(disc)}'),
                 const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(bal, absolute: true), bld: true, c: col),
-                SizedBox(height: s.gapSm), SizedBox(width: double.infinity, child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settlePO(g))),
+                SizedBox(height: s.gapSm),
+                Row(children: [
+                  if (poId != null) ...[
+                    IconButton(
+                      tooltip: attCount > 0 ? 'PO Docs ($attCount)' : 'Attach / View PO Docs',
+                      onPressed: () async {
+                        await AttachmentSheet.show(context, entityType: 'purchase_order', entityId: poId, title: 'PO Docs — $poLabel');
+                        _load();
+                      },
+                      icon: Badge(
+                        isLabelVisible: attCount > 0,
+                        label: Text('$attCount', style: const TextStyle(fontSize: 10)),
+                        child: Icon(Icons.attach_file, size: 20, color: attCount > 0 ? Colors.teal : Theme.of(context).iconTheme.color),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settlePO(g))),
+                ]),
               ]),
             );
           }
 
           final g = _ledger[i], isRef = g.balance < 0, col = g.isCancelled ? Colors.redAccent : (isRef ? Colors.orange : Colors.green);
+          final orderAttCount = g.orderId != null ? (_docAttachmentCounts[g.orderId!] ?? 0) : 0;
+          final orderLabel = g.orderId != null ? (g.invoiceNumber.isNotEmpty ? g.invoiceNumber : (g.proformaNumber.isNotEmpty ? g.proformaNumber : 'ORD-${g.orderId}')) : '';
+          final preDiscBilled = g.isCancelled ? 0.0 : (g.grandTotal + g.discount);
           return AppUI.accentCard(
             context,
             accentColor: g.isCancelled ? Colors.redAccent : (isRef ? Colors.orange : null),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(g.contractor, style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)), if (g.orderId != null) Text(g.invoiceNumber.isNotEmpty ? g.invoiceNumber : (g.proformaNumber.isNotEmpty ? g.proformaNumber : 'ORD-${g.orderId}'), style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500))]),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(g.contractor, style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)), if (g.orderId != null) Text(g.customerRefNo.isNotEmpty ? '$orderLabel • PO: ${g.customerRefNo}' : orderLabel, style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500))]),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Out: ${DatabaseHelper.formatDateString(g.checkoutDate)}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12)), if (g.isCancelled) AppUI.tag('CANCELLED INVOICE', Colors.redAccent)]),
               Divider(height: s.isCompact ? 12 : 16),
-              _txtRow('Total Billed:', formatMoney(g.grandTotal), strike: g.isCancelled), _txtRow('Paid:', '- ${formatMoney(g.advance)}'),
-              if (g.discount > 0) _txtRow('Discount:', '- ${formatMoney(g.discount)}'), const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(g.balance, absolute: true), bld: true, c: col),
-              SizedBox(height: s.gapSm), SizedBox(width: double.infinity, child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund/Discount' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settleGroup(g))),
+              _txtRow('Total Billed:', formatMoney(preDiscBilled), strike: g.isCancelled), _txtRow('Paid:', '- ${formatMoney(g.advance)}'),
+              if (!g.isCancelled && g.discount > 0) _txtRow('Discount:', '- ${formatMoney(g.discount)}'), const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(g.balance, absolute: true), bld: true, c: col),
+              SizedBox(height: s.gapSm),
+              Row(children: [
+                if (g.orderId != null) ...[
+                  IconButton(
+                    tooltip: orderAttCount > 0 ? 'Order Docs ($orderAttCount)' : 'Attach / View Order Docs',
+                    onPressed: () async {
+                      await AttachmentSheet.show(context, entityType: 'order', entityId: g.orderId!, title: 'Attachments — $orderLabel');
+                      _load();
+                    },
+                    icon: Badge(
+                      isLabelVisible: orderAttCount > 0,
+                      label: Text('$orderAttCount', style: const TextStyle(fontSize: 10)),
+                      child: Icon(Icons.attach_file, size: 20, color: orderAttCount > 0 ? Colors.teal : Theme.of(context).iconTheme.color),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund/Discount' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settleGroup(g))),
+              ]),
             ]),
           );
         }))),
@@ -13167,7 +14942,9 @@ class PaymentHistoryScreen extends StatefulWidget {
 
 class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   final _searchCtrl = TextEditingController(); Timer? _debounce; String _filterMode = 'All';
-  bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0;
+  bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0, _totalDiscounts = 0.0;
+  Map<int, int> _paymentAttCounts = {};
+  Map<int, int> _parentDocAttCounts = {};
   late final int? _scopedOrderId, _scopedFallbackRentalId; late final String? _displayDocNumber;
 
   @override void initState() { super.initState(); _scopedOrderId = widget.initialOrderId; _scopedFallbackRentalId = widget.initialFallbackRentalId; _displayDocNumber = widget.initialDisplayDocNumber; _load(); }
@@ -13178,24 +14955,45 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   Future<void> _load() async {
     if (widget.ledgerType == 'Customer Ledger (A/R)') {
       final rows = await DatabaseHelper.getPaymentHistory(search: _searchCtrl.text, type: _filterMode, orderId: _scopedOrderId, fallbackRentalId: _scopedFallbackRentalId);
-      double inAmt = 0.0, outAmt = 0.0;
-      for (final r in rows) { final a = (r['amount'] as num?)?.toDouble() ?? 0.0; if (a >= 0) { inAmt += a; } else { outAmt += a.abs(); } }
-      if (!mounted) return; setState(() { _rows = rows; _totalPayments = inAmt; _totalRefunds = outAmt; _loading = false; });
+      final payAtt = await DatabaseHelper.getAttachmentCountsByEntity('payment_log');
+      final orderAtt = await DatabaseHelper.getAttachmentCountsByEntity('order');
+      double inAmt = 0.0, outAmt = 0.0, discAmt = 0.0;
+      for (final r in rows) {
+        final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
+        final d = (r['discount'] as num?)?.toDouble() ?? 0.0;
+        if (a >= 0) { inAmt += a; } else { outAmt += a.abs(); }
+        if (d > 0) discAmt += d;
+      }
+      if (!mounted) return;
+      setState(() {
+        _rows = rows;
+        _paymentAttCounts = payAtt;
+        _parentDocAttCounts = orderAtt;
+        _totalPayments = inAmt;
+        _totalRefunds = outAmt;
+        _totalDiscounts = discAmt;
+        _loading = false;
+      });
     } else {
       // Fetch directly from the dedicated Vendor Payment Logs table
       final vendorLogs = await DatabaseHelper.getVendorPaymentHistory(poNumber: _displayDocNumber, poId: _scopedOrderId);
+      final payAtt = await DatabaseHelper.getAttachmentCountsByEntity('vendor_payment_log');
+      final poAtt = await DatabaseHelper.getAttachmentCountsByEntity('purchase_order');
       List<Map<String, dynamic>> apLogs = [];
       double outAmt = 0.0;
       double inAmt = 0.0;
+      double discAmt = 0.0;
       final s = _searchCtrl.text.trim().toLowerCase();
 
       for (var v in vendorLogs) {
         final amt = (v['amount'] as num?)?.toDouble() ?? 0.0;
-        if (_filterMode == 'Payment' && amt < 0) continue;
-        if (_filterMode == 'Refund' && amt > 0) continue;
+        final disc = (v['discount'] as num?)?.toDouble() ?? 0.0;
+        if (_filterMode == 'Payment' && amt <= 0 && disc <= 0) continue;
+        if (_filterMode == 'Refund' && (amt >= 0 || (amt == 0 && disc > 0))) continue;
 
         final supplierName = v['supplierName'] as String? ?? 'Unknown';
         final poNum = v['poNumber'] as String? ?? '';
+        final billNum = (v['billNumber'] as String? ?? '').trim();
         final method = v['method'] as String? ?? '';
         final batchId = (v['batchId'] as String? ?? '').trim();
         final referenceNo = (v['referenceNo'] as String? ?? '').trim();
@@ -13203,6 +15001,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         if (s.isNotEmpty &&
             !supplierName.toLowerCase().contains(s) &&
             !poNum.toLowerCase().contains(s) &&
+            !billNum.toLowerCase().contains(s) &&
             !method.toLowerCase().contains(s) &&
             !batchId.toLowerCase().contains(s) &&
             !referenceNo.toLowerCase().contains(s)) {
@@ -13211,12 +15010,15 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
 
         apLogs.add({
           'id': v['id'],
+          'poId': v['poId'],
           'amount': amt,
+          'discount': disc,
           'customerName': supplierName,
           'method': method,
           'paidAt': v['paidAt'],
           'baseDate': v['paidAt'],
           'proformaNumber': poNum,
+          'billNumber': billNum,
           'isCancelled': v['isCancelled'] as int? ?? 0,
           'firstLogId': v['firstLogId'],
           'batchId': batchId,
@@ -13225,22 +15027,62 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
 
         // outAmt = Outbound to Vendor. inAmt = Inbound Refunds from Vendor.
         if (amt >= 0) { outAmt += amt; } else { inAmt += amt.abs(); }
+        if (disc > 0) discAmt += disc;
       }
-      if (!mounted) return; setState(() { _rows = apLogs; _totalRefunds = outAmt; _totalPayments = inAmt; _loading = false; });
+      if (!mounted) return;
+      setState(() {
+        _rows = apLogs;
+        _paymentAttCounts = payAtt;
+        _parentDocAttCounts = poAtt;
+        _totalRefunds = outAmt;
+        _totalPayments = inAmt;
+        _totalDiscounts = discAmt;
+        _loading = false;
+      });
     }
+  }
+
+  Future<void> _openPaymentAttachments(int logId, String docRef, String partyName) async {
+    final isVendor = widget.ledgerType == 'Vendor Ledger (A/P)';
+    final titleRef = docRef.isNotEmpty ? docRef : (partyName.isNotEmpty ? partyName : 'Payment #$logId');
+    await AttachmentSheet.show(
+      context,
+      entityType: isVendor ? 'vendor_payment_log' : 'payment_log',
+      entityId: logId,
+      title: 'Payment Proof — $titleRef',
+    );
+    if (mounted) _load();
+  }
+
+  Future<void> _openParentDocAttachments(int parentId, String docRef) async {
+    final isVendor = widget.ledgerType == 'Vendor Ledger (A/P)';
+    final titleRef = docRef.isNotEmpty ? docRef : '${isVendor ? 'PO' : 'Order'} #$parentId';
+    await AttachmentSheet.show(
+      context,
+      entityType: isVendor ? 'purchase_order' : 'order',
+      entityId: parentId,
+      title: '${isVendor ? 'PO' : 'Order'} Docs — $titleRef',
+    );
+    if (mounted) _load();
   }
 
   Future<void> _reverseLog(Map<String, dynamic> r, {bool wholeBatch = false}) async {
     final isVendor = widget.ledgerType == 'Vendor Ledger (A/P)';
     final logId = r['id'] as int;
     final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+    final disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
     final batchId = (r['batchId'] as String? ?? '').trim();
+    final entryDesc = (amt.abs() <= 0.0001 && disc > 0.0001)
+        ? '${formatMoney(disc)} discount'
+        : (disc > 0.0001
+            ? '${formatMoney(amt, absolute: true)} (+ ${formatMoney(disc)} discount)'
+            : formatMoney(amt, absolute: true));
     final ok = await _confirmDialog(
       context,
       title: wholeBatch ? 'Reverse Batch $batchId' : 'Reverse Payment Entry',
       message: wholeBatch
           ? 'Delete all entries in batch $batchId and restore open balances across every ${isVendor ? 'PO' : 'invoice'} in this batch?'
-          : 'Delete this ${formatMoney(amt, absolute: true)} entry and restore the open balance on the ${isVendor ? 'PO' : 'invoice'}?',
+          : 'Delete this $entryDesc entry and restore the open balance on the ${isVendor ? 'PO' : 'invoice'}?',
     );
     if (!ok || !mounted) return;
     final count = isVendor
@@ -13267,7 +15109,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         if (_scopedOrderId != null || _scopedFallbackRentalId != null || _displayDocNumber != null) Container(width: double.infinity, margin: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapSm, s.pagePadding.right, 0), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), decoration: BoxDecoration(color: Colors.amber.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.amber.withValues(alpha: 0.45))), child: Row(children: [const Icon(Icons.link, size: 16, color: Colors.amber), const SizedBox(width: 8), Expanded(child: Text(_displayDocNumber != null ? 'Showing Payments for $_displayDocNumber' : 'Showing payments for ${isVendor ? 'PO' : 'Invoice'} #${_scopedOrderId ?? _scopedFallbackRentalId}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)))])),
         _SearchBar(
           controller: _searchCtrl,
-          hint: isVendor ? 'Search vendor, method, batch, or PO...' : 'Search customer, method, batch, or invoice...',
+          hint: isVendor ? 'Search vendor, bill, method, batch, or PO...' : 'Search customer, method, batch, or invoice...',
           onClear: () { _searchCtrl.clear(); _load(); },
           onChanged: _onSearch,
           filterValue: _filterMode,
@@ -13276,25 +15118,43 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         ),
         SizedBox(height: s.gapSm),
         if (_loading) const Expanded(child: Center(child: CircularProgressIndicator())) else if (_rows.isEmpty) const Expanded(child: Center(child: Text('No payment history found.'))) else Expanded(child: RefreshIndicator(onRefresh: _load, child: ListView(padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20), children: [
-          Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: Row(children: [Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Payments Sent' : 'Total Payments', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalRefunds : _totalPayments), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.redAccent : Colors.green, fontSize: s.isCompact ? 15 : 16))])), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Refunds Rcvd' : 'Total Refunds', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalPayments : _totalRefunds), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.green : Colors.orange, fontSize: s.isCompact ? 15 : 16))])), Text('${_rows.length} txn', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color))]))),
+          Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Payments Sent' : 'Total Payments', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalRefunds : _totalPayments), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.redAccent : Colors.green, fontSize: s.isCompact ? 15 : 16))])),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Refunds Rcvd' : 'Total Refunds', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalPayments : _totalRefunds), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.green : Colors.orange, fontSize: s.isCompact ? 15 : 16))])),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text('${_rows.length} txn', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+              if (_totalDiscounts > 0.005)
+                Text('Disc: ${formatMoney(_totalDiscounts)}', style: kTabularStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.teal)),
+            ]),
+          ]))),
           ..._rows.map((r) {
-            final amt = (r['amount'] as num?)?.toDouble() ?? 0.0, isRef = amt < 0, cust = (r['customerName'] as String? ?? '').trim(), mth = (r['method'] as String? ?? '').trim(), oId = r['orderId'] as int?, fId = r['fallbackRentalId'] as int?, inv = r['invoiceNumber'] as String? ?? '', prf = r['proformaNumber'] as String? ?? '';
+            final int logId = r['id'] as int;
+            final amt = (r['amount'] as num?)?.toDouble() ?? 0.0, disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
+            final isRef = amt < 0, isDiscOnly = amt.abs() <= 0.0001 && disc > 0.0001;
+            final cust = (r['customerName'] as String? ?? '').trim(), mth = (r['method'] as String? ?? '').trim(), oId = r['orderId'] as int?, fId = r['fallbackRentalId'] as int?, inv = r['invoiceNumber'] as String? ?? '', prf = r['proformaNumber'] as String? ?? '';
+            final billNum = (r['billNumber'] as String? ?? '').trim();
+            final custRef = (r['customerRefNo'] as String? ?? '').trim();
             final batchId = (r['batchId'] as String? ?? '').trim();
             final refNo = (r['referenceNo'] as String? ?? '').trim();
             final ref = isVendor ? prf : (oId != null ? (inv.isNotEmpty ? inv : (prf.isNotEmpty ? prf : 'Invoice #$oId')) : (fId != null ? 'Record #$fId' : 'Record'));
-            final tm = _fmtTm(r['paidAt'] ?? '', r['baseDate'] ?? ''), dt = _fmtDt(r['paidAt'] ?? '', r['baseDate'] ?? ''), isCan = (r['isCancelled'] as int? ?? 0) == 1, col = isVendor ? (isRef ? Colors.green : Colors.redAccent) : (isRef ? Colors.orange : Colors.green);
+            final tm = _fmtTm(r['paidAt'] ?? '', r['baseDate'] ?? ''), dt = _fmtDt(r['paidAt'] ?? '', r['baseDate'] ?? ''), isCan = (r['isCancelled'] as int? ?? 0) == 1;
+            final col = isDiscOnly ? Colors.teal : (isVendor ? (isRef ? Colors.green : Colors.redAccent) : (isRef ? Colors.orange : Colors.green));
             final pDate = (r['paidAt'] as String? ?? '').split('T')[0];
             final cDate = (r['baseDate'] as String? ?? '').split('T')[0];
-            final isAdv = !isRef && (r['id'] == r['firstLogId']) && (pDate == cDate);
+            final isAdv = !isRef && !isDiscOnly && (r['id'] == r['firstLogId']) && (pDate == cDate);
+            final int attCount = _paymentAttCounts[logId] ?? 0;
+            final int? parentId = isVendor ? (r['poId'] as int?) : oId;
+            final int parentAttCount = parentId != null ? (_parentDocAttCounts[parentId] ?? 0) : 0;
 
             return AppUI.accentCard(
               context,
               accentColor: isCan ? Colors.redAccent : (batchId.isNotEmpty ? cs.primary : null),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isVendor ? (isRef ? Icons.undo : Icons.payment) : (isRef ? Icons.undo : Icons.payments), color: col, size: 14.5)), const SizedBox(width: 6),
+                  CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isDiscOnly ? Icons.discount_outlined : (isVendor ? (isRef ? Icons.undo : Icons.payment) : (isRef ? Icons.undo : Icons.payments)), color: col, size: 14.5)), const SizedBox(width: 6),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(cust.isEmpty ? 'Unknown' : cust, style: const TextStyle(fontWeight: FontWeight.w700)), Text(s.showPaymentHistoryTime && tm.isNotEmpty ? '$ref  |  $dt  |  $tm' : '$ref  |  $dt', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color))])),
-                  const SizedBox(width: 8), Text('${isVendor ? (isRef ? '+' : '-') : (isRef ? '-' : '+')}${formatMoney(amt, absolute: true)}', style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col)),
+                  const SizedBox(width: 8),
+                  Text(isDiscOnly ? 'Disc ${formatMoney(disc)}' : '${isVendor ? (isRef ? '+' : '-') : (isRef ? '-' : '+')}${formatMoney(amt, absolute: true)}', style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col)),
                   SizedBox(
                     width: 28,
                     height: 28,
@@ -13303,10 +15163,15 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                       icon: const Icon(Icons.more_vert, size: 18),
                       tooltip: 'Options',
                       onSelected: (v) {
+                        if (v == 'attachments') _openPaymentAttachments(logId, ref, cust);
+                        if (v == 'parent_attachments' && parentId != null) _openParentDocAttachments(parentId, ref);
                         if (v == 'reverse') _reverseLog(r);
                         if (v == 'reverse_batch') _reverseLog(r, wholeBatch: true);
                       },
                       itemBuilder: (_) => [
+                        PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 17, color: Colors.teal), const SizedBox(width: 8), Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attach Proof')])),
+                        if (parentId != null)
+                          PopupMenuItem(value: 'parent_attachments', child: Row(children: [const Icon(Icons.folder_open_outlined, size: 17, color: Colors.blueGrey), const SizedBox(width: 8), Text('${isVendor ? 'PO' : 'Order'} Docs${parentAttCount > 0 ? ' ($parentAttCount)' : ''}')])),
                         const PopupMenuItem(value: 'reverse', child: Row(children: [Icon(Icons.undo, size: 17, color: Colors.redAccent), SizedBox(width: 8), Text('Reverse Entry', style: TextStyle(color: Colors.redAccent))])),
                         if (batchId.isNotEmpty)
                           PopupMenuItem(value: 'reverse_batch', child: Row(children: [const Icon(Icons.layers_clear_outlined, size: 17, color: Colors.red), const SizedBox(width: 8), Text('Reverse Batch ($batchId)', style: const TextStyle(color: Colors.red))])),
@@ -13316,10 +15181,30 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                 ]),
                 const SizedBox(height: 8),
                 Wrap(spacing: 6, runSpacing: 6, children: [
-                  AppUI.tag(isVendor ? (isRef ? 'Vendor Refund' : (isAdv ? 'Adv/Security' : 'Vendor Payment')) : (isRef ? 'Refund' : (isAdv ? 'Adv/Security' : 'Payment')), col),
-                  AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
+                  AppUI.tag(
+                    isDiscOnly
+                        ? (isVendor ? 'Vendor Discount' : 'Discount')
+                        : (isVendor ? (isRef ? 'Vendor Refund' : (isAdv ? 'Adv/Security' : 'Vendor Payment')) : (isRef ? 'Refund' : (isAdv ? 'Adv/Security' : 'Payment'))),
+                    col,
+                  ),
+                  if (!isDiscOnly || mth.isNotEmpty)
+                    AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
+                  if (!isDiscOnly && disc > 0.0001)
+                    AppUI.tag('Disc: ${formatMoney(disc)}', Colors.teal),
+                  if (isVendor && billNum.isNotEmpty) AppUI.tag('Vendor Bill: $billNum', Colors.blueGrey),
+                  if (!isVendor && custRef.isNotEmpty) AppUI.tag('Cust PO: $custRef', Colors.blueGrey),
                   if (batchId.isNotEmpty) AppUI.tag('Batch: $batchId', cs.primary),
                   if (refNo.isNotEmpty) AppUI.tag('Ref: $refNo', Colors.indigoAccent),
+                  if (attCount > 0)
+                    GestureDetector(
+                      onTap: () => _openPaymentAttachments(logId, ref, cust),
+                      child: AppUI.tag('Proof: $attCount', Colors.teal),
+                    ),
+                  if (isAdv && parentId != null && parentAttCount > 0)
+                    GestureDetector(
+                      onTap: () => _openParentDocAttachments(parentId, ref),
+                      child: AppUI.tag('${isVendor ? 'PO' : 'Order'} Docs: $parentAttCount', Colors.cyan),
+                    ),
                   if (isCan) AppUI.tag(isVendor ? 'Cancelled PO' : 'Cancelled Invoice', Colors.redAccent),
                 ]),
               ]),
@@ -13416,17 +15301,23 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
   Widget _buildPLTab(BuildContext context) {
     final s = AppProvider.of(context);
     final rev = (_plData['revenue'] as num?)?.toDouble() ?? 0.0;
+    final pen = (_plData['penalties'] as num?)?.toDouble() ?? 0.0;
+    final otherRev = (_plData['otherRevenue'] as num?)?.toDouble() ?? 0.0;
     final exp = (_plData['expenses'] as num?)?.toDouble() ?? 0.0;
     final disc = (_plData['discounts'] as num?)?.toDouble() ?? 0.0;
     final bd = (_plData['badDebt'] as num?)?.toDouble() ?? 0.0;
-    final net = rev - exp - disc - bd;
+    final net = (rev + pen + otherRev) - exp - disc - bd;
     return ListView(padding: s.pagePadding, children: [
       _customRangeBanner(context),
       Card(child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _hdr('Income Statement'), const Divider(),
-        _finRow('Gross Rental Revenue', rev), _finRow('Damages & Penalties Collected', (_plData['penalties'] as num?)?.toDouble() ?? 0.0),
+        _finRow('Rental Revenue', rev),
+        _finRow('Damages & Penalties', pen),
+        if (otherRev > 0) _finRow('Other Revenue', otherRev),
         const Divider(height: 24), _hdr('Deductions & Expenses'),
-        _finRow('Discounts Given', -((_plData['discounts'] as num?)?.toDouble() ?? 0.0)), _finRow('Bad Debt Written Off', -((_plData['badDebt'] as num?)?.toDouble() ?? 0.0)), _finRow('Operational Expenses', -exp),
+        _finRow('Discounts Given', -disc),
+        _finRow('Bad Debt Written Off', -bd),
+        _finRow('Operational Expenses', -exp),
         const Divider(height: 24, thickness: 2), _finRow('NET PROFIT / LOSS', net, bld: true, c: net >= 0 ? Colors.green : Colors.red, fs: 16),
       ]))),
     ]);
@@ -13444,15 +15335,13 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
     return ListView(padding: s.pagePadding, children: [
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
-        child: SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'A/R (Customers)', label: Text('A/R (Customers)'), icon: Icon(Icons.people, size: 16)),
-            ButtonSegment(value: 'A/P (Suppliers)', label: Text('A/P (Suppliers)'), icon: Icon(Icons.domain, size: 16)),
-          ],
-          selected: {_agingType},
-          onSelectionChanged: (val) {
-            setState(() => _agingType = val.first);
-          },
+        child: AppUI.arApToggle(
+          context,
+          isAP: isAP,
+          expand: true,
+          arLabel: 'A/R (Customers)',
+          apLabel: 'A/P (Suppliers)',
+          onChanged: (ap) => setState(() => _agingType = ap ? 'A/P (Suppliers)' : 'A/R (Customers)'),
         ),
       ),
       Card(child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -13515,11 +15404,13 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
   }
 
   @override Widget build(BuildContext context) {
-    final appBarFg = Theme.of(context).appBarTheme.foregroundColor ?? Theme.of(context).colorScheme.onSurface;
+    final cs = Theme.of(context).colorScheme;
+    final appBarFg = Theme.of(context).appBarTheme.foregroundColor ?? cs.onSurface;
     const periodOptions = ['This Month', 'Last Month', 'This Financial Year', 'This Year', 'All Time', 'Custom Range'];
     return DefaultTabController(length: 4, child: Scaffold(
       appBar: AppBar(
-        title: const Text('Financial Reports'),
+        centerTitle: false,
+        title: const Text('Financial Reports', overflow: TextOverflow.ellipsis),
         bottom: AppUI.pillTabBar(
           context,
           const [Tab(text: 'PROFIT & LOSS'), Tab(text: 'AGING SUMMARY'), Tab(text: 'TAX LIABILITY'), Tab(text: 'ASSET ROI')],
@@ -13527,16 +15418,12 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
         ),
         actions: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: _period,
-                dropdownColor: Theme.of(context).cardColor,
-                icon: Icon(Icons.calendar_month, color: appBarFg, size: 19),
-                selectedItemBuilder: (BuildContext context) => periodOptions.map((String val) => Align(alignment: Alignment.centerLeft, child: Text(val == 'This Financial Year' ? 'This FY' : val, style: TextStyle(color: appBarFg, fontWeight: FontWeight.bold, fontSize: 13)))).toList(),
-                items: periodOptions.map((String val) => DropdownMenuItem(value: val, child: Text(val))).toList(),
-                onChanged: (v) {
-                  if (v == null) return;
+            padding: const EdgeInsets.only(right: 10),
+            child: Center(
+              child: PopupMenuButton<String>(
+                tooltip: 'Reporting Period',
+                initialValue: _period,
+                onSelected: (v) {
                   if (v == 'Custom Range') {
                     _pickCustomRange();
                   } else {
@@ -13544,6 +15431,43 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
                     _load();
                   }
                 },
+                itemBuilder: (_) => periodOptions
+                    .map((val) => PopupMenuItem<String>(
+                          value: val,
+                          child: Row(
+                            children: [
+                              Icon(
+                                val == _period ? Icons.check_circle : Icons.radio_button_unchecked,
+                                size: 17,
+                                color: val == _period ? cs.primary : null,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(val, style: TextStyle(fontWeight: val == _period ? FontWeight.w700 : FontWeight.normal)),
+                            ],
+                          ),
+                        ))
+                    .toList(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.85)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.calendar_month, color: cs.primary, size: 15),
+                      const SizedBox(width: 5),
+                      Text(
+                        _period == 'This Financial Year' ? 'This FY' : _period,
+                        style: TextStyle(color: appBarFg, fontWeight: FontWeight.w700, fontSize: 12),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(Icons.keyboard_arrow_down_rounded, color: appBarFg.withValues(alpha: 0.7), size: 16),
+                    ],
+                  ),
+                ),
               ),
             ),
           )
@@ -13605,16 +15529,18 @@ class _InventoryValuationScreenState extends State<InventoryValuationScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text('Depreciation Method:', style: TextStyle(fontWeight: FontWeight.bold)),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'SLM', label: Text('SLM'), tooltip: 'Straight Line Method'),
-                  ButtonSegment(value: 'WDV', label: Text('WDV'), tooltip: 'Written Down Value'),
-                ],
-                selected: {_depreciationMethod},
-                onSelectionChanged: (Set<String> newSelection) {
-                  setState(() => _depreciationMethod = newSelection.first);
+              AppUI.pillToggle<String>(
+                context,
+                selected: _depreciationMethod,
+                compact: true,
+                onChanged: (val) {
+                  setState(() => _depreciationMethod = val);
                   _load();
                 },
+                options: const [
+                  (value: 'SLM', label: 'SLM', icon: null, activeColor: null, tooltip: 'Straight Line Method'),
+                  (value: 'WDV', label: 'WDV', icon: null, activeColor: null, tooltip: 'Written Down Value'),
+                ],
               ),
             ],
           ),
@@ -13805,280 +15731,281 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
     _debounce = Timer(const Duration(milliseconds: 300), _load);
   }
 
-  Future<void> _showEntryDialog() async {
-    final amtC = TextEditingController(), venC = TextEditingController(), noteC = TextEditingController();
-    String entryType = 'Expense';
-    final methodOptions = availablePaymentMethods();
-    String cat = _expenseCategories.first, meth = methodOptions.first;
-    DateTime dt = DateTime.now();
+  Future<void> _showEntryDialog({Map<String, dynamic>? existing}) async {
+    final isEdit = existing != null;
+    final amtC = TextEditingController(text: isEdit ? ((existing['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2) : '');
+    final venC = TextEditingController(text: existing?['vendor'] as String? ?? '');
+    final noteC = TextEditingController(text: existing?['notes'] as String? ?? '');
+    String entryType = ((existing?['type'] as String?) ?? 'Expense') == 'Revenue' ? 'Revenue' : 'Expense';
+    final methodOptions = availablePaymentMethods(existing?['paymentMethod'] as String?);
+    String cat = (existing?['category'] as String? ?? '').trim();
+    if (cat.isEmpty) {
+      cat = entryType == 'Expense' ? _expenseCategories.first : _revenueCategories.first;
+    }
+    String meth = (existing?['paymentMethod'] as String? ?? '').trim();
+    if (!methodOptions.contains(meth)) meth = methodOptions.first;
+    DateTime dt = DateTime.tryParse(existing?['date'] as String? ?? '') ?? DateTime.now();
     final stagedFiles = <({String name, Uint8List bytes})>[];
+    int existingAttCount = isEdit ? (_attachmentCounts[existing['id'] as int] ?? 0) : 0;
+    bool attChanged = false;
 
     await AppUI.showFormDialog(context,
-      title: 'Log Ledger Entry',
+      title: isEdit ? 'Edit Ledger Entry' : 'Log Ledger Entry',
       onSave: () async {
-        final expId = await DatabaseHelper.insertExpenseRevenue(DatabaseHelper.isoDate(dt), entryType, cat, double.parse(amtC.text), meth, venC.text.trim(), noteC.text.trim());
-        for (final f in stagedFiles) {
-          try {
-            await DatabaseHelper.saveVerifiedAttachment(
-              entityType: 'expense',
-              entityId: expId,
-              originalName: f.name,
-              bytes: f.bytes,
-            );
-          } catch (_) {}
+        final dateIso = DatabaseHelper.isoDate(dt);
+        final parsedAmt = double.parse(amtC.text);
+        if (isEdit) {
+          await DatabaseHelper.updateExpenseRevenue(existing['id'] as int, dateIso, entryType, cat, parsedAmt, meth, venC.text.trim(), noteC.text.trim());
+        } else {
+          final expId = await DatabaseHelper.insertExpenseRevenue(dateIso, entryType, cat, parsedAmt, meth, venC.text.trim(), noteC.text.trim());
+          for (final f in stagedFiles) {
+            try {
+              await DatabaseHelper.saveVerifiedAttachment(
+                entityType: 'expense',
+                entityId: expId,
+                originalName: f.name,
+                bytes: f.bytes,
+              );
+            } catch (_) {}
+          }
         }
         _load();
       },
       children: [
-        StatefulBuilder(builder: (ctx, setSt) => Column(children: [
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'Expense', label: Text('Expense'), icon: Icon(Icons.outbox)),
-              ButtonSegment(value: 'Revenue', label: Text('Revenue'), icon: Icon(Icons.move_to_inbox)),
-            ],
-            selected: {entryType},
-            onSelectionChanged: (Set<String> newSelection) {
-              setSt(() {
-                entryType = newSelection.first;
-                cat = entryType == 'Expense' ? _expenseCategories.first : _revenueCategories.first;
-              });
-            },
-          ),
-          const SizedBox(height: 16),
-          AppUI.buildTextField(controller: amtC, label: 'Amount ($curr) *', type: const TextInputType.numberWithOptions(decimal: true), validator: (v) { final p = double.tryParse(v?.trim() ?? ''); return (p == null || p <= 0) ? 'Enter amount > 0' : null; }),
-          DropdownButtonFormField<String>(initialValue: cat, decoration: AppUI.inputDecoration('Category'), items: (entryType == 'Expense' ? _expenseCategories : _revenueCategories).map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setSt(() => cat = v ?? cat)),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(initialValue: meth, decoration: AppUI.inputDecoration('Transaction Method'), items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(), onChanged: (v) => setSt(() => meth = v ?? meth)),
-          const SizedBox(height: 12),
-          ListTile(contentPadding: EdgeInsets.zero, title: Text('Date: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt, lastDate: DateTime.now()); if (p != null) setSt(() => dt = p); }),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              onPressed: () async {
-                final res = await FilePicker.platform.pickFiles(
-                  allowMultiple: true,
-                  type: FileType.custom,
-                  allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'xlsx', 'xls', 'csv', 'doc', 'docx', 'txt', 'zip'],
-                  withData: true,
-                );
-                if (res == null || res.files.isEmpty) return;
-                for (final pf in res.files) {
-                  Uint8List? b = pf.bytes;
-                  if (b == null && pf.path != null) b = await File(pf.path!).readAsBytes();
-                  if (b != null && b.isNotEmpty) stagedFiles.add((name: pf.name, bytes: b));
-                }
-                setSt(() {});
+        StatefulBuilder(builder: (ctx, setSt) {
+          final baseCats = entryType == 'Expense' ? _expenseCategories : _revenueCategories;
+          final catItems = baseCats.contains(cat) ? baseCats : [cat, ...baseCats];
+          return Column(children: [
+            AppUI.pillToggle<String>(
+              ctx,
+              selected: entryType,
+              expand: true,
+              onChanged: (val) {
+                setSt(() {
+                  entryType = val;
+                  final targetList = entryType == 'Expense' ? _expenseCategories : _revenueCategories;
+                  if (!targetList.contains(cat)) cat = targetList.first;
+                });
               },
-              icon: const Icon(Icons.attach_file, size: 17),
-              label: Text(stagedFiles.isEmpty ? 'Attach Receipt / PDF' : 'Receipts Attached (${stagedFiles.length})'),
+              options: const [
+                (value: 'Expense', label: 'Expense', icon: Icons.outbox, activeColor: Colors.redAccent, tooltip: null),
+                (value: 'Revenue', label: 'Revenue', icon: Icons.move_to_inbox, activeColor: Colors.green, tooltip: null),
+              ],
             ),
-          ),
-        ])),
+            const SizedBox(height: 16),
+            AppUI.buildTextField(controller: amtC, label: 'Amount ($curr) *', type: const TextInputType.numberWithOptions(decimal: true), validator: (v) { final p = double.tryParse(v?.trim() ?? ''); return (p == null || p <= 0) ? 'Enter amount > 0' : null; }),
+            DropdownButtonFormField<String>(initialValue: cat, decoration: AppUI.inputDecoration('Category'), items: catItems.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setSt(() => cat = v ?? cat)),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(initialValue: meth, decoration: AppUI.inputDecoration('Transaction Method'), items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(), onChanged: (v) => setSt(() => meth = v ?? meth)),
+            const SizedBox(height: 12),
+            ListTile(contentPadding: EdgeInsets.zero, title: Text('Date: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt, lastDate: DateTime.now()); if (p != null) setSt(() => dt = p); }),
+            if (!isEdit)
+              AppUI.buildStagedAttachmentsRow(
+                ctx,
+                attachments: stagedFiles,
+                emptyLabel: 'Attach Receipt / PDF',
+                onAdd: () async {
+                  final added = await AppUI.pickStagedAttachments();
+                  if (added.isNotEmpty) setSt(() => stagedFiles.addAll(added));
+                },
+                onRemove: (i) => setSt(() => stagedFiles.removeAt(i)),
+              )
+            else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.attach_file, size: 18),
+                  label: Text(existingAttCount > 0 ? 'Manage Documents ($existingAttCount)' : 'Attach Receipt / PDF'),
+                  onPressed: () async {
+                    final expId = existing['id'] as int;
+                    await AttachmentSheet.show(
+                      ctx,
+                      entityType: 'expense',
+                      entityId: expId,
+                      title: 'Receipts — $cat',
+                    );
+                    final counts = await DatabaseHelper.getAttachmentCountsByEntity('expense');
+                    attChanged = true;
+                    setSt(() => existingAttCount = counts[expId] ?? 0);
+                  },
+                ),
+              ),
+          ]);
+        }),
         const SizedBox(height: 8),
         AppUI.buildTextField(controller: venC, label: 'Vendor / Source'),
         AppUI.buildTextField(controller: noteC, label: 'Notes', maxLines: 2),
       ],
     );
     AppUI.disposeAfterDialog([amtC, venC, noteC]);
+    if (attChanged && mounted) _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final s = AppProvider.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('Expense & Revenue')),
       body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-          child: TextField(
-            controller: _searchCtrl,
-            decoration: InputDecoration(
-              hintText: 'Search category, vendor or notes...',
-              prefixIcon: const Icon(Icons.search),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_searchCtrl.text.isNotEmpty)
-                      IconButton(icon: const Icon(Icons.clear), onPressed: () { _searchCtrl.clear(); _load(); }),
-                    PopupMenuButton<String>(
-                      icon: Stack(clipBehavior: Clip.none, children: [
-                        Icon(Icons.filter_alt, color: _filterMode != 'All' ? cs.primary : null),
-                        if (_filterMode != 'All') Positioned(
-                          right: -2, top: -2,
-                          child: Container(width: 8, height: 8, decoration: BoxDecoration(color: cs.primary, shape: BoxShape.circle)),
-                        ),
-                      ]),
-                      tooltip: 'Filter Type',
-                      initialValue: _filterMode,
-                      onSelected: (v) { setState(() { _filterMode = v; _load(); }); },
-                      itemBuilder: (_) => ['All', 'Expenses', 'Revenues'].map((opt) => PopupMenuItem(
-                        value: opt,
-                        child: Row(children: [
-                          Icon(_filterMode == opt ? Icons.radio_button_checked : Icons.radio_button_off, size: 18, color: cs.primary),
-                          const SizedBox(width: 8),
-                          Text(opt),
-                        ]),
-                      )).toList(),
-                    ),
-                    PopupMenuButton<String>(
-                      icon: Stack(clipBehavior: Clip.none, children: [
-                        Icon(Icons.sort, color: _sortMode != 'Date (Newest)' ? cs.primary : null),
-                        if (_sortMode != 'Date (Newest)') Positioned(
-                          right: -2, top: -2,
-                          child: Container(width: 8, height: 8, decoration: BoxDecoration(color: cs.primary, shape: BoxShape.circle)),
-                        ),
-                      ]),
-                      tooltip: 'Sort by',
-                      initialValue: _sortMode,
-                      onSelected: (v) { setState(() { _sortMode = v; _load(); }); },
-                      itemBuilder: (_) => _sortOptions.map((opt) => PopupMenuItem(
-                        value: opt,
-                        child: Row(children: [
-                          Icon(_sortMode == opt ? Icons.radio_button_checked : Icons.radio_button_off, size: 18, color: cs.primary),
-                          const SizedBox(width: 8),
-                          Text(opt),
-                        ]),
-                      )).toList(),
-                    ),
-                  ]
-              ),
+        _SearchBar(
+          controller: _searchCtrl,
+          hint: 'Search category, vendor or notes...',
+          onClear: () { _searchCtrl.clear(); _load(); },
+          onChanged: _onSearch,
+          filterValue: _filterMode,
+          filterOptions: const ['All', 'Expenses', 'Revenues'],
+          onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
+          sortValue: _sortMode,
+          sortOptions: _sortOptions,
+          onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
+        ),
+        Card(
+          margin: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapMd, s.pagePadding.right, s.gapSm),
+          child: Padding(
+            padding: s.cardPadding,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Total Revenues', style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodySmall?.color)),
+                      const SizedBox(height: 2),
+                      Text(formatMoney(_totalRevenue), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: Colors.green)),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Total Expenses', style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodySmall?.color)),
+                      const SizedBox(height: 2),
+                      Text(formatMoney(_totalExpense), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: Colors.redAccent)),
+                    ],
+                  ),
+                ),
+                Text('${_entries.length} txn', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+              ],
             ),
-            onChanged: _onSearch,
           ),
         ),
-      Card(
-        margin: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-        child: Padding(
-          padding: appSettingsNotifier.cardPadding,
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Total Revenues', style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodySmall?.color)),
-                    const SizedBox(height: 2),
-                    Text(formatMoney(_totalRevenue), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Total Expenses', style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodySmall?.color)),
-                    const SizedBox(height: 2),
-                    Text(formatMoney(_totalExpense), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.redAccent)),
-                  ],
-                ),
-              ),
-              Text('${_entries.length} txn', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
-            ],
-          ),
-        ),
-      ),
-      Expanded(
-        child: _entries.isEmpty
-            ? const Center(child: Text('No records found.'))
-            : ListView.builder(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          itemCount: _entries.length,
-          itemBuilder: (_, i) {
-            final e = _entries[i];
-            final expId = e['id'] as int;
-            final attCount = _attachmentCounts[expId] ?? 0;
-            final amount = (e['amount'] as num).toDouble();
-            final vendor = (e['vendor'] as String? ?? '').trim();
-            final isRev = (e['type'] as String? ?? 'Expense') == 'Revenue';
-            final col = isRev ? Colors.green : Colors.redAccent;
-            final mth = (e['paymentMethod'] as String? ?? '').trim();
+        Expanded(
+          child: _entries.isEmpty
+              ? const Center(child: Text('No records found.'))
+              : ListView.builder(
+            padding: EdgeInsets.symmetric(horizontal: s.pagePadding.left),
+            itemCount: _entries.length,
+            itemBuilder: (_, i) {
+              final e = _entries[i];
+              final expId = e['id'] as int;
+              final attCount = _attachmentCounts[expId] ?? 0;
+              final amount = (e['amount'] as num).toDouble();
+              final vendor = (e['vendor'] as String? ?? '').trim();
+              final isRev = (e['type'] as String? ?? 'Expense') == 'Revenue';
+              final col = isRev ? Colors.green : Colors.redAccent;
+              final mth = (e['paymentMethod'] as String? ?? '').trim();
 
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: Padding(
-                padding: appSettingsNotifier.cardPadding,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isRev ? Icons.move_to_inbox : Icons.outbox, color: col, size: 14.5)),
-                        const SizedBox(width: 6),
-                        Expanded(
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(e['category'], style: const TextStyle(fontWeight: FontWeight.w700)),
-                                  Text(
-                                      'Date: ${DatabaseHelper.formatDateString(e['date'])}${vendor.isNotEmpty ? '  |  $vendor' : ''}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.visible,
-                                      style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodySmall?.color)
-                                  ),
-                                ]
-                            )
+              return Card(
+                margin: EdgeInsets.only(bottom: s.gapSm),
+                child: Padding(
+                  padding: s.cardPadding,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isRev ? Icons.move_to_inbox : Icons.outbox, color: col, size: 14.5)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(e['category'], style: const TextStyle(fontWeight: FontWeight.w700)),
+                                    Text(
+                                        'Date: ${DatabaseHelper.formatDateString(e['date'])}${vendor.isNotEmpty ? '  |  $vendor' : ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodySmall?.color)
+                                    ),
+                                  ]
+                              )
+                          ),
+                          const SizedBox(width: 8),
+                          Text('${isRev ? '+' : '-'} ${formatMoney(amount)}', style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col)),
+                          SizedBox(
+                            width: 28,
+                            child: PopupMenuButton<String>(
+                              icon: const Icon(Icons.more_vert, size: 20),
+                              padding: EdgeInsets.zero,
+                              tooltip: 'Options',
+                              onSelected: (val) async {
+                                if (val == 'edit') {
+                                  await _showEntryDialog(existing: e);
+                                } else if (val == 'attachments') {
+                                  await AttachmentSheet.show(context, entityType: 'expense', entityId: expId, title: 'Receipts — ${e['category']}');
+                                  _load();
+                                } else if (val == 'delete') {
+                                  final ok = await _confirmDialog(
+                                    context,
+                                    title: 'Delete Entry',
+                                    message: 'Delete this ${isRev ? 'revenue' : 'expense'} entry (${formatMoney(amount)}) and its attached receipts?',
+                                    confirmLabel: 'Delete',
+                                  );
+                                  if (ok) {
+                                    await DatabaseHelper.deleteExpense(expId);
+                                    if (mounted) _load();
+                                  }
+                                }
+                              },
+                              itemBuilder: (_) => [
+                                const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
+                                PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attachments')])),
+                                const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete_outline, size: 18, color: Colors.redAccent), SizedBox(width: 8), Text('Delete', style: TextStyle(color: Colors.redAccent))])),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (((e['notes'] as String?) ?? '').isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text('Note: ${e['notes']}', style: TextStyle(fontStyle: FontStyle.italic, color: Theme.of(context).textTheme.bodySmall?.color)),
                         ),
-                        const SizedBox(width: 8),
-                        Text('${isRev ? '+' : '-'} ${formatMoney(amount)}', style: TextStyle(fontWeight: FontWeight.bold, color: col)),
-                        SizedBox(
-                          width: 28,
-                          child: PopupMenuButton<String>(
-                            icon: const Icon(Icons.more_vert, size: 20),
-                            padding: EdgeInsets.zero,
-                            tooltip: 'Options',
-                            onSelected: (val) async {
-                              if (val == 'attachments') {
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          AppUI.tag(isRev ? 'Revenue' : 'Expense', col),
+                          AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
+                          if (attCount > 0)
+                            GestureDetector(
+                              onTap: () async {
                                 await AttachmentSheet.show(context, entityType: 'expense', entityId: expId, title: 'Receipts — ${e['category']}');
                                 _load();
-                              }
-                            },
-                            itemBuilder: (_) => [
-                              PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attachments')])),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    if ((e['notes'] as String).isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text('Note: ${e['notes']}', style: TextStyle(fontStyle: FontStyle.italic, color: Theme.of(context).textTheme.bodySmall?.color)),
+                              },
+                              child: AppUI.tag('Receipts: $attCount', Colors.teal),
+                            ),
+                        ],
                       ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        AppUI.tag(isRev ? 'Revenue' : 'Expense', col),
-                        AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
-                        if (attCount > 0)
-                          GestureDetector(
-                            onTap: () async {
-                              await AttachmentSheet.show(context, entityType: 'expense', entityId: expId, title: 'Receipts — ${e['category']}');
-                              _load();
-                            },
-                            child: AppUI.tag('Receipts: $attCount', Colors.teal),
-                          ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
+      ]),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () => _showEntryDialog(),
+        tooltip: 'Log Entry',
+        backgroundColor: Colors.blueAccent,
+        foregroundColor: Colors.white,
+        child: const Icon(Icons.add),
       ),
-    ]),
-    floatingActionButton: FloatingActionButton(
-      onPressed: _showEntryDialog,
-      tooltip: 'Log Entry',
-      backgroundColor: Colors.blueAccent,
-      foregroundColor: Colors.white,
-      child: const Icon(Icons.add),
-    ),
-  );
+    );
   }
 }
 
@@ -14119,7 +16046,10 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
     if (q.isNotEmpty) {
       filtered = filtered.where((g) {
         return g.contractor.toLowerCase().contains(q) ||
-            (g.orderId?.toString() ?? '').contains(q);
+            (g.orderId?.toString() ?? '').contains(q) ||
+            g.proformaNumber.toLowerCase().contains(q) ||
+            g.invoiceNumber.toLowerCase().contains(q) ||
+            g.customerRefNo.toLowerCase().contains(q);
       }).toList();
     }
     _applySort(filtered, _sortMode);
@@ -14130,87 +16060,89 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
 
   Future<void> _recoverFunds(RentalGroup group) async {
     final payC = TextEditingController(text: group.badDebt.toStringAsFixed(2));
+    final refC = TextEditingController();
     final methodOptions = availablePaymentMethods();
     String method = methodOptions.first;
     DateTime recoveryDate = DateTime.now();
-    final formKey = GlobalKey<FormState>();
+    final stagedAttachments = <({String name, Uint8List bytes})>[];
+    bool saved = false;
+    int attSaved = 0;
     final messenger = ScaffoldMessenger.of(context);
 
-    final result = await showDialog<Map<String, dynamic>>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Recover Bad Debt'),
-        content: Form(
-          key: formKey,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Customer is making a payment on a previously written-off invoice.'),
-            const SizedBox(height: 16),
-            Text('Written off amount: ${formatMoney(group.badDebt)}'),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: payC,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(labelText: 'Amount Recovered ($curr)', border: const OutlineInputBorder()),
-              validator: (v) {
-                final val = double.tryParse(v ?? '');
-                if (val == null || val <= 0) return 'Invalid amount';
-                if (val > group.badDebt + 0.01) return 'Cannot exceed written off amount';
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              initialValue: method,
-              decoration: const InputDecoration(labelText: 'Payment Method', border: OutlineInputBorder()),
-              items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
-              onChanged: (v) { if (v != null) { method = v; } },
-            ),
-            const SizedBox(height: 12),
-            StatefulBuilder(builder: (ctx, setSt) => ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text('Date: ${DatabaseHelper.formatDateFromDt(recoveryDate)}'),
-              trailing: const Icon(Icons.calendar_month),
-              onTap: () async {
-                final p = await AppUI.pickDateWithCurrentTime(ctx, recoveryDate, lastDate: DateTime.now());
-                if (p != null) setSt(() => recoveryDate = p);
-              },
-            )),
-          ]),
-        ),
-        actions: [
-          TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () {
-              if (formKey.currentState!.validate()) {
-                final amt = double.parse(payC.text);
-                FocusManager.instance.primaryFocus?.unfocus();
-                Navigator.pop(ctx, {'amount': amt, 'method': method, 'date': DatabaseHelper.isoDate(recoveryDate)});
-              }
+    await AppUI.showFormDialog(
+      context,
+      title: 'Recover Bad Debt',
+      saveLabel: 'Record Recovery',
+      onSave: () async {
+        final amount = double.parse(payC.text);
+        final logId = await DatabaseHelper.recoverBadDebt(
+          group.items.first['id'] as int,
+          amount,
+          method,
+          paidAt: DatabaseHelper.isoDate(recoveryDate),
+          referenceNo: refC.text.trim(),
+        );
+        for (final f in stagedAttachments) {
+          try {
+            await DatabaseHelper.saveVerifiedAttachment(
+              entityType: 'payment_log',
+              entityId: logId,
+              originalName: f.name,
+              bytes: f.bytes,
+            );
+            attSaved++;
+          } catch (e) {
+            debugPrint('Failed to save bad debt recovery proof ${f.name}: $e');
+          }
+        }
+        saved = true;
+      },
+      children: [
+        StatefulBuilder(builder: (ctx, setSt) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Customer is making a payment on a previously written-off invoice.'),
+          const SizedBox(height: 12),
+          Text('Written off amount: ${formatMoney(group.badDebt)}', style: const TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 12),
+          AppUI.buildTextField(
+            controller: payC,
+            label: 'Amount Recovered ($curr)',
+            type: const TextInputType.numberWithOptions(decimal: true),
+            validator: (v) {
+              final val = double.tryParse(v ?? '');
+              if (val == null || val <= 0) return 'Invalid amount';
+              if (val > group.badDebt + 0.01) return 'Cannot exceed written off amount';
+              return null;
             },
-            child: const Text('Record Recovery'),
           ),
-        ],
-      ),
+          AppUI.buildMethodDateRow(
+            ctx,
+            method: method,
+            methodOptions: methodOptions,
+            onMethodChanged: (v) => setSt(() => method = v),
+            payDate: recoveryDate,
+            onDateChanged: (p) => setSt(() => recoveryDate = p),
+          ),
+          const SizedBox(height: 12),
+          AppUI.buildTextField(controller: refC, label: 'Ref / UTR / Cheque # (Opt.)'),
+          AppUI.buildStagedAttachmentsRow(
+            ctx,
+            attachments: stagedAttachments,
+            emptyLabel: 'Attach Payment Proof',
+            onAdd: () async {
+              final added = await AppUI.pickStagedAttachments();
+              if (added.isNotEmpty) setSt(() => stagedAttachments.addAll(added));
+            },
+            onRemove: (i) => setSt(() => stagedAttachments.removeAt(i)),
+          ),
+        ])),
+      ],
     );
 
-    AppUI.disposeAfterDialog([payC]);
-    if (result == null || !mounted) return;
-
-    final amount = result['amount'] as double;
-    final isFullyRecovered = amount >= group.badDebt - 0.01;
-
-    await DatabaseHelper.recoverBadDebt(
-        group.items.first['id'] as int,
-        amount,
-        result['method'] as String,
-        group.items.map((i) => i['id'] as int).toList(),
-        isFullyRecovered,
-        paidAt: result['date'] as String
-    );
-
-    if (!mounted) return;
+    AppUI.disposeAfterDialog([payC, refC]);
+    if (!saved || !mounted) return;
     _load();
-    messenger.showSnackBar(const SnackBar(content: Text('Bad debt recovery recorded successfully.')));
+    final attSuffix = attSaved > 0 ? ' ($attSaved proof${attSaved == 1 ? '' : 's'})' : '';
+    messenger.showSnackBar(SnackBar(content: Text('Bad debt recovery recorded successfully$attSuffix.')));
   }
 
   @override
@@ -14650,7 +16582,6 @@ class _InvoiceManagerScreenState extends State<InvoiceManagerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final appBarFg = Theme.of(context).appBarTheme.foregroundColor ?? Theme.of(context).colorScheme.onSurface;
     final isAP = _docType.contains('A/P') || _docType.toLowerCase().contains('purchase') || _docType.toLowerCase().contains('procurement') || _docType.toLowerCase().contains('vendor');
     final dropdownVal = isAP ? 'Purchase Docs (A/P)' : 'Sales Docs (A/R)';
 
@@ -14660,33 +16591,21 @@ class _InvoiceManagerScreenState extends State<InvoiceManagerScreen> {
       initialIndex: widget.initialIndex,
       child: Scaffold(
         appBar: AppBar(
-          titleSpacing: 0,
-          title: Padding(
-            padding: const EdgeInsets.only(left: 16.0),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: dropdownVal,
-                icon: Icon(Icons.arrow_drop_down, color: appBarFg),
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: appBarFg),
-                dropdownColor: Theme.of(context).cardColor,
-                selectedItemBuilder: (BuildContext context) {
-                  return ['Sales Docs (A/R)', 'Purchase Docs (A/P)'].map((String value) {
-                    return Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(value, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: appBarFg)),
-                    );
-                  }).toList();
-                },
-                items: const [
-                  DropdownMenuItem(value: 'Sales Docs (A/R)', child: Text('Sales Docs (A/R)')),
-                  DropdownMenuItem(value: 'Purchase Docs (A/P)', child: Text('Purchase Docs (A/P)')),
-                ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _docType = v);
-                },
+          centerTitle: false,
+          title: Text(isAP ? 'Purchase Docs' : 'Sales Docs', overflow: TextOverflow.ellipsis),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Center(
+                child: AppUI.arApToggle(
+                  context,
+                  isAP: isAP,
+                  compact: true,
+                  onChanged: (ap) => setState(() => _docType = ap ? 'Purchase Docs (A/P)' : 'Sales Docs (A/R)'),
+                ),
               ),
             ),
-          ),
+          ],
           bottom: AppUI.pillTabBar(
             context,
             isAP
@@ -14697,12 +16616,12 @@ class _InvoiceManagerScreenState extends State<InvoiceManagerScreen> {
         body: TabBarView(
           children: isAP
               ? const [
-                  PurchaseOrderDocumentsScreen(isTab: true),
-                  VendorBillDocumentsScreen(isTab: true),
+                  UniversalDocumentListScreen(kind: DocumentListKind.purchaseOrder, isTab: true),
+                  UniversalDocumentListScreen(kind: DocumentListKind.vendorBill, isTab: true),
                 ]
               : const [
-                  OrdersListScreen(isTab: true),
-                  FinalInvoicesScreen(isTab: true),
+                  UniversalDocumentListScreen(kind: DocumentListKind.proforma, isTab: true),
+                  UniversalDocumentListScreen(kind: DocumentListKind.finalInvoice, isTab: true),
                 ],
         ),
       ),
@@ -14710,68 +16629,107 @@ class _InvoiceManagerScreenState extends State<InvoiceManagerScreen> {
   }
 }
 
-// ========Final Invoices Screen========
+// ========Unified Document Center List Screen (A/R Proformas & Final Invoices <-> A/P POs & Vendor Bills)========
 
-class FinalInvoicesScreen extends StatefulWidget {
-  final bool isTab;
-  const FinalInvoicesScreen({super.key, this.isTab = false});
-  @override
-  State<FinalInvoicesScreen> createState() => _FinalInvoicesScreenState();
+enum DocumentListKind { proforma, finalInvoice, purchaseOrder, vendorBill }
+
+class _DocEntry {
+  final int id;
+  final String partyName;
+  final String docNumber;
+  final String refNumber;
+  final String dateText;
+  final String amountText;
+  final Color? statusColor;
+  final bool isCancelled;
+  final int attachmentCount;
+  final String entityType;
+  final IconData icon;
+  final String previewTitle;
+  final String shareFilename;
+  final String loadingMessage;
+  final Future<Uint8List> Function(String pageSize) buildPdf;
+
+  const _DocEntry({
+    required this.id,
+    required this.partyName,
+    required this.docNumber,
+    this.refNumber = '',
+    required this.dateText,
+    required this.amountText,
+    this.statusColor,
+    required this.isCancelled,
+    required this.attachmentCount,
+    required this.entityType,
+    required this.icon,
+    required this.previewTitle,
+    required this.shareFilename,
+    required this.loadingMessage,
+    required this.buildPdf,
+  });
 }
 
-class _FinalInvoicesScreenState extends State<FinalInvoicesScreen> {
-  List<RentalGroup> _invoices = [];
-  Map<int, int> _attachmentCounts = {};
+class UniversalDocumentListScreen extends StatefulWidget {
+  final DocumentListKind kind;
+  final bool isTab;
+  const UniversalDocumentListScreen({super.key, required this.kind, this.isTab = false});
+  @override
+  State<UniversalDocumentListScreen> createState() => _UniversalDocumentListScreenState();
+}
+
+class _UniversalDocumentListScreenState extends State<UniversalDocumentListScreen> {
+  List<_DocEntry> _entries = [];
   bool _isLoading = true;
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
-  String _filterMode = 'All Invoices';
+  late String _filterMode;
   String _sortMode = 'Date (Newest)';
 
   @override
-  void initState() { super.initState(); _load(); }
-
-  @override
-  void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
-
-  Future<void> _load() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
-    try {
-      final all = groupRentalsByInvoice(await DatabaseHelper.getAllRentals(search: _searchCtrl.text));
-      final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
-      List<RentalGroup> finals = all.where((g) => g.orderId != null && g.isFullyReturned).toList();
-
-      if (_filterMode == 'Settled / Paid') {
-        finals = finals.where((g) => !g.isCancelled && (g.isSettled || g.balance <= 0.01)).toList();
-      } else if (_filterMode == 'Unsettled / Due') {
-        finals = finals.where((g) => !g.isCancelled && !g.isSettled && g.balance > 0.01).toList();
-      } else if (_filterMode == 'Voided / Cancelled') {
-        finals = finals.where((g) => g.isCancelled).toList();
-      }
-
-      if (_sortMode == 'Date (Newest)') {
-        finals.sort((a, b) => (b.checkoutDate).compareTo(a.checkoutDate));
-      } else if (_sortMode == 'Date (Oldest)') {
-        finals.sort((a, b) => (a.checkoutDate).compareTo(b.checkoutDate));
-      } else if (_sortMode == 'Highest Amount') {
-        finals.sort((a, b) => b.grandTotal.compareTo(a.grandTotal));
-      } else if (_sortMode == 'Customer Name') {
-        finals.sort((a, b) => a.contractor.compareTo(b.contractor));
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _invoices = finals;
-        _attachmentCounts = attCounts;
-        _isLoading = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
+  void initState() {
+    super.initState();
+    _filterMode = _filterOptions.first;
+    _load();
   }
 
-  void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  String get _appBarTitle => switch (widget.kind) {
+    DocumentListKind.proforma => 'Proforma',
+    DocumentListKind.finalInvoice => 'Invoice',
+    DocumentListKind.purchaseOrder => 'Purchase Orders',
+    DocumentListKind.vendorBill => 'Vendor Bills',
+  };
+
+  String get _searchHint => switch (widget.kind) {
+    DocumentListKind.proforma => 'Search proforma, customer...',
+    DocumentListKind.finalInvoice => 'Search invoice, customer...',
+    DocumentListKind.purchaseOrder => 'Search PO number, supplier...',
+    DocumentListKind.vendorBill => 'Search bill number, supplier...',
+  };
+
+  List<String> get _filterOptions => switch (widget.kind) {
+    DocumentListKind.proforma => const ['All Orders', 'Invoices Only', 'Proformas Only', 'Voided / Cancelled'],
+    DocumentListKind.finalInvoice => const ['All Invoices', 'Settled / Paid', 'Unsettled / Due', 'Voided / Cancelled'],
+    DocumentListKind.purchaseOrder => const ['All POs', 'Pending Receipt', 'Cancelled'],
+    DocumentListKind.vendorBill => const ['All Bills', 'Settled / Paid', 'Unsettled / Due', 'Cancelled'],
+  };
+
+  List<String> get _sortOptions => (widget.kind == DocumentListKind.proforma || widget.kind == DocumentListKind.finalInvoice)
+      ? const ['Date (Newest)', 'Date (Oldest)', 'Highest Amount', 'Customer Name']
+      : const ['Date (Newest)', 'Date (Oldest)', 'Highest Amount', 'Supplier Name'];
+
+  String get _emptyMessage => switch (widget.kind) {
+    DocumentListKind.proforma => 'No proforma documents found.',
+    DocumentListKind.finalInvoice => 'No final invoices found.\nReturn rented items first.',
+    DocumentListKind.purchaseOrder => 'No purchase order documents found.',
+    DocumentListKind.vendorBill => 'No vendor bill documents found.',
+  };
 
   String _lastReturnDate(RentalGroup g) {
     DateTime? latest;
@@ -14786,158 +16744,228 @@ class _FinalInvoicesScreenState extends State<FinalInvoicesScreen> {
     return latest == null ? 'Pending' : DatabaseHelper.formatDateFromDt(latest);
   }
 
-  Future<void> _openPdf(int orderId, String docLabel, {bool share = false}) => AppUI.openPdfDocument(
-    context,
-    buildPdf: (size) => DatabaseHelper.generatePdfFinalInvoiceForOrder(orderId, pageSize: size),
-    previewTitle: 'Final Invoice Preview ($docLabel)',
-    shareFilename: 'final_invoice_order_$orderId.pdf',
-    loadingMessage: 'Generating Final Invoice PDF...',
-    share: share,
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppProvider.of(context);
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    return Scaffold(
-      appBar: widget.isTab ? null : AppBar(title: const Text('Invoice')),
-      body: Column(
-        children: [
-          _SearchBar(
-            controller: _searchCtrl,
-            hint: 'Search invoice, customer...',
-            onClear: () { _searchCtrl.clear(); _load(); },
-            onChanged: _onSearch,
-            filterValue: _filterMode,
-            filterOptions: const ['All Invoices', 'Settled / Paid', 'Unsettled / Due', 'Voided / Cancelled'],
-            onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
-            sortValue: _sortMode,
-            sortOptions: const ['Date (Newest)', 'Date (Oldest)', 'Highest Amount', 'Customer Name'],
-            onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
-          ),
-          SizedBox(height: s.gapSm),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _invoices.isEmpty
-                    ? const Center(child: Text('No final invoices found.\nReturn rented items first.', textAlign: TextAlign.center))
-                    : RefreshIndicator(
-                        onRefresh: _load,
-                        child: ListView.builder(
-                          padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20 + bottomInset),
-                          itemCount: _invoices.length,
-                          itemBuilder: (_, i) {
-                            final g = _invoices[i];
-                            final orderId = g.orderId!;
-                            final billed = g.grandTotal;
-                            final balance = g.balance;
-                            final name = g.contractor.isNotEmpty ? g.contractor : 'Walk-in Customer';
-                            final docNum = g.invoiceNumber.isNotEmpty ? g.invoiceNumber : 'Invoice #$orderId';
-                            final statusColor = balance > 0.01 ? Colors.orange : Colors.green;
-                            final attCount = _attachmentCounts[orderId] ?? 0;
-
-                            return AppUI.documentCard(
-                              context,
-                              icon: Icons.request_quote,
-                              partyName: name,
-                              docNumber: docNum,
-                              refNumber: g.proformaNumber,
-                              dateText: 'Out: ${DatabaseHelper.formatDateString(g.checkoutDate)}  |  In: ${_lastReturnDate(g)}',
-                              amountText: 'Billed: ${formatMoney(billed, decimals: 0)}  |  ${balance > 0.01 ? 'Due' : balance < -0.01 ? 'Refund' : 'Settled'}: ${formatMoney(balance, decimals: 0, absolute: true)}',
-                              amountColor: statusColor,
-                              statusColor: statusColor,
-                              isCancelled: g.isCancelled,
-                              attachmentCount: attCount,
-                              onPdf: () => _openPdf(orderId, docNum),
-                              onShare: () => _openPdf(orderId, docNum, share: true),
-                              onAttachments: () async {
-                                await AttachmentSheet.show(context, entityType: 'order', entityId: orderId, title: 'Attachments - $docNum');
-                                _load();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ========Purchase Order Documents Screen (A/P Document Mirror for Proforma)========
-class PurchaseOrderDocumentsScreen extends StatefulWidget {
-  final bool isTab;
-  const PurchaseOrderDocumentsScreen({super.key, this.isTab = false});
-  @override
-  State<PurchaseOrderDocumentsScreen> createState() => _PurchaseOrderDocumentsScreenState();
-}
-
-class _PurchaseOrderDocumentsScreenState extends State<PurchaseOrderDocumentsScreen> {
-  List<Map<String, dynamic>> _pos = [];
-  Map<int, int> _attachmentCounts = {};
-  bool _isLoading = true;
-  final _searchCtrl = TextEditingController();
-  Timer? _debounce;
-  String _filterMode = 'All POs';
-  String _sortMode = 'Date (Newest)';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    _debounce?.cancel();
-    super.dispose();
-  }
-
   Future<void> _load() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
     try {
-      final data = await DatabaseHelper.getPurchaseOrders(isReceived: false);
-      final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('purchase_order');
-      List<Map<String, dynamic>> filtered = List.from(data);
-
       final q = _searchCtrl.text.trim().toLowerCase();
-      if (q.isNotEmpty) {
-        filtered = filtered.where((p) =>
+      final List<_DocEntry> entries = [];
+
+      if (widget.kind == DocumentListKind.proforma) {
+        final data = await DatabaseHelper.getOrders();
+        final groups = groupRentalsByInvoice(await DatabaseHelper.getAllRentals());
+        final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
+        final groupMap = <int, RentalGroup>{for (final g in groups) if (g.orderId != null) g.orderId!: g};
+
+        List<Map<String, dynamic>> filtered = List.from(data);
+        if (q.isNotEmpty) {
+          filtered = filtered.where((o) =>
+            (o['customerName']?.toString().toLowerCase() ?? '').contains(q) ||
+            (o['proformaNumber']?.toString().toLowerCase() ?? '').contains(q) ||
+            (o['invoiceNumber']?.toString().toLowerCase() ?? '').contains(q) ||
+            (o['customerRefNo']?.toString().toLowerCase() ?? '').contains(q),
+          ).toList();
+        }
+        bool isOrderVoided(Map<String, dynamic> o) =>
+            (o['voidedAt'] as String? ?? '').isNotEmpty || (groupMap[o['id'] as int]?.isCancelled ?? false);
+
+        if (_filterMode == 'Invoices Only') {
+          filtered = filtered.where((o) => (o['invoiceNumber'] as String? ?? '').isNotEmpty).toList();
+        } else if (_filterMode == 'Proformas Only') {
+          filtered = filtered.where((o) => (o['proformaNumber'] as String? ?? '').isNotEmpty && (o['invoiceNumber'] as String? ?? '').isEmpty && !isOrderVoided(o)).toList();
+        } else if (_filterMode == 'Voided / Cancelled') {
+          filtered = filtered.where(isOrderVoided).toList();
+        }
+
+        if (_sortMode == 'Date (Newest)') {
+          filtered.sort((a, b) => (b['createdDate'] ?? '').toString().compareTo((a['createdDate'] ?? '').toString()));
+        } else if (_sortMode == 'Date (Oldest)') {
+          filtered.sort((a, b) => (a['createdDate'] ?? '').toString().compareTo((b['createdDate'] ?? '').toString()));
+        } else if (_sortMode == 'Highest Amount') {
+          filtered.sort((a, b) => (groupMap[b['id'] as int]?.grandTotal ?? 0.0).compareTo(groupMap[a['id'] as int]?.grandTotal ?? 0.0));
+        } else if (_sortMode == 'Customer Name') {
+          filtered.sort((a, b) => (a['customerName'] ?? '').toString().compareTo((b['customerName'] ?? '').toString()));
+        }
+
+        for (final o in filtered) {
+          final orderId = o['id'] as int;
+          final group = groupMap[orderId];
+          final name = (o['customerName'] as String? ?? '').isNotEmpty ? o['customerName'] as String : 'Walk-in Customer';
+          final docNum = (o['proformaNumber'] as String? ?? '').isNotEmpty ? o['proformaNumber'] as String : 'ORD-#$orderId';
+          final custRef = (o['customerRefNo'] as String? ?? '').trim();
+          final isCancelled = (o['voidedAt'] as String? ?? '').isNotEmpty || (group?.isCancelled ?? false);
+          final estTotal = group?.grandTotal ?? 0.0;
+          entries.add(_DocEntry(
+            id: orderId,
+            partyName: name,
+            docNumber: docNum,
+            refNumber: custRef.isNotEmpty ? 'PO: $custRef' : '',
+            dateText: 'Order Date: ${DatabaseHelper.formatDateString(o['createdDate'] as String? ?? '')}',
+            amountText: 'Est. Total: ${formatMoney(estTotal, decimals: 0)}',
+            isCancelled: isCancelled,
+            attachmentCount: attCounts[orderId] ?? 0,
+            entityType: 'order',
+            icon: Icons.receipt_long,
+            previewTitle: 'Proforma Preview ($docNum)',
+            shareFilename: 'proforma_order_$orderId.pdf',
+            loadingMessage: 'Generating Proforma PDF...',
+            buildPdf: (size) => DatabaseHelper.generatePdfProformaForOrder(orderId, pageSize: size),
+          ));
+        }
+      } else if (widget.kind == DocumentListKind.finalInvoice) {
+        final all = groupRentalsByInvoice(await DatabaseHelper.getAllRentals(search: _searchCtrl.text));
+        final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
+        List<RentalGroup> finals = all.where((g) => g.orderId != null && g.isFullyReturned).toList();
+
+        if (_filterMode == 'Settled / Paid') {
+          finals = finals.where((g) => !g.isCancelled && (g.isSettled || g.balance.abs() <= 0.01)).toList();
+        } else if (_filterMode == 'Unsettled / Due') {
+          finals = finals.where((g) => !g.isCancelled && !g.isSettled && g.balance.abs() > 0.01).toList();
+        } else if (_filterMode == 'Voided / Cancelled') {
+          finals = finals.where((g) => g.isCancelled).toList();
+        }
+
+        if (_sortMode == 'Date (Newest)') {
+          finals.sort((a, b) => b.checkoutDate.compareTo(a.checkoutDate));
+        } else if (_sortMode == 'Date (Oldest)') {
+          finals.sort((a, b) => a.checkoutDate.compareTo(b.checkoutDate));
+        } else if (_sortMode == 'Highest Amount') {
+          finals.sort((a, b) => b.grandTotal.compareTo(a.grandTotal));
+        } else if (_sortMode == 'Customer Name') {
+          finals.sort((a, b) => a.contractor.compareTo(b.contractor));
+        }
+
+        for (final g in finals) {
+          final orderId = g.orderId!;
+          final billed = g.grandTotal;
+          final balance = g.balance;
+          final name = g.contractor.isNotEmpty ? g.contractor : 'Walk-in Customer';
+          final docNum = g.invoiceNumber.isNotEmpty ? g.invoiceNumber : 'Invoice #$orderId';
+          final statusColor = balance.abs() > 0.01 ? Colors.orange : Colors.green;
+          final invRefs = [
+            if (g.proformaNumber.isNotEmpty) g.proformaNumber,
+            if (g.customerRefNo.isNotEmpty) 'PO: ${g.customerRefNo}',
+          ].join(' • ');
+          entries.add(_DocEntry(
+            id: orderId,
+            partyName: name,
+            docNumber: docNum,
+            refNumber: invRefs,
+            dateText: 'Out: ${DatabaseHelper.formatDateString(g.checkoutDate)}  |  In: ${_lastReturnDate(g)}',
+            amountText: 'Billed: ${formatMoney(billed, decimals: 0)}  |  ${balance > 0.01 ? 'Due' : balance < -0.01 ? 'Refund' : 'Settled'}: ${formatMoney(balance, decimals: 0, absolute: true)}',
+            statusColor: statusColor,
+            isCancelled: g.isCancelled,
+            attachmentCount: attCounts[orderId] ?? 0,
+            entityType: 'order',
+            icon: Icons.request_quote,
+            previewTitle: 'Final Invoice Preview ($docNum)',
+            shareFilename: 'final_invoice_order_$orderId.pdf',
+            loadingMessage: 'Generating Final Invoice PDF...',
+            buildPdf: (size) => DatabaseHelper.generatePdfFinalInvoiceForOrder(orderId, pageSize: size),
+          ));
+        }
+      } else {
+        final isVendorBill = widget.kind == DocumentListKind.vendorBill;
+        final data = await DatabaseHelper.getPurchaseOrders(isReceived: isVendorBill);
+        final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('purchase_order');
+        List<Map<String, dynamic>> filtered = List.from(data);
+
+        if (q.isNotEmpty) {
+          filtered = filtered.where((p) =>
             (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
-            (p['poNumber']?.toString().toLowerCase() ?? '').contains(q)
-        ).toList();
-      }
+            (p['poNumber']?.toString().toLowerCase() ?? '').contains(q) ||
+            (p['billNumber']?.toString().toLowerCase() ?? '').contains(q),
+          ).toList();
+        }
 
-      if (_filterMode == 'Pending Receipt') {
-        filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 0).toList();
-      } else if (_filterMode == 'Cancelled') {
-        filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
-      }
+        if (!isVendorBill) {
+          if (_filterMode == 'Pending Receipt') {
+            filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 0).toList();
+          } else if (_filterMode == 'Cancelled') {
+            filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
+          }
+        } else {
+          if (_filterMode == 'Settled / Paid') {
+            filtered = filtered.where((p) {
+              final gt = (p['grandTotal'] as num?)?.toDouble() ?? 0.0;
+              final ap = (p['amountPaid'] as num?)?.toDouble() ?? 0.0;
+              return (gt - ap).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0;
+            }).toList();
+          } else if (_filterMode == 'Unsettled / Due') {
+            filtered = filtered.where((p) {
+              final gt = (p['grandTotal'] as num?)?.toDouble() ?? 0.0;
+              final ap = (p['amountPaid'] as num?)?.toDouble() ?? 0.0;
+              return (gt - ap).abs() > 0.01 && (p['isCancelled'] as int? ?? 0) == 0;
+            }).toList();
+          } else if (_filterMode == 'Cancelled') {
+            filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
+          }
+        }
 
-      if (_sortMode == 'Date (Newest)') {
-        filtered.sort((a, b) => (b['orderDate'] ?? '').toString().compareTo((a['orderDate'] ?? '').toString()));
-      } else if (_sortMode == 'Date (Oldest)') {
-        filtered.sort((a, b) => (a['orderDate'] ?? '').toString().compareTo((b['orderDate'] ?? '').toString()));
-      } else if (_sortMode == 'Supplier Name') {
-        filtered.sort((a, b) => (a['supplierName'] ?? '').toString().compareTo((b['supplierName'] ?? '').toString()));
-      } else if (_sortMode == 'Highest Amount') {
-        filtered.sort((a, b) {
-          final gtA = (a['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final gtB = (b['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          return gtB.compareTo(gtA);
-        });
+        String effectivePoDate(Map<String, dynamic> po) {
+          final rec = (po['receivedDate'] as String? ?? '').trim();
+          return (isVendorBill && rec.isNotEmpty) ? rec : (po['orderDate'] ?? '').toString();
+        }
+        if (_sortMode == 'Date (Newest)') {
+          filtered.sort((a, b) => effectivePoDate(b).compareTo(effectivePoDate(a)));
+        } else if (_sortMode == 'Date (Oldest)') {
+          filtered.sort((a, b) => effectivePoDate(a).compareTo(effectivePoDate(b)));
+        } else if (_sortMode == 'Supplier Name') {
+          filtered.sort((a, b) => (a['supplierName'] ?? '').toString().compareTo((b['supplierName'] ?? '').toString()));
+        } else if (_sortMode == 'Highest Amount') {
+          filtered.sort((a, b) {
+            final gtA = (a['grandTotal'] as num?)?.toDouble() ?? 0.0;
+            final gtB = (b['grandTotal'] as num?)?.toDouble() ?? 0.0;
+            return gtB.compareTo(gtA);
+          });
+        }
+
+        for (final po in filtered) {
+          final poId = po['id'] as int;
+          final name = (po['supplierName'] as String? ?? '').isNotEmpty ? po['supplierName'] as String : 'Unknown Vendor';
+          final poNum = po['poNumber'] as String? ?? '';
+          final rawBillNum = po['billNumber'] as String? ?? '';
+          final docNum = isVendorBill
+              ? (rawBillNum.isNotEmpty ? rawBillNum : (poNum.isNotEmpty ? poNum : 'BILL-#$poId'))
+              : (poNum.isNotEmpty ? poNum : 'PO-#$poId');
+          final refNum = (isVendorBill && rawBillNum.isNotEmpty && poNum.isNotEmpty && rawBillNum != poNum) ? poNum : '';
+          final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
+          final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+          final bal = gt - ap;
+          final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
+          final statusColor = isVendorBill ? (bal.abs() > 0.01 ? Colors.orange : Colors.green) : null;
+          final rawDate = isVendorBill && (po['receivedDate'] as String? ?? '').isNotEmpty
+              ? po['receivedDate'] as String
+              : po['orderDate'] as String?;
+
+          entries.add(_DocEntry(
+            id: poId,
+            partyName: name,
+            docNumber: docNum,
+            refNumber: refNum,
+            dateText: isVendorBill ? 'Date: ${DatabaseHelper.formatDateString(rawDate)}' : 'Order Date: ${DatabaseHelper.formatDateString(rawDate)}',
+            amountText: isVendorBill
+                ? 'Billed: ${formatMoney(gt, decimals: 0)}  |  ${bal > 0.01 ? 'Due' : bal < -0.01 ? 'Overpaid' : 'Settled'}: ${formatMoney(bal, decimals: 0, absolute: true)}'
+                : 'Total Billed: ${formatMoney(gt, decimals: 0)}',
+            statusColor: statusColor,
+            isCancelled: isCancelled,
+            attachmentCount: attCounts[poId] ?? 0,
+            entityType: 'purchase_order',
+            icon: isVendorBill ? Icons.receipt_long : Icons.shopping_bag_outlined,
+            previewTitle: isVendorBill ? 'Vendor Bill Preview ($docNum)' : 'PO Preview ($docNum)',
+            shareFilename: isVendorBill ? 'vendor_bill_$docNum.pdf' : 'purchase_order_$docNum.pdf',
+            loadingMessage: isVendorBill ? 'Generating Vendor Bill PDF...' : 'Generating PO PDF...',
+            buildPdf: (size) => DatabaseHelper.generatePdfPurchaseOrder(poId, isVendorBill: isVendorBill, pageSize: size),
+          ));
+        }
       }
 
       if (!mounted) return;
       setState(() {
-        _pos = filtered;
-        _attachmentCounts = attCounts;
+        _entries = entries;
         _isLoading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
   }
@@ -14947,255 +16975,69 @@ class _PurchaseOrderDocumentsScreenState extends State<PurchaseOrderDocumentsScr
     _debounce = Timer(const Duration(milliseconds: 300), _load);
   }
 
-  Future<void> _openPdf(Map<String, dynamic> po, {bool share = false}) {
-    final poId = po['id'] as int;
-    return AppUI.openPdfDocument(
-      context,
-      buildPdf: (size) => DatabaseHelper.generatePdfPurchaseOrder(poId, isVendorBill: false, pageSize: size),
-      previewTitle: 'PO Preview (${po['poNumber'] ?? '#$poId'})',
-      shareFilename: 'purchase_order_${po['poNumber'] ?? poId}.pdf',
-      loadingMessage: 'Generating PO PDF...',
-      share: share,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return Scaffold(
-      appBar: widget.isTab ? null : AppBar(title: const Text('Purchase Orders')),
+      appBar: widget.isTab ? null : AppBar(title: Text(_appBarTitle)),
       body: Column(
         children: [
           _SearchBar(
             controller: _searchCtrl,
-            hint: 'Search PO number, supplier...',
+            hint: _searchHint,
             onClear: () { _searchCtrl.clear(); _load(); },
             onChanged: _onSearch,
             filterValue: _filterMode,
-            filterOptions: const ['All POs', 'Pending Receipt', 'Cancelled'],
+            filterOptions: _filterOptions,
             onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
             sortValue: _sortMode,
-            sortOptions: const ['Date (Newest)', 'Date (Oldest)', 'Highest Amount', 'Supplier Name'],
+            sortOptions: _sortOptions,
             onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
           ),
           SizedBox(height: s.gapSm),
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : _pos.isEmpty
-                    ? const Center(child: Text('No purchase order documents found.'))
+                : _entries.isEmpty
+                    ? Center(child: Text(_emptyMessage, textAlign: TextAlign.center))
                     : RefreshIndicator(
                         onRefresh: _load,
                         child: ListView.builder(
                           padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20 + bottomInset),
-                          itemCount: _pos.length,
+                          itemCount: _entries.length,
                           itemBuilder: (_, i) {
-                            final po = _pos[i];
-                            final poId = po['id'] as int;
-                            final name = (po['supplierName'] as String? ?? '').isNotEmpty ? po['supplierName'] as String : 'Unknown Vendor';
-                            final poNum = (po['poNumber'] as String? ?? '').isNotEmpty ? po['poNumber'] as String : 'PO-#$poId';
-                            final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-                            final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-                            final attCount = _attachmentCounts[poId] ?? 0;
-
+                            final e = _entries[i];
                             return AppUI.documentCard(
                               context,
-                              icon: Icons.shopping_bag_outlined,
-                              partyName: name,
-                              docNumber: poNum,
-                              dateText: 'Order Date: ${DatabaseHelper.formatDateString(po['orderDate'] as String?)}',
-                              amountText: 'Total Billed: ${formatMoney(gt, decimals: 0)}',
-                              isCancelled: isCancelled,
-                              attachmentCount: attCount,
-                              onPdf: () => _openPdf(po),
-                              onShare: () => _openPdf(po, share: true),
+                              icon: e.icon,
+                              partyName: e.partyName,
+                              docNumber: e.docNumber,
+                              refNumber: e.refNumber,
+                              dateText: e.dateText,
+                              amountText: e.amountText,
+                              amountColor: e.statusColor,
+                              statusColor: e.statusColor,
+                              isCancelled: e.isCancelled,
+                              attachmentCount: e.attachmentCount,
+                              onPdf: () => AppUI.openPdfDocument(
+                                context,
+                                buildPdf: e.buildPdf,
+                                previewTitle: e.previewTitle,
+                                shareFilename: e.shareFilename,
+                                loadingMessage: e.loadingMessage,
+                              ),
+                              onShare: () => AppUI.openPdfDocument(
+                                context,
+                                buildPdf: e.buildPdf,
+                                previewTitle: e.previewTitle,
+                                shareFilename: e.shareFilename,
+                                loadingMessage: e.loadingMessage,
+                                share: true,
+                              ),
                               onAttachments: () async {
-                                await AttachmentSheet.show(context, entityType: 'purchase_order', entityId: poId, title: 'Attachments - $poNum');
-                                _load();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ========Vendor Bill Documents Screen (A/P Document Mirror for Final Invoice)========
-class VendorBillDocumentsScreen extends StatefulWidget {
-  final bool isTab;
-  const VendorBillDocumentsScreen({super.key, this.isTab = false});
-  @override
-  State<VendorBillDocumentsScreen> createState() => _VendorBillDocumentsScreenState();
-}
-
-class _VendorBillDocumentsScreenState extends State<VendorBillDocumentsScreen> {
-  List<Map<String, dynamic>> _bills = [];
-  Map<int, int> _attachmentCounts = {};
-  bool _isLoading = true;
-  final _searchCtrl = TextEditingController();
-  Timer? _debounce;
-  String _filterMode = 'All Bills';
-  String _sortMode = 'Date (Newest)';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    _debounce?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
-    try {
-      final data = await DatabaseHelper.getPurchaseOrders(isReceived: true);
-      final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('purchase_order');
-      List<Map<String, dynamic>> filtered = List.from(data);
-
-      final q = _searchCtrl.text.trim().toLowerCase();
-      if (q.isNotEmpty) {
-        filtered = filtered.where((p) =>
-            (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
-            (p['billNumber']?.toString().toLowerCase() ?? '').contains(q) ||
-            (p['poNumber']?.toString().toLowerCase() ?? '').contains(q)
-        ).toList();
-      }
-
-      if (_filterMode == 'Settled / Paid') {
-        filtered = filtered.where((p) {
-          final gt = (p['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final ap = (p['amountPaid'] as num?)?.toDouble() ?? 0.0;
-          return (gt - ap) <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0;
-        }).toList();
-      } else if (_filterMode == 'Unsettled / Due') {
-        filtered = filtered.where((p) {
-          final gt = (p['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final ap = (p['amountPaid'] as num?)?.toDouble() ?? 0.0;
-          return (gt - ap) > 0.01 && (p['isCancelled'] as int? ?? 0) == 0;
-        }).toList();
-      } else if (_filterMode == 'Cancelled') {
-        filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
-      }
-
-      if (_sortMode == 'Date (Newest)') {
-        filtered.sort((a, b) => (b['orderDate'] ?? '').toString().compareTo((a['orderDate'] ?? '').toString()));
-      } else if (_sortMode == 'Date (Oldest)') {
-        filtered.sort((a, b) => (a['orderDate'] ?? '').toString().compareTo((b['orderDate'] ?? '').toString()));
-      } else if (_sortMode == 'Supplier Name') {
-        filtered.sort((a, b) => (a['supplierName'] ?? '').toString().compareTo((b['supplierName'] ?? '').toString()));
-      } else if (_sortMode == 'Highest Amount') {
-        filtered.sort((a, b) {
-          final gtA = (a['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final gtB = (b['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          return gtB.compareTo(gtA);
-        });
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _bills = filtered;
-        _attachmentCounts = attCounts;
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  void _onSearch(String _) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 300), _load);
-  }
-
-  Future<void> _openPdf(Map<String, dynamic> bill, {bool share = false}) {
-    final poId = bill['id'] as int;
-    return AppUI.openPdfDocument(
-      context,
-      buildPdf: (size) => DatabaseHelper.generatePdfPurchaseOrder(poId, isVendorBill: true, pageSize: size),
-      previewTitle: 'Vendor Bill Preview (${bill['billNumber'] ?? bill['poNumber'] ?? '#$poId'})',
-      shareFilename: 'vendor_bill_${bill['billNumber'] ?? bill['poNumber'] ?? poId}.pdf',
-      loadingMessage: 'Generating Vendor Bill PDF...',
-      share: share,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppProvider.of(context);
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-
-    return Scaffold(
-      appBar: widget.isTab ? null : AppBar(title: const Text('Vendor Bills')),
-      body: Column(
-        children: [
-          _SearchBar(
-            controller: _searchCtrl,
-            hint: 'Search bill number, supplier...',
-            onClear: () { _searchCtrl.clear(); _load(); },
-            onChanged: _onSearch,
-            filterValue: _filterMode,
-            filterOptions: const ['All Bills', 'Settled / Paid', 'Unsettled / Due', 'Cancelled'],
-            onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
-            sortValue: _sortMode,
-            sortOptions: const ['Date (Newest)', 'Date (Oldest)', 'Highest Amount', 'Supplier Name'],
-            onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
-          ),
-          SizedBox(height: s.gapSm),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _bills.isEmpty
-                    ? const Center(child: Text('No vendor bill documents found.'))
-                    : RefreshIndicator(
-                        onRefresh: _load,
-                        child: ListView.builder(
-                          padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20 + bottomInset),
-                          itemCount: _bills.length,
-                          itemBuilder: (_, i) {
-                            final bill = _bills[i];
-                            final poId = bill['id'] as int;
-                            final name = (bill['supplierName'] as String? ?? '').isNotEmpty ? bill['supplierName'] as String : 'Unknown Vendor';
-                            final poNum = bill['poNumber'] as String? ?? '';
-                            final rawBillNum = bill['billNumber'] as String? ?? '';
-                            final billNum = rawBillNum.isNotEmpty
-                                ? rawBillNum
-                                : (poNum.isNotEmpty ? poNum : 'BILL-#$poId');
-                            final refNum = (rawBillNum.isNotEmpty && poNum.isNotEmpty && rawBillNum != poNum) ? poNum : '';
-                            final gt = (bill['grandTotal'] as num?)?.toDouble() ?? 0.0;
-                            final ap = (bill['amountPaid'] as num?)?.toDouble() ?? 0.0;
-                            final bal = gt - ap;
-                            final isCancelled = (bill['isCancelled'] as int? ?? 0) == 1;
-                            final statusColor = bal > 0.01 ? Colors.orange : Colors.green;
-                            final attCount = _attachmentCounts[poId] ?? 0;
-
-                            return AppUI.documentCard(
-                              context,
-                              icon: Icons.receipt_long,
-                              partyName: name,
-                              docNumber: billNum,
-                              refNumber: refNum,
-                              dateText: 'Date: ${DatabaseHelper.formatDateString((bill['receivedDate'] as String? ?? '').isNotEmpty ? bill['receivedDate'] as String : bill['orderDate'] as String?)}',
-                              amountText: 'Billed: ${formatMoney(gt, decimals: 0)}  |  ${bal > 0.01 ? 'Due' : bal < -0.01 ? 'Overpaid' : 'Settled'}: ${formatMoney(bal, decimals: 0, absolute: true)}',
-                              amountColor: statusColor,
-                              statusColor: statusColor,
-                              isCancelled: isCancelled,
-                              attachmentCount: attCount,
-                              onPdf: () => _openPdf(bill),
-                              onShare: () => _openPdf(bill, share: true),
-                              onAttachments: () async {
-                                await AttachmentSheet.show(context, entityType: 'purchase_order', entityId: poId, title: 'Attachments - $billNum');
+                                await AttachmentSheet.show(context, entityType: e.entityType, entityId: e.id, title: 'Attachments - ${e.docNumber}');
                                 _load();
                               },
                             );
@@ -15240,18 +17082,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _rebuild() { if (mounted) setState(() {}); }
 
-  // Unified selection dialog to replace repetitive list builders
-  void _showSelectionDialog({required String title, required String currentVal, required List<Map<String, String>> items, required Function(String) onSelect}) {
-    showDialog(context: context, builder: (ctx) => SimpleDialog(
-      title: Text(title),
-      children: items.map((o) => ListTile(
-        title: Text(o['title']!), subtitle: o['sub'] != null ? Text(o['sub']!) : null,
-        trailing: currentVal == o['val'] ? Icon(Icons.check, color: Theme.of(ctx).colorScheme.primary) : null,
-        onTap: () { onSelect(o['val']!); Navigator.pop(ctx); },
-      )).toList(),
-    ));
-  }
-
   Future<void> _changeAppIcon(String iconKey) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -15265,112 +17095,110 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  void _showCustomerPrefixDialog() {
+  void _showPartyPrefixDialog({required String partyType}) {
     final s = appSettingsNotifier;
-    final prefixC = TextEditingController(text: s.customerPrefix);
-    final seqC = TextEditingController(text: s.customerSequence.toString());
-    showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Customer IDs'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('Auto-generate IDs for customers (e.g. C0001)'),
-        const SizedBox(height: 16),
-        TextField(controller: prefixC, decoration: const InputDecoration(labelText: 'Prefix', border: OutlineInputBorder(), isDense: true, helperText: 'e.g., C, CUST'), maxLength: 5),
-        const SizedBox(height: 12),
-        TextField(controller: seqC, decoration: const InputDecoration(labelText: 'Next Sequence No.', border: OutlineInputBorder(), isDense: true, helperText: 'Starts at 1'), keyboardType: TextInputType.number),
-      ]),
-      actions: [
-        TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Cancel')),
-        ElevatedButton(onPressed: () {
-          s.setCustomerPrefix(prefixC.text.trim().isEmpty ? 'C' : prefixC.text.trim());
-          s.setCustomerSequence(int.tryParse(seqC.text) ?? 1);
-          FocusManager.instance.primaryFocus?.unfocus();
-          Navigator.pop(ctx);
-        }, child: const Text('Save'))
-      ],
-    )).then((_) => AppUI.disposeAfterDialog([prefixC, seqC]));
-  }
+    final isCustomer = partyType == 'Customer';
+    final defaultPrefix = isCustomer ? 'C' : 'S';
+    final prefixC = TextEditingController(text: isCustomer ? s.customerPrefix : s.supplierPrefix);
+    final seqC = TextEditingController(text: (isCustomer ? s.customerSequence : s.supplierSequence).toString());
 
-  void _showSupplierPrefixDialog() {
-    final s = appSettingsNotifier;
-    final prefixC = TextEditingController(text: s.supplierPrefix);
-    final seqC = TextEditingController(text: s.supplierSequence.toString());
-    showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Supplier IDs'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('Auto-generate IDs for suppliers (e.g. V0001)'),
-        const SizedBox(height: 16),
-        TextField(controller: prefixC, decoration: const InputDecoration(labelText: 'Prefix', border: OutlineInputBorder(), isDense: true, helperText: 'e.g., V, VEN, S'), maxLength: 5),
-        const SizedBox(height: 12),
-        TextField(controller: seqC, decoration: const InputDecoration(labelText: 'Next Sequence No.', border: OutlineInputBorder(), isDense: true, helperText: 'Starts at 1'), keyboardType: TextInputType.number),
-      ]),
-      actions: [
-        TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Cancel')),
-        ElevatedButton(onPressed: () {
-          s.setSupplierPrefix(prefixC.text.trim().isEmpty ? 'S' : prefixC.text.trim());
-          s.setSupplierSequence(int.tryParse(seqC.text) ?? 1);
-          FocusManager.instance.primaryFocus?.unfocus();
-          Navigator.pop(ctx);
-        }, child: const Text('Save'))
+    AppUI.showFormDialog(
+      context,
+      title: '$partyType IDs',
+      onSave: () async {
+        final newPrefix = prefixC.text.trim().isEmpty ? defaultPrefix : prefixC.text.trim();
+        final newSeq = int.tryParse(seqC.text) ?? 1;
+        if (isCustomer) {
+          await s.setCustomerPrefix(newPrefix);
+          await s.setCustomerSequence(newSeq);
+        } else {
+          await s.setSupplierPrefix(newPrefix);
+          await s.setSupplierSequence(newSeq);
+        }
+      },
+      children: [
+        Text('Auto-generate IDs for ${partyType.toLowerCase()}s (e.g. ${defaultPrefix}0001)'),
+        const SizedBox(height: 14),
+        TextFormField(
+          controller: prefixC,
+          decoration: AppUI.inputDecoration('Prefix').copyWith(helperText: isCustomer ? 'e.g., C, CUST' : 'e.g., V, VEN, S'),
+          maxLength: 5,
+        ),
+        const SizedBox(height: 10),
+        AppUI.buildTextField(
+          controller: seqC,
+          label: 'Next Sequence No.',
+          type: TextInputType.number,
+          validator: (v) { final n = int.tryParse(v?.trim() ?? ''); return (n == null || n < 1) ? 'Enter >= 1' : null; },
+        ),
       ],
-    )).then((_) => AppUI.disposeAfterDialog([prefixC, seqC]));
+    ).then((_) => AppUI.disposeAfterDialog([prefixC, seqC]));
   }
 
   void _showOverdueDaysDialog() {
     final s = appSettingsNotifier;
     final ctrl = TextEditingController(text: s.overdueDays.toString());
-    showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Overdue Threshold'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text('Rentals older than this many days will be flagged as overdue.', style: TextStyle(fontSize: 13, color: Theme.of(ctx).textTheme.bodySmall?.color)),
-        const SizedBox(height: 16),
-        TextField(controller: ctrl, autofocus: true, keyboardType: TextInputType.number, textAlign: TextAlign.center, decoration: const InputDecoration(border: OutlineInputBorder(), suffixText: 'days', isDense: true)),
-      ]),
-      actions: [
-        TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Cancel')),
-        ElevatedButton(onPressed: () { final n = int.tryParse(ctrl.text); if (n != null && n > 0) s.setOverdueDays(n); FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Save')),
+    AppUI.showFormDialog(
+      context,
+      title: 'Overdue Threshold',
+      onSave: () async {
+        final n = int.tryParse(ctrl.text.trim());
+        if (n != null && n > 0) await s.setOverdueDays(n);
+      },
+      children: [
+        Text('Rentals older than this many days will be flagged as overdue.', style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color)),
+        const SizedBox(height: 14),
+        TextFormField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          textAlign: TextAlign.center,
+          decoration: AppUI.inputDecoration('Threshold').copyWith(suffixText: 'days'),
+          validator: (v) { final n = int.tryParse(v?.trim() ?? ''); return (n == null || n <= 0) ? 'Enter > 0' : null; },
+        ),
       ],
-    )).then((_) => AppUI.disposeAfterDialog([ctrl]));
+    ).then((_) => AppUI.disposeAfterDialog([ctrl]));
   }
 
   void _showPaymentToleranceDialog() {
     final s = appSettingsNotifier;
     final ctrl = TextEditingController(text: s.paymentTolerance == s.paymentTolerance.roundToDouble() ? s.paymentTolerance.toStringAsFixed(0) : s.paymentTolerance.toStringAsFixed(2));
-    showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Underpayment Tolerance'),
-      content: StatefulBuilder(builder: (dCtx, setSt) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Auto-clear small shortfalls (up to this amount) as a round-off settlement discount when closing an invoice or PO.', style: TextStyle(fontSize: 13, color: Theme.of(dCtx).textTheme.bodySmall?.color)),
-        const SizedBox(height: 12),
-        Wrap(spacing: 6, runSpacing: 4, children: [
-          for (final preset in const [0.0, 5.0, 10.0, 50.0])
-            ActionChip(
-              label: Text(preset == 0 ? 'Off (0)' : formatMoney(preset, decimals: 0), style: const TextStyle(fontSize: 12)),
-              padding: EdgeInsets.zero,
-              onPressed: () { ctrl.text = preset.toStringAsFixed(0); setSt(() {}); },
-            ),
-        ]),
-        const SizedBox(height: 12),
-        TextField(
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          textAlign: TextAlign.center,
-          decoration: InputDecoration(border: const OutlineInputBorder(), prefixText: '$curr ', labelText: 'Max Shortfall', isDense: true),
-        ),
-      ])),
-      actions: [
-        TextButton(onPressed: () { FocusManager.instance.primaryFocus?.unfocus(); Navigator.pop(ctx); }, child: const Text('Cancel')),
-        ElevatedButton(onPressed: () {
-          final v = double.tryParse(ctrl.text.trim());
-          if (v != null && v >= 0) s.setPaymentTolerance(v);
-          FocusManager.instance.primaryFocus?.unfocus();
-          Navigator.pop(ctx);
-        }, child: const Text('Save')),
+    AppUI.showFormDialog(
+      context,
+      title: 'Underpayment Tolerance',
+      onSave: () async {
+        final v = double.tryParse(ctrl.text.trim());
+        if (v != null && v >= 0) await s.setPaymentTolerance(v);
+      },
+      children: [
+        StatefulBuilder(builder: (dCtx, setSt) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Auto-clear small shortfalls (up to this amount) as a round-off settlement discount when closing an invoice or PO.', style: TextStyle(fontSize: 13, color: Theme.of(dCtx).textTheme.bodySmall?.color)),
+          const SizedBox(height: 12),
+          Wrap(spacing: 6, runSpacing: 4, children: [
+            for (final preset in const [0.0, 5.0, 10.0, 50.0])
+              ActionChip(
+                label: Text(preset == 0 ? 'Off (0)' : formatMoney(preset, decimals: 0), style: const TextStyle(fontSize: 12)),
+                padding: EdgeInsets.zero,
+                onPressed: () { ctrl.text = preset.toStringAsFixed(0); setSt(() {}); },
+              ),
+          ]),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textAlign: TextAlign.center,
+            decoration: AppUI.inputDecoration('Max Shortfall', p: '$curr '),
+            validator: (v) { final p = double.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? 'Enter >= 0' : null; },
+          ),
+        ])),
       ],
-    )).then((_) => AppUI.disposeAfterDialog([ctrl]));
+    ).then((_) => AppUI.disposeAfterDialog([ctrl]));
   }
 
-  void _showPrivacyDialog() => showDialog(context: context, builder: (ctx) => AlertDialog(
-    title: const Text('Privacy & Terms'),
+  void _showPrivacyDialog() => AppUI.showInfoDialog(
+    context,
+    title: 'Privacy & Terms',
     content: const SingleChildScrollView(
       child: Text(
         'Offline-First & Data Handling:\n'
@@ -15382,8 +17210,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         '• You are responsible for safeguarding local .zip backups and verifying tax rates/compliance with a qualified accountant/CPA.',
       ),
     ),
-    actions: [ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
-  ));
+  );
 
   String _numberFormatSubtitle(AppSettingsNotifier s) {
     switch (s.numberFormat) {
@@ -15394,28 +17221,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       default:
         return s.activeCountryCode == 'IN' ? 'Match Region (1,00,000.00)' : 'Match Region (100,000.00)';
     }
-  }
-
-  void _showFontDialog() {
-    final s = appSettingsNotifier;
-    showDialog(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('App & PDF Font Style'),
-        children: [
-          for (final opt in const [
-            {'val': 'IBMPlexSansCondensed', 'title': 'Aptos Narrow (Default)', 'sub': 'Condensed high-density typography'},
-            {'val': 'Roboto', 'title': 'Roboto', 'sub': 'Standard Material typography'},
-          ])
-            ListTile(
-              title: Text(opt['title']!),
-              subtitle: Text(opt['sub']!),
-              trailing: s.fontFamily == opt['val'] ? Icon(Icons.check, color: Theme.of(ctx).colorScheme.primary) : null,
-              onTap: () { s.setFontFamily(opt['val']!); Navigator.pop(ctx); },
-            ),
-        ],
-      ),
-    );
   }
 
   String _fontSubtitle(AppSettingsNotifier s) {
@@ -15440,66 +17245,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return;
       }
       if (!res.hasUpdate) {
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Row(children: [Icon(Icons.check_circle_outline, color: Colors.green), SizedBox(width: 8), Text('Up to Date')]),
-            content: Text('You are running the latest version (v$kAppVersion).\n\nLatest checked on ${latest.source}: v${latest.version}'),
-            actions: [ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
-          ),
+        AppUI.showInfoDialog(
+          context,
+          title: 'Up to Date',
+          icon: Icons.check_circle_outline,
+          iconColor: Colors.green,
+          content: Text('You are running the latest version (v$kAppVersion).\n\nLatest checked on ${latest.source}: v${latest.version}'),
         );
         return;
       }
       final preferredApk = AppUpdateService.pickPreferredApk(latest.apkAssets);
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Row(children: [
-            Icon(Icons.system_update_alt_rounded, color: Theme.of(ctx).colorScheme.primary),
-            const SizedBox(width: 8),
-            Expanded(child: Text('Update Available: v${latest.version}')),
-          ]),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Installed: v$kAppVersion  ->  New: v${latest.version}', style: kTabularStyle.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                Text('Source: ${latest.source}', style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color)),
-                if (preferredApk != null) ...[
-                  const SizedBox(height: 8),
-                  Text('Recommended package: ${preferredApk.name}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                ],
-                if (latest.notes.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  const Text('Release Notes:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 4),
-                  Text(latest.notes, style: const TextStyle(fontSize: 12.5)),
-                ],
+      AppUI.showInfoDialog(
+        context,
+        title: 'Update Available: v${latest.version}',
+        icon: Icons.system_update_alt_rounded,
+        closeLabel: 'Later',
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Installed: v$kAppVersion  ->  New: v${latest.version}', style: kTabularStyle.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text('Source: ${latest.source}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+              if (preferredApk != null) ...[
+                const SizedBox(height: 8),
+                Text('Recommended package: ${preferredApk.name}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
               ],
-            ),
+              if (latest.notes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text('Release Notes:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 4),
+                Text(latest.notes, style: const TextStyle(fontSize: 12.5)),
+              ],
+            ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),
-            TextButton(
-              onPressed: () async {
-                Navigator.pop(ctx);
-                await launchUrl(Uri.parse(latest.releaseUrl), mode: LaunchMode.externalApplication);
-              },
-              child: const Text('View Release'),
-            ),
-            if (preferredApk != null)
-              ElevatedButton.icon(
-                icon: const Icon(Icons.download_rounded, size: 18),
-                label: const Text('Download APK'),
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  await launchUrl(Uri.parse(preferredApk.url), mode: LaunchMode.externalApplication);
-                },
-              ),
-          ],
         ),
+        extraActions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              await launchUrl(Uri.parse(latest.releaseUrl), mode: LaunchMode.externalApplication);
+            },
+            child: const Text('View Release'),
+          ),
+          if (preferredApk != null)
+            ElevatedButton.icon(
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: const Text('Download APK'),
+              onPressed: () async {
+                Navigator.pop(context);
+                await launchUrl(Uri.parse(preferredApk.url), mode: LaunchMode.externalApplication);
+              },
+            ),
+        ],
       );
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
@@ -15546,10 +17345,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             _hdr('APPEARANCE', compact),
             _tile(compact: compact, i: tm == ThemeMode.light ? Icons.light_mode : tm == ThemeMode.dark ? Icons.dark_mode : Icons.brightness_auto, t: 'Theme', s: tm == ThemeMode.light ? 'Light' : tm == ThemeMode.dark ? 'Dark' : 'System', onTap: () => themeModeNotifier.setMode(tm == ThemeMode.system ? ThemeMode.light : tm == ThemeMode.light ? ThemeMode.dark : ThemeMode.system)),
-            _tile(compact: compact, i: Icons.app_shortcut, t: 'App Icon', s: 'Change home screen icon', onTap: () => _showSelectionDialog(title: 'Choose App Icon', currentVal: s.appIcon, items: [{'title': 'Icon Variant 1', 'val': 'icon1'}, {'title': 'Icon Variant 2 (Default)', 'val': 'icon2'}, {'title': 'Icon Variant 3', 'val': 'icon3'}], onSelect: _changeAppIcon)),
-            _tile(compact: compact, i: Icons.density_medium, t: 'UI Density', s: s.isCompact ? 'Compact (Default)' : 'Comfortable', onTap: () => _showSelectionDialog(title: 'UI Density', currentVal: s.cardDensity, items: [{'title': 'Compact (Default)', 'sub': 'High-density layout for menus, dashboard & cards', 'val': 'compact'}, {'title': 'Comfortable', 'sub': 'Relaxed padding & taller controls', 'val': 'comfortable'}], onSelect: s.setCardDensity)),
-            _tile(compact: compact, i: Icons.text_fields, t: 'Font Size', s: s.fontSize == 'small' ? 'Small (90%)' : s.fontSize == 'large' ? 'Large (115%)' : 'Medium (100% Default)', onTap: () => _showSelectionDialog(title: 'Font Size', currentVal: s.fontSize, items: [{'title': 'Small', 'sub': '90%', 'val': 'small'}, {'title': 'Medium (Default)', 'sub': '100%', 'val': 'medium'}, {'title': 'Large', 'sub': '115%', 'val': 'large'}], onSelect: s.setFontSize)),
-            _tile(compact: compact, i: Icons.font_download_outlined, t: 'Font Style', s: _fontSubtitle(s), onTap: _showFontDialog),
+            _tile(compact: compact, i: Icons.app_shortcut, t: 'App Icon', s: 'Change home screen icon', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Choose App Icon', currentValue: s.appIcon, options: const [(value: 'icon1', title: 'Icon Variant 1', subtitle: null, icon: null, iconColor: null), (value: 'icon2', title: 'Icon Variant 2 (Default)', subtitle: null, icon: null, iconColor: null), (value: 'icon3', title: 'Icon Variant 3', subtitle: null, icon: null, iconColor: null)], onSelected: _changeAppIcon)),
+            _tile(compact: compact, i: Icons.density_medium, t: 'UI Density', s: s.isCompact ? 'Compact (Default)' : 'Comfortable', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'UI Density', currentValue: s.cardDensity, options: const [(value: 'compact', title: 'Compact (Default)', subtitle: 'High-density layout for menus, dashboard & cards', icon: null, iconColor: null), (value: 'comfortable', title: 'Comfortable', subtitle: 'Relaxed padding & taller controls', icon: null, iconColor: null)], onSelected: s.setCardDensity)),
+            _tile(compact: compact, i: Icons.text_fields, t: 'Font Size', s: s.fontSize == 'small' ? 'Small (90%)' : s.fontSize == 'large' ? 'Large (115%)' : 'Medium (100% Default)', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Font Size', currentValue: s.fontSize, options: const [(value: 'small', title: 'Small', subtitle: '90%', icon: null, iconColor: null), (value: 'medium', title: 'Medium (Default)', subtitle: '100%', icon: null, iconColor: null), (value: 'large', title: 'Large', subtitle: '115%', icon: null, iconColor: null)], onSelected: s.setFontSize)),
+            _tile(compact: compact, i: Icons.font_download_outlined, t: 'Font Style', s: _fontSubtitle(s), onTap: () => AppUI.showSelectionDialog<String>(context, title: 'App & PDF Font Style', currentValue: s.fontFamily, options: const [(value: 'IBMPlexSansCondensed', title: 'Aptos Narrow (Default)', subtitle: 'Condensed high-density typography', icon: null, iconColor: null), (value: 'Roboto', title: 'Roboto', subtitle: 'Standard Material typography', icon: null, iconColor: null)], onSelected: s.setFontFamily)),
             const Divider(height: 1),
 
             _hdr('BUSINESS', compact),
@@ -15562,12 +17361,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             _tile(compact: compact, i: Icons.warning_amber_rounded, t: 'Overdue Threshold', s: 'Flagged after ${s.overdueDays} days', onTap: _showOverdueDaysDialog),
             _tile(compact: compact, i: Icons.price_check_outlined, t: 'Underpayment Tolerance', s: s.paymentTolerance <= 0 ? 'Disabled (Exact payment required)' : 'Auto-clear shortfall up to ${formatMoney(s.paymentTolerance)}', onTap: _showPaymentToleranceDialog),
-            _tile(compact: compact, i: Icons.badge_outlined, t: 'Customer Auto-ID', s: 'Prefix: ${s.customerPrefix} (Next: ${s.customerPrefix}${s.customerSequence.toString().padLeft(4, '0')})', onTap: _showCustomerPrefixDialog),
-            _tile(compact: compact, i: Icons.storefront_outlined, t: 'Supplier Auto-ID', s: 'Prefix: ${s.supplierPrefix} (Next: ${s.supplierPrefix}${s.supplierSequence.toString().padLeft(4, '0')})', onTap: _showSupplierPrefixDialog),
+            _tile(compact: compact, i: Icons.badge_outlined, t: 'Customer Auto-ID', s: 'Prefix: ${s.customerPrefix} (Next: ${s.customerPrefix}${s.customerSequence.toString().padLeft(4, '0')})', onTap: () => _showPartyPrefixDialog(partyType: 'Customer')),
+            _tile(compact: compact, i: Icons.storefront_outlined, t: 'Supplier Auto-ID', s: 'Prefix: ${s.supplierPrefix} (Next: ${s.supplierPrefix}${s.supplierSequence.toString().padLeft(4, '0')})', onTap: () => _showPartyPrefixDialog(partyType: 'Supplier')),
             _swt(compact: compact, i: Icons.draw_outlined, t: 'Proforma Signatures', s: 'Show signature lines on Proforma PDFs', v: s.showProformaSignatures, onChange: s.setShowProformaSignatures),
             _swt(compact: compact, i: Icons.draw, t: 'Invoice Signatures', s: 'Show signature lines on Final Invoices', v: s.showInvoiceSignatures, onChange: s.setShowInvoiceSignatures),
             _swt(compact: compact, i: Icons.image_outlined, t: 'Logo on 57mm Thermal', s: 'Print business logo on 57mm thermal receipts', v: s.showLogoOnThermal, onChange: s.setShowLogoOnThermal),
-            _swt(compact: compact, i: Icons.edit_document, t: 'Allow Invoice Editing', s: 'Modify records after Final Invoice is issued', v: s.allowFinalInvoiceEditing, onChange: s.setAllowFinalInvoiceEditing),
+            _swt(compact: compact, i: Icons.edit_document, t: 'Allow Invoice Editing', s: 'Modify finalized Invoices & received Vendor Bills', v: s.allowFinalInvoiceEditing, onChange: s.setAllowFinalInvoiceEditing),
             const Divider(height: 1),
 
             _hdr('DASHBOARD', compact),
@@ -15576,10 +17375,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Divider(height: 1),
 
             _hdr('NOTIFICATIONS', compact),
-            _swt(compact: compact, i: Icons.alarm_on, t: 'Overdue Rental Alert', s: 'Alert when a rental exceeds ${s.overdueDays} days', v: s.notifyOverdue, onChange: s.setNotifyOverdue),
-            _swt(compact: compact, i: Icons.payments_outlined, t: 'Pending Payment Reminder', s: 'Remind about unsettled returned invoices', v: s.notifyPendingPayments, onChange: s.setNotifyPendingPayments),
+            _swt(compact: compact, i: Icons.alarm_on, t: 'Overdue Alert', s: 'Alert for rentals > ${s.overdueDays} days & overdue PO deliveries', v: s.notifyOverdue, onChange: s.setNotifyOverdue),
+            _swt(compact: compact, i: Icons.payments_outlined, t: 'Pending Payment Reminder', s: 'Remind about unpaid invoices & vendor bills', v: s.notifyPendingPayments, onChange: s.setNotifyPendingPayments),
             _hdr('SCHEDULED DIGESTS', compact),
-            _swt(compact: compact, i: Icons.summarize_outlined, t: 'Daily Summary', s: 'Snapshot of active rentals/pending collections', v: s.notifySummary, onChange: s.setNotifySummary),
+            _swt(compact: compact, i: Icons.summarize_outlined, t: 'Daily Summary', s: 'Snapshot of active orders, A/R & A/P dues', v: s.notifySummary, onChange: s.setNotifySummary),
             _infoBox('Fires once per app open, at most once per day.', compact),
             const Divider(height: 1),
 
@@ -15589,20 +17388,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               i: Icons.pin_outlined,
               t: 'Number Format',
               s: _numberFormatSubtitle(s),
-              onTap: () => _showSelectionDialog(
+              onTap: () => AppUI.showSelectionDialog<String>(
+                context,
                 title: 'Number Format',
-                currentVal: s.numberFormat,
-                items: const [
-                  {'title': 'Match Business Region (Default)', 'sub': 'Uses Indian grouping for India, International elsewhere', 'val': 'auto'},
-                  {'title': 'Indian (1,00,000.00)', 'val': 'en_IN'},
-                  {'title': 'International (100,000.00)', 'val': 'en_US'},
-                  {'title': 'European (100.000,00)', 'val': 'de_DE'},
+                currentValue: s.numberFormat,
+                options: const [
+                  (value: 'auto', title: 'Match Business Region (Default)', subtitle: 'Uses Indian grouping for India, International elsewhere', icon: null, iconColor: null),
+                  (value: 'en_IN', title: 'Indian (1,00,000.00)', subtitle: null, icon: null, iconColor: null),
+                  (value: 'en_US', title: 'International (100,000.00)', subtitle: null, icon: null, iconColor: null),
+                  (value: 'de_DE', title: 'European (100.000,00)', subtitle: null, icon: null, iconColor: null),
                 ],
-                onSelect: s.setNumberFormat,
+                onSelected: s.setNumberFormat,
               ),
             ),
-            _tile(compact: compact, i: Icons.date_range_outlined, t: 'Date Format', s: 'Currently: ${s.dateFormat}', onTap: () => _showSelectionDialog(title: 'Date Format', currentVal: s.dateFormat, items: [{'title': 'dd/MMM/yyyy', 'val': 'dd/MMM/yyyy'}, {'title': 'dd/MM/yyyy', 'val': 'dd/MM/yyyy'}, {'title': 'MM/dd/yyyy', 'val': 'MM/dd/yyyy'}, {'title': 'yyyy-MM-dd', 'val': 'yyyy-MM-dd'}], onSelect: (v) { s.setDateFormat(v); })),
-            _tile(compact: compact, i: Icons.access_time, t: 'Time Format', s: s.timeFormat == '24h' ? '24-hour' : '12-hour (AM/PM)', onTap: () => _showSelectionDialog(title: 'Time Format', currentVal: s.timeFormat, items: [{'title': '12-hour (AM/PM)', 'val': '12h'}, {'title': '24-hour', 'val': '24h'}], onSelect: (v) { s.setTimeFormat(v); })),
+            _tile(compact: compact, i: Icons.date_range_outlined, t: 'Date Format', s: 'Currently: ${s.dateFormat}', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Date Format', currentValue: s.dateFormat, options: const [(value: 'dd/MMM/yyyy', title: 'dd/MMM/yyyy', subtitle: null, icon: null, iconColor: null), (value: 'dd/MM/yyyy', title: 'dd/MM/yyyy', subtitle: null, icon: null, iconColor: null), (value: 'MM/dd/yyyy', title: 'MM/dd/yyyy', subtitle: null, icon: null, iconColor: null), (value: 'yyyy-MM-dd', title: 'yyyy-MM-dd', subtitle: null, icon: null, iconColor: null)], onSelected: s.setDateFormat)),
+            _tile(compact: compact, i: Icons.access_time, t: 'Time Format', s: s.timeFormat == '24h' ? '24-hour' : '12-hour (AM/PM)', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Time Format', currentValue: s.timeFormat, options: const [(value: '12h', title: '12-hour (AM/PM)', subtitle: null, icon: null, iconColor: null), (value: '24h', title: '24-hour', subtitle: null, icon: null, iconColor: null)], onSelected: s.setTimeFormat)),
             const Divider(height: 1),
 
             _hdr('ABOUT', compact),

@@ -9,8 +9,8 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `2.8.10`
-- **Database Schema:** `v45`
+- **App Version:** `2.8.11`
+- **Database Schema:** `v49`
 - **Platform:** Android (Flutter)
 - **Showcase Website:** [rental-manager-ab0a02.gitlab.io](https://rental-manager-ab0a02.gitlab.io/) *(Mirror: [GitHub Pages](https://wjust4435.github.io/rental_manager/))*
 
@@ -51,17 +51,17 @@ Account switcher, separate databases per business, verified business logo, per-b
 Item tracking with categories, supplier linking, item-wise default tax rates, HSN/tax codes, daily/monthly billing units, availability checks, depreciation tracking, maintenance logs, search & filter.
 
 ### 👥 Parties (Customers & Suppliers)
-Unified Customers & Suppliers directory, auto-generated Customer IDs (`C0001`, etc.) & Supplier IDs (`S0001`, etc.) with customizable prefixes/sequences, blacklist flags, lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
+Unified Customers & Suppliers directory, auto-generated Customer IDs (`C0001`, etc.) & Supplier IDs (`S0001`, etc.) with customizable prefixes/sequences, per-party bank account & UPI/payment link details, KYC/document attachments, blacklist flags (preserving audit history without destructive deletion), lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
 
 ### 🛒 Rental Orders
-Multi-item orders, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, order cancellation, automatic inventory restoration.
+Multi-item orders, auto-generated locked Order/Proforma/Invoice numbers with optional Customer PO/Ref #, expected return dates, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, settlement discounts, order attachments, order cancellation, automatic inventory restoration.
 
 ### 💰 Payments & Ledgers
-**Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, configurable underpayment tolerance auto-clear, discounts, bad debt write-offs.  
-**History Tab:** Complete immutable transaction log for both customers and vendors with entry/batch reversal support, batch payment & reference tags (`PAY`/`VPAY`), payment method tracking, timestamp display, search & filter.
+**Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, configurable underpayment tolerance auto-clear, flat/% settlement discounts, **payment proof attachments**, bad debt write-offs.  
+**History Tab:** Complete immutable transaction log for both customers and vendors with entry/batch reversal support, batch payment & reference tags (`PAY`/`VPAY`), settlement discount breakdown, payment proof attachments (view & add), payment method tracking, timestamp display, search & filter.
 
 ### 📋 POs & Bills
-Supplier Purchase Orders & Vendor Bills, pending PO vs received Vendor Bill workflow, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct`), vendor payment logs, inventory integration, PO cancellation, attachments.
+Supplier Purchase Orders & Vendor Bills, auto-generated locked PO numbers, pending PO vs received Vendor Bill workflow, expected delivery & overdue tracking, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct` with automatic Input Tax Credit reversal on rejected goods), vendor payment logs, inventory integration, PO cancellation, attachments.
 
 ### 📈 Financial Reports
 - **P&L Statement:** Gross revenue, penalties, discounts, bad debt, expenses, net profit
@@ -70,14 +70,14 @@ Supplier Purchase Orders & Vendor Bills, pending PO vs received Vendor Bill work
 - **Asset Valuation & ROI:** Fleet capital cost, book value, accumulated depreciation (SLM/WDV), and equipment ROI %
 
 ### 💸 Expense & Revenue Tracking
-Operating expenses & non-operational income with categories, payment methods, vendor association, affects P&L calculations.
+Operating expenses & non-operational income with categories, payment methods, vendor association, receipt attachments, affects P&L calculations.
 
 ### 📉 Losses & Bad Debt
-Write-off tracking, recovery workflow, dedicated losses screen, customer lifetime stats integration.
+Write-off tracking, recovery workflow with payment proof attachments and accurate partial-recovery balance tracking, dedicated losses screen, customer lifetime stats integration.
 
 ### 📄 Document Center & Professional Invoicing
 Unified **Document Center** (`Sales Docs (A/R)` & `Purchase Docs (A/P)`) for Proformas, Final Invoices, Purchase Orders, and Vendor Bills with 1-tap PDF preview, share, and attachments.  
-**PDF Features:** A4/57mm thermal formats, tax modes (Exclusive/Inclusive), item-wise tax slabs (CGST/SGST/GST/VAT), business branding & optional logo, UPI QR codes, itemized breakdowns, preview/share/print.
+**PDF Features:** A4/57mm thermal formats, tax modes (Exclusive/Inclusive), item-wise tax slabs (CGST/SGST/GST/VAT), business branding & optional logo, UPI/Payment QR codes, itemized breakdowns & settlement discounts, preview/share/print.
 
 ### 🔔 Smart Notifications
 Overdue rental alerts, pending payment reminders, daily summary digest (fires once per day max), custom notification icon matching app branding, individual toggles.
@@ -90,7 +90,7 @@ Overdue rental alerts, pending payment reminders, daily summary digest (fires on
 **About:** Manual Check for Updates (GitHub & GitLab releases), Privacy & Terms.
 
 ### 💾 Backup & Restore & Media Integrity
-Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 verified attachments + integrity manifest), legacy `.db` restore support, and attachment integrity diagnostics.
+Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 verified attachments across orders, POs, parties, expenses, and payment proofs), immediate in-app workspace refresh on restore, legacy `.db` restore support, and attachment integrity diagnostics.
 
 ---
 

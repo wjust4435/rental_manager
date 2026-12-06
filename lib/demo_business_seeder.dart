@@ -379,6 +379,7 @@ class DemoBusinessSeeder {
         required String paidAt,
         String batchId = '',
         String referenceNo = '',
+        double discount = 0.0,
       }) async {
         await txn.insert('payment_logs', {
           'id': nextPayLogId++,
@@ -390,6 +391,7 @@ class DemoBusinessSeeder {
           'isCleared': 0,
           'batchId': batchId,
           'referenceNo': referenceNo,
+          'discount': discount,
         });
       }
 
@@ -480,7 +482,7 @@ class DemoBusinessSeeder {
       await addRental(itemId: 1, orderId: 11, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', address: 'Sample North Block A', advanceDeposit: o11Paid, discount: o11TolDisc, qty: 20, checkoutDate: o11Out, rentalRate: 10.0, returned: 1, returnDate: o11Ret, isSettled: 1, paymentMethod: 'UPI', invoiceNumber: 'INV-$currFy-3', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', notes: 'Settled with \u20B96 tolerance round-off');
       await addRental(itemId: 6, orderId: 11, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', address: 'Sample North Block A', qty: 15, checkoutDate: o11Out, rentalRate: 8.0, returned: 1, returnDate: o11Ret, isSettled: 1, invoiceNumber: 'INV-$currFy-3', taxRate: 0.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day');
       await addPayLog(orderId: 11, amount: o11Adv, method: 'Cash', paidAt: o11Out);
-      await addPayLog(orderId: 11, amount: _round2(o11Paid - o11Adv), method: 'UPI', paidAt: o11Ret);
+      await addPayLog(orderId: 11, amount: _round2(o11Paid - o11Adv), method: 'UPI', paidAt: o11Ret, discount: o11TolDisc);
 
       // 12, 13, 14. Gamma Demo Infra: 3 Open Invoices across Aging 0-30d, 31-60d, 61-90d (Bulk Settle Ready)
       await addOrder(orderId: 12, customerId: 3, customerName: 'Gamma Demo Infra Ltd', createdDate: isoAt(-15), proformaNumber: 'ORD-$currFy-11', invoiceNumber: 'INV-$currFy-4');
@@ -590,6 +592,7 @@ class DemoBusinessSeeder {
         required double taxRate,
         required double taxAmount,
         required String taxCode,
+        String receivedDate = '',
       }) async {
         await txn.insert('purchase_order_items', {
           'id': nextPoItemId++,
@@ -603,6 +606,7 @@ class DemoBusinessSeeder {
           'taxRate': taxRate,
           'taxAmount': taxAmount,
           'taxCode': taxCode,
+          'receivedDate': receivedDate,
         });
       }
 
@@ -613,6 +617,7 @@ class DemoBusinessSeeder {
         required String paidAt,
         String batchId = '',
         String referenceNo = '',
+        double discount = 0.0,
       }) async {
         await txn.insert('vendor_payment_logs', {
           'id': nextVPayId++,
@@ -622,6 +627,7 @@ class DemoBusinessSeeder {
           'paidAt': paidAt,
           'batchId': batchId,
           'referenceNo': referenceNo,
+          'discount': discount,
         });
       }
 
@@ -639,9 +645,10 @@ class DemoBusinessSeeder {
       await addPO(id: 3, supplierId: 9, poNumber: 'PO-$currFy-3', orderDate: isoAt(-11), expectedDeliveryDate: isoAt(-3), isReceived: 0, subtotal: 3750.0, taxAmount: 0.0, grandTotal: 3750.0, amountPaid: 0.0, notes: 'Delivery overdue by 3 days', taxType: 'none');
       await addPOItem(poId: 3, itemId: 6, qty: 15, receivedQty: 0, unitCost: 250.0, lineTotal: 3750.0, taxRate: 0.0, taxAmount: 0.0, taxCode: '6306');
 
-      // PO 4: Partial PO Receipt (6 accepted, 1 damaged, 3 remaining)
+      // PO 4: Partial PO Receipt (3 pending + 7 received split line: 6 accepted, 1 damaged)
       await addPO(id: 4, supplierId: 11, poNumber: 'PO-$currFy-4', billNumber: 'DEMO-PART-01', orderDate: isoAt(-10), expectedDeliveryDate: isoAt(2), isReceived: 0, subtotal: 1100.0, taxAmount: 132.0, discount: 100.0, penaltyFee: 50.0, grandTotal: 1182.0, amountPaid: 800.0, notes: 'Partial receipt: 6 good, 1 damaged (\u20B9100 deducted), 3 pending');
-      await addPOItem(poId: 4, itemId: 1, qty: 10, receivedQty: 6, damagedQty: 1, unitCost: 110.0, lineTotal: 1100.0, taxRate: 12.0, taxAmount: 132.0, taxCode: '4403');
+      await addPOItem(poId: 4, itemId: 1, qty: 3, receivedQty: 0, damagedQty: 0, unitCost: 110.0, lineTotal: 330.0, taxRate: 12.0, taxAmount: 39.6, taxCode: '4403');
+      await addPOItem(poId: 4, itemId: 1, qty: 7, receivedQty: 6, damagedQty: 1, unitCost: 110.0, lineTotal: 770.0, taxRate: 12.0, taxAmount: 92.4, taxCode: '4403', receivedDate: isoAt(-6));
       await addVPayLog(poId: 4, amount: 800.0, method: 'UPI', paidAt: isoAt(-10));
 
       // PO 5: Cancelled Pending PO - Blacklisted Supplier

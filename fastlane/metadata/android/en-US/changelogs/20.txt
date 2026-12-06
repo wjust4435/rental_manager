@@ -1,0 +1,5 @@
+v2.8.11 (build 20):
+- Added payment proof attachments across Payment Ledger, Settlement, Bad-Debt Recovery, and History
+- Added settlement discount breakdown across Ledger, History, and A4/57mm PDFs
+- Locked auto-generated PO numbers and preserved customer/item audit trails
+- Fixed partial bad-debt recovery settlement, post-edit invoice sync, standalone partial returns, customer rename PDF lookup, and rejected PO ITC reversal
