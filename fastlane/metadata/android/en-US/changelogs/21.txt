@@ -1,0 +1,5 @@
+v2.8.12 (build 21):
+- Unified DatePicker typography, tabular dates, weekday hierarchy, and action buttons across A/R & A/P
+- Active rental cards now show 0 days on checkout day until midnight date rollover
+- Added "View Ledger" pill button on History, Vendor Bills & Profiles; moved active card ledger link into menu
+- Removed redundant Settle/Refund buttons from History & Vendor Bill cards

@@ -34,7 +34,7 @@ import 'package:image/image.dart' as img;
 import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.8.11';
+const String kAppVersion = '2.8.12';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -6257,37 +6257,112 @@ class _RentalManagerAppState extends State<RentalManagerApp> {
       datePickerTheme: DatePickerThemeData(
         backgroundColor: cardBg,
         surfaceTintColor: Colors.transparent,
-        headerBackgroundColor: isDark ? const Color(0xFF1E2430) : const Color(0xFFEEF2F6),
-        headerForegroundColor: isDark ? const Color(0xFFF3F5F9) : const Color(0xFF0F172A),
+        dividerColor: borderCol,
+        headerBackgroundColor: subtleBg,
+        headerForegroundColor: appBarFg,
         headerHelpStyle: TextStyle(
           fontFamily: fontFamily,
-          fontSize: isCompact ? 11 : 12,
+          fontSize: isCompact ? 11.5 : 12.5,
           fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
         ),
         headerHeadlineStyle: TextStyle(
           fontFamily: fontFamily,
-          fontSize: isCompact ? 18 : 22,
-          fontWeight: FontWeight.bold,
+          fontSize: isCompact ? 22 : 25,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.2,
         ),
-        dayStyle: TextStyle(
+        subHeaderForegroundColor: appBarFg.withValues(alpha: 0.8),
+        toggleButtonTextStyle: TextStyle(
           fontFamily: fontFamily,
-          fontSize: isCompact ? 12 : 13.5,
+          fontSize: isCompact ? 13.5 : 14.5,
+          fontWeight: FontWeight.w700,
+          color: appBarFg.withValues(alpha: 0.85),
+        ),
+        weekdayStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontSize: isCompact ? 11.5 : 12.5,
+          fontWeight: FontWeight.w700,
+          color: appBarFg.withValues(alpha: 0.55),
+          letterSpacing: 0.3,
+        ),
+        dayStyle: kTabularStyle.copyWith(
+          fontFamily: fontFamily,
+          fontSize: isCompact ? 13.5 : 14.5,
+          fontWeight: FontWeight.w500,
         ),
         dayForegroundColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return isDark ? const Color(0xFF111318) : Colors.white;
           }
-          return isDark ? const Color(0xFFF3F5F9) : const Color(0xFF0F172A);
+          if (states.contains(WidgetState.disabled)) {
+            return appBarFg.withValues(alpha: 0.32);
+          }
+          return appBarFg;
         }),
         dayBackgroundColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) return accent;
           return null;
         }),
-        todayForegroundColor: WidgetStateProperty.all(accent),
+        todayForegroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return isDark ? const Color(0xFF111318) : Colors.white;
+          }
+          return accent;
+        }),
         todayBorder: BorderSide(color: accent, width: 1.5),
-        yearStyle: TextStyle(
+        yearStyle: kTabularStyle.copyWith(
           fontFamily: fontFamily,
-          fontSize: isCompact ? 12.5 : 14,
+          fontSize: isCompact ? 13.5 : 14.5,
+          fontWeight: FontWeight.w600,
+        ),
+        yearForegroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return isDark ? const Color(0xFF111318) : Colors.white;
+          }
+          if (states.contains(WidgetState.disabled)) {
+            return appBarFg.withValues(alpha: 0.32);
+          }
+          return appBarFg;
+        }),
+        yearBackgroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return accent;
+          return null;
+        }),
+        rangePickerBackgroundColor: cardBg,
+        rangePickerSurfaceTintColor: Colors.transparent,
+        rangePickerHeaderBackgroundColor: subtleBg,
+        rangePickerHeaderForegroundColor: appBarFg,
+        rangePickerHeaderHelpStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontSize: isCompact ? 11.5 : 12.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
+        ),
+        rangePickerHeaderHeadlineStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontSize: isCompact ? 20 : 23,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.2,
+        ),
+        cancelButtonStyle: TextButton.styleFrom(
+          foregroundColor: appBarFg.withValues(alpha: 0.7),
+          textStyle: TextStyle(
+            fontFamily: fontFamily,
+            fontSize: isCompact ? 13 : 14,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        confirmButtonStyle: TextButton.styleFrom(
+          backgroundColor: accent,
+          foregroundColor: isDark ? const Color(0xFF111318) : Colors.white,
+          padding: EdgeInsets.symmetric(horizontal: isCompact ? 16 : 20, vertical: isCompact ? 8 : 10),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          textStyle: TextStyle(
+            fontFamily: fontFamily,
+            fontSize: isCompact ? 13 : 14,
+            fontWeight: FontWeight.w700,
+          ),
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
@@ -6983,11 +7058,11 @@ class UniversalRentalCard extends StatelessWidget {
   final List<Map<String, dynamic>>? paymentLogs;
   final int attachmentCount;
   final bool showCustomerName;
-  final VoidCallback? onEdit, onReturn, onSettle, onPdf, onProforma, onCancel, onViewPayments, onReload;
+  final VoidCallback? onEdit, onReturn, onPdf, onProforma, onCancel, onViewPayments, onReload;
 
   const UniversalRentalCard({
     super.key, required this.group, this.paymentLogs, this.attachmentCount = 0, this.showCustomerName = true,
-    this.onEdit, this.onReturn, this.onSettle, this.onPdf, this.onProforma, this.onCancel, this.onViewPayments, this.onReload,
+    this.onEdit, this.onReturn, this.onPdf, this.onProforma, this.onCancel, this.onViewPayments, this.onReload,
   });
 
   @override
@@ -6996,7 +7071,18 @@ class UniversalRentalCard extends StatelessWidget {
     final compact = settings.isCompact;
     final cs = Theme.of(context).colorScheme;
     final divider = Divider(height: compact ? 10.0 : 16.0);
-    final dayCount = RentalUtils.calculateChargeDays(group.checkoutDate, null, group.isFullyReturned ? 1 : 0);
+    final DateTime? checkoutDt = DateTime.tryParse(group.checkoutDate);
+    final nowDt = DateTime.now();
+    final pureToday = DateTime(nowDt.year, nowDt.month, nowDt.day);
+    final pureCheckout = checkoutDt != null
+        ? DateTime(checkoutDt.year, checkoutDt.month, checkoutDt.day)
+        : pureToday;
+    final bool hasAnyReturned = group.items.any((r) => r['returned'] == 1);
+    final bool isActiveCard = !group.isFullyReturned && !group.isCancelled;
+    final bool isDayZero = isActiveCard && !hasAnyReturned && !pureToday.isAfter(pureCheckout);
+    final dayCount = isDayZero
+        ? 0
+        : RentalUtils.calculateChargeDays(group.checkoutDate, null, group.isFullyReturned ? 1 : 0);
     final isOverdue = group.isOverdueGroup(settings.overdueDays);
     final isDueToday = group.isDueToday;
 
@@ -7026,6 +7112,7 @@ class UniversalRentalCard extends StatelessWidget {
               tooltip: 'Options',
               onSelected: (val) async {
                 if (val == 'edit') { onEdit?.call(); }
+                if (val == 'ledger') { onViewPayments?.call(); }
                 if (val == 'cancel') { onCancel?.call(); }
                 if (val == 'pdf' && group.orderId != null) { onPdf?.call(); }
                 if (val == 'proforma' && group.orderId != null) { onProforma?.call(); }
@@ -7039,6 +7126,7 @@ class UniversalRentalCard extends StatelessWidget {
               },
               itemBuilder: (_) => [
                 if (onEdit != null && !group.isCancelled) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
+                if (isActiveCard && onViewPayments != null) AppUI.ledgerMenuItem(context),
                 if (group.orderId != null) PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                 if (onProforma != null && group.orderId != null) const PopupMenuItem(value: 'proforma', child: Row(children: [Icon(Icons.description_outlined, size: 18, color: Colors.blueAccent), SizedBox(width: 8), Text('Proforma PDF', style: TextStyle(color: Colors.blueAccent))])),
                 if (onPdf != null && group.orderId != null) PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text('Invoice PDF', style: TextStyle(color: cs.primary))])),
@@ -7083,7 +7171,9 @@ class UniversalRentalCard extends StatelessWidget {
             );
             final lineRate = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
             final lineTaxRate = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : group.taxRate;
-            final durSuffix = unit == 'month' ? ' [${dur.unitLabel}]' : '';
+            final durSuffix = unit == 'month'
+                ? (isDayZero && !isRet ? ' [0d/${dur.cycleDays}d]' : ' [${dur.unitLabel}]')
+                : '';
             final taxSuffix = lineTaxRate > 0 ? ' (${lineTaxRate == lineTaxRate.roundToDouble() ? lineTaxRate.toStringAsFixed(0) : lineTaxRate.toStringAsFixed(1)}% tax)' : '';
             return AppUI.transactionItemRow(
               context,
@@ -7099,7 +7189,8 @@ class UniversalRentalCard extends StatelessWidget {
                 final fin = group.calculateFinancialBreakdown();
                 final lineCostOnly = fin['lineCostOnly'] as double;
                 final penalty = fin['totalPenalty'] as double;
-                final taxAmount = fin['taxAmount'] as double;
+                final taxAmount = isDayZero ? 0.0 : (fin['taxAmount'] as double);
+                final displayGrandTotal = isDayZero ? 0.0 : group.grandTotal;
 
                 double advancePaid = 0.0;
                 double laterPayments = 0.0;
@@ -7136,7 +7227,7 @@ class UniversalRentalCard extends StatelessWidget {
                   context,
                   children: [
                     if (!group.isFullyReturned && !group.isCancelled) ...[
-                      AppUI.finRow('Estimated Total:', formatMoney(group.grandTotal), bold: true),
+                      AppUI.finRow('Estimated Total:', formatMoney(displayGrandTotal), bold: true),
                       if (taxAmount > 0) AppUI.finRow('Includes Est. Tax:', formatMoney(taxAmount), color: Theme.of(context).textTheme.bodySmall?.color),
                       if (group.advance > 0) Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Row(children: [const Text('Adv/Security:', style: TextStyle(fontSize: 12.5)), _PaymentLabel(group.paymentMethod)]), Text(formatMoney(group.advance), style: kTabularStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500))]),
                       if (group.advance < 0) Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Row(children: [const Text('Refund Issued:', style: TextStyle(fontSize: 12.5)), _PaymentLabel(group.paymentMethod)]), Text(formatMoney(group.advance.abs()), style: kTabularStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500))]),
@@ -7155,69 +7246,51 @@ class UniversalRentalCard extends StatelessWidget {
               }
           ),
           SizedBox(height: compact ? 6 : 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Text(
-                  group.isCancelled
-                      ? (group.balance < -0.01 && !group.isSettled
-                          ? 'Refund Pending: ${formatMoney(group.balance, absolute: true)}'
-                          : 'VOIDED / CANCELLED')
-                      : (!group.isFullyReturned
-                          ? 'Current Balance: ${formatMoney(group.balance)}'
-                          : (group.isSettled ? 'Settled: Balance Cleared' : 'Final Balance: ${formatMoney(group.balance)}')),
-                  style: kTabularStyle.copyWith(
+          Builder(builder: (context) {
+            final displayBalance = isDayZero ? (0.0 - group.advance - group.badDebt) : group.balance;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Text(
+                    group.isCancelled
+                        ? (group.balance < -0.01 && !group.isSettled
+                            ? 'Refund Pending: ${formatMoney(group.balance, absolute: true)}'
+                            : 'VOIDED / CANCELLED')
+                        : (!group.isFullyReturned
+                            ? 'Current Balance: ${formatMoney(displayBalance)}'
+                            : (group.isSettled ? 'Settled: Balance Cleared' : 'Final Balance: ${formatMoney(group.balance)}')),
+                    style: kTabularStyle.copyWith(
                       color: group.isCancelled
                           ? (group.balance < -0.01 && !group.isSettled ? Colors.orange : Colors.grey)
-                          : (group.isSettled ? Colors.grey : (group.balance > 0 ? Colors.green : Colors.orange)),
+                          : (group.isSettled ? Colors.grey : (displayBalance > 0 ? Colors.green : Colors.orange)),
                       fontWeight: FontWeight.w700,
                       fontSize: compact ? 13 : 13.5,
+                    ),
                   ),
                 ),
-              ),
-              if (onViewPayments != null)
-                AppUI.ledgerIconButton(context, onPressed: onViewPayments!),
-              if (!group.isFullyReturned && !group.isCancelled && onReturn != null) ...[
-                const SizedBox(width: 10),
-                ElevatedButton.icon(
-                  icon: const Icon(Icons.check_circle_outline, size: 16),
-                  label: const Text('Return'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blue.withValues(alpha: 0.14),
-                    foregroundColor: Colors.blue,
-                    minimumSize: Size(0, compact ? 30 : 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                if (isActiveCard && onReturn != null) ...[
+                  const SizedBox(width: 10),
+                  AppUI.cardActionButton(
+                    context,
+                    icon: Icons.check_circle_outline,
+                    label: 'Return',
+                    color: Colors.blue,
+                    onPressed: onReturn!,
                   ),
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    onReturn!();
-                  },
-                ),
-              ] else if ((group.isFullyReturned || (group.isCancelled && group.balance < -0.01)) &&
-                  !group.isSettled &&
-                  (!group.isCancelled || group.balance < -0.01) &&
-                  onSettle != null) ...[
-                const SizedBox(width: 10),
-                ElevatedButton.icon(
-                  icon: Icon(group.balance < 0 ? Icons.undo : Icons.payments_outlined, size: 16),
-                  label: Text(group.balance < 0 ? 'Refund' : 'Settle'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: (group.balance < 0 ? Colors.orange : Colors.green).withValues(alpha: 0.14),
-                    foregroundColor: group.balance < 0 ? Colors.orange : Colors.green,
-                    minimumSize: Size(0, compact ? 30 : 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ] else if (!isActiveCard && onViewPayments != null) ...[
+                  const SizedBox(width: 10),
+                  AppUI.cardActionButton(
+                    context,
+                    icon: Icons.account_balance_wallet_outlined,
+                    label: 'View Ledger',
+                    color: cs.primary,
+                    onPressed: onViewPayments!,
                   ),
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    onSettle!();
-                  },
-                ),
+                ],
               ],
-            ],
-          ),
+            );
+          }),
         ]),
       ),
     );
@@ -7231,7 +7304,6 @@ class UniversalPOCard extends StatelessWidget {
   final int attachmentCount;
   final VoidCallback? onReload;
   final VoidCallback? onViewPayments;
-  final VoidCallback? onSettle;
 
   const UniversalPOCard({
     super.key,
@@ -7240,7 +7312,6 @@ class UniversalPOCard extends StatelessWidget {
     this.attachmentCount = 0,
     this.onReload,
     this.onViewPayments,
-    this.onSettle,
   });
 
   @override
@@ -7413,6 +7484,8 @@ class UniversalPOCard extends StatelessWidget {
                     onSelected: (val) async {
                       if (val == 'edit') {
                         await TransactionDialogs.editPO(context, po, () => onReload?.call());
+                      } else if (val == 'ledger') {
+                        onViewPayments?.call();
                       } else if (val == 'pdf') {
                         final size = await pickPdfSize(context);
                         if (size != null && context.mounted) {
@@ -7448,6 +7521,7 @@ class UniversalPOCard extends StatelessWidget {
                     },
                     itemBuilder: (_) => [
                       if (!isCancelled) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit PO')])),
+                      if (!isReceived && !isCancelled && onViewPayments != null) AppUI.ledgerMenuItem(context),
                       PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text(isReceived ? 'Vendor Bill PDF' : 'PO PDF', style: TextStyle(color: cs.primary))])),
                       PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                       if (!isCancelled) const PopupMenuItem(value: 'cancel', child: Row(children: [Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), SizedBox(width: 8), Text('Cancel PO', style: TextStyle(color: Colors.orange))])),
@@ -7509,44 +7583,23 @@ class UniversalPOCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (onViewPayments != null)
-                  AppUI.ledgerIconButton(context, onPressed: onViewPayments!),
                 if (!isReceived && !isCancelled) ...[
                   const SizedBox(width: 10),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.check_circle_outline, size: 16),
-                    label: const Text('Receive'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.blue.withValues(alpha: 0.14),
-                      foregroundColor: Colors.blue,
-                      minimumSize: Size(0, compact ? 30 : 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: () {
-                      HapticFeedback.lightImpact();
-                      TransactionDialogs.handlePOReceipt(context, po, parsedItems, () => onReload?.call());
-                    },
+                  AppUI.cardActionButton(
+                    context,
+                    icon: Icons.check_circle_outline,
+                    label: 'Receive',
+                    color: Colors.blue,
+                    onPressed: () => TransactionDialogs.handlePOReceipt(context, po, parsedItems, () => onReload?.call()),
                   ),
-                ] else if ((isReceived || (isCancelled && balance < -0.01)) &&
-                    (!isCancelled || balance < -0.01) &&
-                    !isSettled &&
-                    onSettle != null) ...[
+                ] else if (onViewPayments != null) ...[
                   const SizedBox(width: 10),
-                  ElevatedButton.icon(
-                    icon: Icon(balance < 0 ? Icons.undo : Icons.payments_outlined, size: 16),
-                    label: Text(balance < 0 ? 'Refund' : 'Settle'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: (balance < 0 ? Colors.green : Colors.redAccent).withValues(alpha: 0.14),
-                      foregroundColor: balance < 0 ? Colors.green : Colors.redAccent,
-                      minimumSize: Size(0, compact ? 30 : 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: () {
-                      HapticFeedback.lightImpact();
-                      onSettle!();
-                    },
+                  AppUI.cardActionButton(
+                    context,
+                    icon: Icons.account_balance_wallet_outlined,
+                    label: 'View Ledger',
+                    color: cs.primary,
+                    onPressed: onViewPayments!,
                   ),
                 ],
               ],
@@ -9253,11 +9306,10 @@ class TransactionDialogs {
                 const Icon(Icons.event_available),
               ]),
               onTap: () async {
-                final picked = await showDatePicker(
-                  context: ctx,
-                  initialDate: expDt ?? dt.add(const Duration(days: 7)),
+                final picked = await AppUI.pickDate(
+                  ctx,
+                  expDt ?? dt.add(const Duration(days: 7)),
                   firstDate: DateTime(dt.year, dt.month, dt.day),
-                  lastDate: DateTime(2100),
                 );
                 if (picked != null) setSt(() => expDt = picked);
               },
@@ -9389,11 +9441,10 @@ class TransactionDialogs {
               const Icon(Icons.event_available),
             ]),
             onTap: () async {
-              final picked = await showDatePicker(
-                context: ctx,
-                initialDate: expDt ?? dt.add(const Duration(days: 7)),
+              final picked = await AppUI.pickDate(
+                ctx,
+                expDt ?? dt.add(const Duration(days: 7)),
                 firstDate: DateTime(dt.year, dt.month, dt.day),
-                lastDate: DateTime(2100),
               );
               if (picked != null) setSt(() => expDt = picked);
             },
@@ -9591,11 +9642,10 @@ class AppUI {
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
             onTap: () async {
-              final picked = await showDatePicker(
-                context: context,
-                initialDate: expectedDate ?? baseDate.add(const Duration(days: 7)),
+              final picked = await AppUI.pickDate(
+                context,
+                expectedDate ?? baseDate.add(const Duration(days: 7)),
                 firstDate: DateTime(baseDate.year, baseDate.month, baseDate.day),
-                lastDate: DateTime(2100),
               );
               if (picked != null) onExpectedDateChanged(picked);
             },
@@ -10534,41 +10584,35 @@ class AppUI {
     );
   }
 
-  static Future<DateTime?> pickDateWithCurrentTime(BuildContext context, DateTime initialDate, {DateTime? firstDate, DateTime? lastDate}) async {
-    final s = appSettingsNotifier;
-    final p = await showDatePicker(
+  static Future<DateTime?> pickDate(
+    BuildContext context,
+    DateTime initialDate, {
+    DateTime? firstDate,
+    DateTime? lastDate,
+    String? helpText,
+  }) {
+    return showDatePicker(
       context: context,
       initialDate: initialDate,
       firstDate: firstDate ?? DateTime(2000),
       lastDate: lastDate ?? DateTime(2100),
-      initialEntryMode: DatePickerEntryMode.calendarOnly,
-      builder: (ctx, child) {
-        if (child == null) return const SizedBox.shrink();
-        final cs = Theme.of(ctx).colorScheme;
-        final isDark = Theme.of(ctx).brightness == Brightness.dark;
-        return Theme(
-          data: Theme.of(ctx).copyWith(
-            datePickerTheme: DatePickerThemeData(
-              backgroundColor: Theme.of(ctx).cardColor,
-              surfaceTintColor: Colors.transparent,
-              headerBackgroundColor: isDark ? const Color(0xFF1E2430) : const Color(0xFFEEF2F6),
-              headerForegroundColor: isDark ? const Color(0xFFF3F5F9) : const Color(0xFF0F172A),
-              headerHelpStyle: const TextStyle(fontSize: 0, height: 0),
-              headerHeadlineStyle: TextStyle(fontSize: s.isCompact ? 16 : 20, fontWeight: FontWeight.bold),
-              dayStyle: TextStyle(fontSize: s.isCompact ? 11.5 : 13),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: BorderSide(color: cs.outlineVariant, width: 1),
-              ),
-            ),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.center,
-            child: child,
-          ),
-        );
-      },
+      helpText: helpText,
+    );
+  }
+
+  static Future<DateTime?> pickDateWithCurrentTime(
+    BuildContext context,
+    DateTime initialDate, {
+    DateTime? firstDate,
+    DateTime? lastDate,
+    String? helpText,
+  }) async {
+    final p = await pickDate(
+      context,
+      initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: helpText,
     );
     if (p == null) return null;
     return DateTime(p.year, p.month, p.day, initialDate.hour, initialDate.minute, initialDate.second);
@@ -10769,18 +10813,42 @@ class AppUI {
     );
   }
 
-  static Widget ledgerIconButton(
+  static Widget cardActionButton(
     BuildContext context, {
+    required IconData icon,
+    required String label,
+    required Color color,
     required VoidCallback onPressed,
-    String tooltip = 'Transaction Ledger',
   }) {
-    return IconButton(
-      icon: Icon(Icons.receipt_long, color: Theme.of(context).colorScheme.primary, size: 20),
-      tooltip: tooltip,
-      padding: const EdgeInsets.all(4),
-      constraints: const BoxConstraints(),
-      visualDensity: VisualDensity.compact,
-      onPressed: onPressed,
+    final compact = AppProvider.of(context).isCompact;
+    return ElevatedButton.icon(
+      icon: Icon(icon, size: 16),
+      label: Text(label),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: color.withValues(alpha: 0.14),
+        foregroundColor: color,
+        minimumSize: Size(0, compact ? 30 : 34),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: () {
+        HapticFeedback.lightImpact();
+        onPressed();
+      },
+    );
+  }
+
+  static PopupMenuItem<String> ledgerMenuItem(BuildContext context) {
+    final c = Theme.of(context).colorScheme.primary;
+    return PopupMenuItem<String>(
+      value: 'ledger',
+      child: Row(
+        children: [
+          Icon(Icons.account_balance_wallet_outlined, size: 18, color: c),
+          const SizedBox(width: 8),
+          Text('View Ledger', style: TextStyle(color: c)),
+        ],
+      ),
     );
   }
 
@@ -12609,7 +12677,6 @@ class _HistoryTabState extends State<HistoryTab> {
                 attachmentCount: g.orderId != null ? (_attachmentCounts[g.orderId!] ?? 0) : 0,
                 showCustomerName: true,
                 onReload: _load,
-                onSettle: () => TransactionDialogs.settle(context, g, _load),
                 onPdf: g.orderId != null ? () => _openInvoicePdf(g.orderId!) : null,
                 onEdit: () => _editGroup(g),
                 onCancel: () => _cancel(g),
@@ -13493,7 +13560,6 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   }
 
   Future<void> _handleReturn(RentalGroup g) async => await TransactionDialogs.handleReturn(context, g, _load);
-  Future<void> _settleGroup(RentalGroup g) async => await TransactionDialogs.settle(context, g, _load);
 
   Widget _buildCard(RentalGroup g) {
     final docNum = g.invoiceNumber.isNotEmpty
@@ -13507,7 +13573,6 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
       onReload: _load,
       onEdit: () => TransactionDialogs.editGroup(context, g, _load),
       onReturn: !g.isFullyReturned ? () => _handleReturn(g) : null,
-      onSettle: (g.isFullyReturned || g.isCancelled) && !g.isSettled && (!g.isCancelled || g.balance < -0.01) ? () => _settleGroup(g) : null,
       onProforma: !g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: false) : null,
       onPdf: g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: true) : null,
       onCancel: !g.isCancelled ? () async { final label = g.isFullyReturned ? 'Invoice' : 'Order'; final confirmed = await _confirmDialog(context, title: 'Cancel $label', message: 'Cancel $label?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.cancelRentalGroup(g.items.map((i) => i['id'] as int).toList()); _load(); } } : null,
@@ -13778,13 +13843,13 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                   final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
                   final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
                   final poNum = po['poNumber'] as String? ?? '';
+                  final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                   return UniversalPOCard(
                     po: po,
                     paymentLogs: _paymentLogsByPO[poId],
                     attachmentCount: _attachmentCounts[poId] ?? 0,
                     onReload: _load,
-                    onSettle: () => TransactionDialogs.settlePO(context, po, _load),
-                    onViewPayments: (isRec || ap.abs() > 0.01 || disc > 0.01)
+                    onViewPayments: (isRec || isCanc || ap.abs() > 0.01 || disc > 0.01)
                         ? () => AppUI.showLedgerViewPicker(
                               context,
                               ledgerType: 'Vendor Ledger (A/P)',
@@ -14250,13 +14315,13 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                     final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
                     final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
                     final poNum = po['poNumber'] as String? ?? '';
+                    final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                     return UniversalPOCard(
                       po: po,
                       paymentLogs: _paymentLogsByPO[poId],
                       attachmentCount: _attachmentCounts[poId] ?? 0,
                       onReload: _loadData,
-                      onSettle: () => TransactionDialogs.settlePO(context, po, _loadData),
-                      onViewPayments: (isReceived || ap.abs() > 0.01 || disc > 0.01)
+                      onViewPayments: (isReceived || isCanc || ap.abs() > 0.01 || disc > 0.01)
                           ? () => AppUI.showLedgerViewPicker(
                                 context,
                                 ledgerType: 'Vendor Ledger (A/P)',
@@ -17425,3 +17490,4 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
+
