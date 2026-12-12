@@ -1,0 +1,52 @@
+def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def centralPattern = ~/^https:\/\/(repo\.maven\.apache\.org|repo1\.maven\.org)\/maven2\/?/
+def fallbackName = 'mavenCentralBehindMirror'
+
+def configureMirror = { RepositoryHandler repos ->
+    def matchedCentral = false
+    repos.all { repo ->
+        if (repo.name == fallbackName) return
+        if (repo instanceof MavenArtifactRepository && repo.url.toString() ==~ centralPattern) {
+            repo.url = mirrorUrl
+            matchedCentral = true
+        }
+    }
+    if (matchedCentral && repos.findByName(fallbackName) == null) {
+        repos.maven {
+            name = fallbackName
+            url = 'https://repo.maven.apache.org/maven2/'
+        }
+    }
+}
+
+beforeSettings { settings ->
+    configureMirror(settings.buildscript.repositories)
+    configureMirror(settings.pluginManagement.repositories)
+    configureMirror(settings.dependencyResolutionManagement.repositories)
+}
+
+settingsEvaluated { settings ->
+    if (settings.pluginManagement.repositories.isEmpty()) {
+        settings.pluginManagement.repositories {
+            maven {
+                url = mirrorUrl
+                mavenContent { releasesOnly() }
+            }
+            gradlePluginPortal()
+            maven {
+                name = fallbackName
+                url = 'https://repo.maven.apache.org/maven2/'
+            }
+        }
+    } else {
+        configureMirror(settings.pluginManagement.repositories)
+    }
+    configureMirror(settings.dependencyResolutionManagement.repositories)
+}
+
+allprojects { project ->
+    configureMirror(project.buildscript.repositories)
+    if (project.repositories.size() > 0) {
+        configureMirror(project.repositories)
+    }
+}
