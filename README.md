@@ -9,8 +9,8 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `2.8.12`
-- **Database Schema:** `v49`
+- **App Version:** `2.9.0`
+- **Database Schema:** `v51`
 - **Platform:** Android (Flutter)
 - **Showcase Website:** [rental-manager-ab0a02.gitlab.io](https://rental-manager-ab0a02.gitlab.io/) *(Mirror: [GitHub Pages](https://wjust4435.github.io/rental_manager/))*
 
@@ -51,21 +51,21 @@ Account switcher, separate databases per business, verified business logo, per-b
 Item tracking with categories, supplier linking, item-wise default tax rates, HSN/tax codes, daily/monthly billing units, availability checks, depreciation tracking, maintenance logs, search & filter.
 
 ### 👥 Parties (Customers & Suppliers)
-Unified Customers & Suppliers directory, auto-generated Customer IDs (`C0001`, etc.) & Supplier IDs (`S0001`, etc.) with customizable prefixes/sequences, per-party bank account & UPI/payment link details, KYC/document attachments, blacklist flags (preserving audit history without destructive deletion), lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
+Unified Customers & Suppliers directory, auto-generated Customer IDs (`C0001`, etc.) & Supplier IDs (`S0001`, etc.) with customizable prefixes/sequences, per-party default **Payment Terms** (`Off`, `Due on Receipt`, `NET 7/15/30/45/60`, `Custom`), per-party bank account & UPI/payment link details, KYC/document attachments, blacklist flags (preserving audit history without destructive deletion), lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
 
 ### 🛒 Rental Orders
-Multi-item orders, auto-generated locked Order/Proforma/Invoice numbers with optional Customer PO/Ref #, expected return dates, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, settlement discounts, order attachments, order cancellation, automatic inventory restoration.
+Multi-item orders, auto-generated locked Order/Proforma/Invoice numbers with optional Customer PO/Ref #, expected return dates, live duration-aware order totals breakdown, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, settlement discounts, order attachments, order cancellation, automatic inventory restoration.
 
 ### 💰 Payments & Ledgers
-**Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, configurable underpayment tolerance auto-clear, flat/% settlement discounts, **payment proof attachments**, bad debt write-offs.  
-**History Tab:** Complete immutable transaction log for both customers and vendors with entry/batch reversal support, batch payment & reference tags (`PAY`/`VPAY`), settlement discount breakdown, payment proof attachments (view & add), payment method tracking, timestamp display, search & filter.
+**Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, symmetric **Payment Tolerance (Round-Off)** auto-clear (`±` tracked separately from discounts/tax), excess overpayment `Refund Due` tracking, flat/% settlement discounts, **payment proof attachments**, bad debt write-offs.  
+**History Tab:** Complete immutable transaction log for both customers and vendors with entry/batch reversal support, batch payment & reference tags (`PAY`/`VPAY`), settlement discount & round-off breakdowns, payment proof attachments (view & add), payment method tracking, timestamp display, search & filter.
 
 ### 📋 POs & Bills
 Supplier Purchase Orders & Vendor Bills, auto-generated locked PO numbers, pending PO vs received Vendor Bill workflow, expected delivery & overdue tracking, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct` with automatic Input Tax Credit reversal on rejected goods), vendor payment logs, inventory integration, PO cancellation, attachments.
 
 ### 📈 Financial Reports
-- **P&L Statement:** Gross revenue, penalties, discounts, bad debt, expenses, net profit
-- **A/R & A/P Aging Summary:** Receivables and Payables by aging buckets (0-30, 31-60, 61-90, 90+ days)
+- **P&L Statement:** Gross revenue, penalties, discounts, payment round-off (net), bad debt, expenses, net profit
+- **A/R & A/P Aging Summary:** Due-date-aware Receivables and Payables by 5 aging buckets (`Current (Not Due)`, `1-30`, `31-60`, `61-90`, `90+` days)
 - **Tax Liability:** Fiscal year output tax vs received Vendor Bill Input Tax Credit (ITC), slab-wise breakdown
 - **Asset Valuation & ROI:** Fleet capital cost, book value, accumulated depreciation (SLM/WDV), and equipment ROI %
 
@@ -76,15 +76,15 @@ Operating expenses & non-operational income with categories, payment methods, ve
 Write-off tracking, recovery workflow with payment proof attachments and accurate partial-recovery balance tracking, dedicated losses screen, customer lifetime stats integration.
 
 ### 📄 Document Center & Professional Invoicing
-Unified **Document Center** (`Sales Docs (A/R)` & `Purchase Docs (A/P)`) for Proformas, Final Invoices, Purchase Orders, and Vendor Bills with 1-tap PDF preview, share, and attachments.  
-**PDF Features:** A4/57mm thermal formats, tax modes (Exclusive/Inclusive), item-wise tax slabs (CGST/SGST/GST/VAT), business branding & optional logo, UPI/Payment QR codes, itemized breakdowns & settlement discounts, preview/share/print.
+Unified **Document Center** (`Sales Docs (A/R)` & `Purchase Docs (A/P)`) for Proformas, Final Invoices, Purchase Orders, and Vendor Bills with 1-tap high-DPI PDF preview, share, and attachments.  
+**PDF Features:** A4/57mm thermal formats, tax modes (Exclusive/Inclusive), item-wise tax slabs (CGST/SGST/GST/VAT), payment terms & due dates, business branding & optional logo, UPI/Payment QR codes, itemized breakdowns & settlement discounts/round-off, preview/share/print.
 
 ### 🔔 Smart Notifications
-Overdue rental alerts, pending payment reminders, daily summary digest (fires once per day max), custom notification icon matching app branding, individual toggles.
+Open rental alerts, due-date-aware pending payment reminders, daily summary digest (fires once per day max), custom notification icon matching app branding, individual toggles.
 
 ### ⚙️ Settings
 **Appearance:** Light/Dark/System theme, 3 app icon variants (`icon2` default), UI density (`Compact` default / `Comfortable`), font size, font style (`IBM Plex Sans Condensed` / `Roboto`).  
-**Business:** Shortcut to per-business Region, Currency & Bank details, overdue threshold, underpayment tolerance, Customer Auto-ID & Supplier Auto-ID prefixes/sequences, PDF signature toggles, Logo on 57mm Thermal toggle, invoice editing permissions.  
+**Business:** Shortcut to per-business Region, Currency & Bank details, open rental alert threshold, symmetric payment tolerance (`±` round-off), Customer Auto-ID & Supplier Auto-ID prefixes/sequences, PDF signature toggles, Logo on 57mm Thermal toggle, invoice editing permissions.  
 **Dashboard:** Top customers toggle, payment timestamp toggle.  
 **Regional:** Number grouping format (Match Business Region / Indian / International / European), date format, time format (12h/24h).  
 **About:** Manual Check for Updates (GitHub & GitLab releases), Privacy & Terms.

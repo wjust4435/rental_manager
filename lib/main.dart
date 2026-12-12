@@ -34,7 +34,7 @@ import 'package:image/image.dart' as img;
 import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.8.12';
+const String kAppVersion = '2.9.0';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -771,7 +771,7 @@ class NotificationService {
       body = '$rentalCount overdue rental${rentalCount > 1 ? 's' : ''} & $poCount overdue PO deliver${poCount > 1 ? 'ies' : 'y'}. Tap to review.';
     } else if (rentalCount > 0) {
       title = 'Overdue Rentals';
-      body = '$rentalCount rental${rentalCount > 1 ? 's are' : ' is'} overdue ($days+ days). Tap to review.';
+      body = '$rentalCount rental${rentalCount > 1 ? 's are' : ' is'} overdue for return ($days+ days). Tap to review.';
     } else {
       title = 'Overdue PO Deliveries';
       body = '$poCount purchase order deliver${poCount > 1 ? 'ies are' : 'y is'} overdue. Tap to review.';
@@ -780,17 +780,33 @@ class NotificationService {
   }
 
   static Future<void> _checkPendingPayments(List<RentalGroup> groups, List<Map<String, dynamic>> receivedPOs) async {
-    final arPending = groups.where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).toList();
+    final now = DateTime.now();
+    final pureToday = DateTime(now.year, now.month, now.day);
+    bool isPaymentDue(String dueDateStr) {
+      final trimmed = dueDateStr.trim();
+      if (trimmed.isEmpty) return true; // Payment terms Off -> due immediately
+      final due = DateTime.tryParse(trimmed);
+      if (due == null) return true;
+      final pureDue = DateTime(due.year, due.month, due.day);
+      return !pureToday.isBefore(pureDue); // true if today >= dueDate
+    }
+
+    final arPending = groups.where((g) =>
+      !g.isCancelled &&
+      g.isFullyReturned &&
+      !g.isSettled &&
+      g.balance > 0.01 &&
+      isPaymentDue(g.dueDate)
+    ).toList();
     final apPending = receivedPOs.where((po) {
       if ((po['isCancelled'] as int? ?? 0) == 1) return false;
-      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      return (gt - ap) > 0.01;
+      if (DatabaseHelper.poBalance(po) <= 0.01) return false;
+      return isPaymentDue(po['dueDate'] as String? ?? '');
     }).toList();
     if (arPending.isEmpty && apPending.isEmpty) return;
 
     final arTotal = arPending.fold(0.0, (sum, g) => sum + g.balance);
-    final apTotal = apPending.fold(0.0, (sum, po) => sum + (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0)));
+    final apTotal = apPending.fold(0.0, (sum, po) => sum + DatabaseHelper.poBalance(po));
 
     final String title;
     final String body;
@@ -817,7 +833,7 @@ class NotificationService {
     final apPendingTotal = receivedPOs
         .where((po) => (po['isCancelled'] as int? ?? 0) == 0)
         .fold(0.0, (sum, po) {
-          final bal = ((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0);
+          final bal = DatabaseHelper.poBalance(po);
           return bal > 0.01 ? sum + bal : sum;
         });
     await _show(
@@ -850,10 +866,18 @@ class NotificationService {
 
 // ========Database Helper========
 class DatabaseHelper {
-  static const int _dbVersion = 49;
+  static const int _dbVersion = 51;
   static Database? _db;
   static Future<Database>? _dbFuture;
   static String _activeDbFile = 'rental_manager_v1.db';
+
+  static double poBalance(Map<String, dynamic> po) {
+    final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
+    final gt = isCancelled ? 0.0 : ((po['grandTotal'] as num?)?.toDouble() ?? 0.0);
+    final ro = isCancelled ? 0.0 : ((po['roundOff'] as num?)?.toDouble() ?? 0.0);
+    final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
+    return (gt + ro) - ap;
+  }
 
   // Financial Reversal Logic for Procurement
   static Future<void> cancelPurchaseOrder(int poId) async {
@@ -902,7 +926,8 @@ class DatabaseHelper {
         paidAt TEXT NOT NULL,
         batchId TEXT DEFAULT '',
         referenceNo TEXT DEFAULT '',
-        discount REAL DEFAULT 0
+        discount REAL DEFAULT 0,
+        roundOff REAL DEFAULT 0
       )
     ''');
   }
@@ -1039,19 +1064,19 @@ class DatabaseHelper {
             "CREATE TABLE items(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT DEFAULT 'General', total INTEGER NOT NULL DEFAULT 0, rented INTEGER DEFAULT 0, lostQty INTEGER DEFAULT 0, notes TEXT DEFAULT '', purchasePrice REAL DEFAULT 0, purchaseDate TEXT DEFAULT '', expectedLifeMonths INTEGER DEFAULT 0, supplierId INTEGER DEFAULT NULL, defaultTaxRate REAL DEFAULT NULL, taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day', defaultRentalRate REAL DEFAULT NULL)"
         );
         await db.execute(
-            "CREATE TABLE rentals(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER, orderId INTEGER, customerId INTEGER, contractor TEXT, phone TEXT, phone2 TEXT DEFAULT '', address TEXT, advanceDeposit REAL DEFAULT 0, discount REAL DEFAULT 0, badDebt REAL DEFAULT 0, qty INTEGER, checkoutDate TEXT, rentalRate REAL DEFAULT 0, returned INTEGER DEFAULT 0, returnDate TEXT, notes TEXT DEFAULT '', isSettled INTEGER DEFAULT 0, paymentMethod TEXT DEFAULT '', penaltyFee REAL DEFAULT 0, damagedQty INTEGER DEFAULT 0, isCancelled INTEGER DEFAULT 0, invoiceNumber TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxRate REAL DEFAULT NULL, taxType TEXT DEFAULT '', taxMode TEXT DEFAULT '', taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day', expectedReturnDate TEXT DEFAULT '')"
+            "CREATE TABLE rentals(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER, orderId INTEGER, customerId INTEGER, contractor TEXT, phone TEXT, phone2 TEXT DEFAULT '', address TEXT, advanceDeposit REAL DEFAULT 0, discount REAL DEFAULT 0, roundOff REAL DEFAULT 0, badDebt REAL DEFAULT 0, qty INTEGER, checkoutDate TEXT, rentalRate REAL DEFAULT 0, returned INTEGER DEFAULT 0, returnDate TEXT, notes TEXT DEFAULT '', isSettled INTEGER DEFAULT 0, paymentMethod TEXT DEFAULT '', penaltyFee REAL DEFAULT 0, damagedQty INTEGER DEFAULT 0, isCancelled INTEGER DEFAULT 0, invoiceNumber TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxRate REAL DEFAULT NULL, taxType TEXT DEFAULT '', taxMode TEXT DEFAULT '', taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day', expectedReturnDate TEXT DEFAULT '')"
         );
         await db.execute(
-            "CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, customerNumber TEXT DEFAULT '', name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT, notes TEXT DEFAULT '', joinedDate TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0, partyType TEXT DEFAULT 'Customer', taxRegNo TEXT DEFAULT '', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', paymentLink TEXT DEFAULT '')"
+            "CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, customerNumber TEXT DEFAULT '', name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT, notes TEXT DEFAULT '', joinedDate TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0, partyType TEXT DEFAULT 'Customer', taxRegNo TEXT DEFAULT '', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', paymentLink TEXT DEFAULT '', paymentTermDays INTEGER DEFAULT NULL)"
         );
         await db.execute(
-            "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, customerId INTEGER, customerName TEXT, createdDate TEXT, proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '', customerRefNo TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '')"
+            "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, customerId INTEGER, customerName TEXT, createdDate TEXT, proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '', customerRefNo TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '', paymentTermDays INTEGER DEFAULT NULL, dueDate TEXT DEFAULT '')"
         );
         await db.execute(
-            "CREATE TABLE payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, orderId INTEGER, fallbackRentalId INTEGER, amount REAL NOT NULL, method TEXT DEFAULT '', paidAt TEXT DEFAULT '', isCleared INTEGER DEFAULT 0, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0, isRecovery INTEGER DEFAULT 0)"
+            "CREATE TABLE payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, orderId INTEGER, fallbackRentalId INTEGER, amount REAL NOT NULL, method TEXT DEFAULT '', paidAt TEXT DEFAULT '', isCleared INTEGER DEFAULT 0, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0, roundOff REAL DEFAULT 0, isRecovery INTEGER DEFAULT 0)"
         );
         await db.execute(
-            "CREATE TABLE vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0)"
+            "CREATE TABLE vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0, roundOff REAL DEFAULT 0)"
         );
         await db.execute(
             "CREATE TABLE business_info(id INTEGER PRIMARY KEY, name TEXT DEFAULT '', phone TEXT DEFAULT '', phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', taxProfile TEXT DEFAULT 'No Tax', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '', fyStartMonth INTEGER DEFAULT 4, logoPath TEXT DEFAULT '', countryCode TEXT DEFAULT 'IN', currencySymbol TEXT DEFAULT '\\u20B9', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', paymentLink TEXT DEFAULT '')"
@@ -1066,7 +1091,7 @@ class DatabaseHelper {
             "CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, vendorNumber TEXT DEFAULT '', name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)"
         );
         await db.execute(
-            "CREATE TABLE purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive')"
+            "CREATE TABLE purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, roundOff REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive', paymentTermDays INTEGER DEFAULT NULL, dueDate TEXT DEFAULT '')"
         );
         await db.execute(
             "CREATE TABLE purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '', receivedDate TEXT DEFAULT '')"
@@ -1386,6 +1411,21 @@ class DatabaseHelper {
             await db.execute("ALTER TABLE vendor_payment_logs ADD COLUMN discount REAL DEFAULT 0");
           } catch (_) {}
         }
+
+        if (oldV < 51) {
+          try {
+            await db.execute("ALTER TABLE rentals ADD COLUMN roundOff REAL DEFAULT 0");
+          } catch (_) {}
+          try {
+            await db.execute("ALTER TABLE purchase_orders ADD COLUMN roundOff REAL DEFAULT 0");
+          } catch (_) {}
+          try {
+            await db.execute("ALTER TABLE payment_logs ADD COLUMN roundOff REAL DEFAULT 0");
+          } catch (_) {}
+          try {
+            await db.execute("ALTER TABLE vendor_payment_logs ADD COLUMN roundOff REAL DEFAULT 0");
+          } catch (_) {}
+        }
       },
     );
     await _healSchema(db);
@@ -1441,6 +1481,7 @@ class DatabaseHelper {
     await safeAddColumn("customers", "upiId TEXT DEFAULT ''");
     await safeAddColumn("customers", "upiName TEXT DEFAULT ''");
     await safeAddColumn("customers", "paymentLink TEXT DEFAULT ''");
+    await safeAddColumn("customers", "paymentTermDays INTEGER DEFAULT NULL");
 
     await safeAddColumn("suppliers", "vendorNumber TEXT DEFAULT ''");
     await safeAddColumn("suppliers", "taxRegNo TEXT DEFAULT ''");
@@ -1455,10 +1496,13 @@ class DatabaseHelper {
     await safeAddColumn("rentals", "taxCode TEXT DEFAULT ''");
     await safeAddColumn("rentals", "billingUnit TEXT DEFAULT 'day'");
     await safeAddColumn("rentals", "expectedReturnDate TEXT DEFAULT ''");
+    await safeAddColumn("rentals", "roundOff REAL DEFAULT 0");
 
     await safeAddColumn("orders", "proformaNumber TEXT DEFAULT ''");
     await safeAddColumn("orders", "invoiceNumber TEXT DEFAULT ''");
     await safeAddColumn("orders", "customerRefNo TEXT DEFAULT ''");
+    await safeAddColumn("orders", "paymentTermDays INTEGER DEFAULT NULL");
+    await safeAddColumn("orders", "dueDate TEXT DEFAULT ''");
     await safeAddColumn("orders", "voidedAt TEXT DEFAULT ''");
     await safeAddColumn("orders", "taxType TEXT DEFAULT 'none'");
     await safeAddColumn("orders", "taxRate REAL DEFAULT 0");
@@ -1468,9 +1512,12 @@ class DatabaseHelper {
     await safeAddColumn("purchase_orders", "billNumber TEXT DEFAULT ''");
     await safeAddColumn("purchase_orders", "receivedDate TEXT DEFAULT ''");
     await safeAddColumn("purchase_orders", "expectedDeliveryDate TEXT DEFAULT ''");
+    await safeAddColumn("purchase_orders", "paymentTermDays INTEGER DEFAULT NULL");
+    await safeAddColumn("purchase_orders", "dueDate TEXT DEFAULT ''");
     await safeAddColumn("purchase_orders", "isReceived INTEGER DEFAULT 1");
     await safeAddColumn("purchase_orders", "discount REAL DEFAULT 0");
     await safeAddColumn("purchase_orders", "penaltyFee REAL DEFAULT 0");
+    await safeAddColumn("purchase_orders", "roundOff REAL DEFAULT 0");
     await safeAddColumn("purchase_orders", "isCancelled INTEGER DEFAULT 0");
     await safeAddColumn("purchase_orders", "taxType TEXT DEFAULT 'none'");
     await safeAddColumn("purchase_orders", "taxMode TEXT DEFAULT 'exclusive'");
@@ -1510,10 +1557,12 @@ class DatabaseHelper {
     await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");
     await safeAddColumn("payment_logs", "discount REAL DEFAULT 0");
+    await safeAddColumn("payment_logs", "roundOff REAL DEFAULT 0");
     await safeAddColumn("payment_logs", "isRecovery INTEGER DEFAULT 0");
     await safeAddColumn("vendor_payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
     await safeAddColumn("vendor_payment_logs", "discount REAL DEFAULT 0");
+    await safeAddColumn("vendor_payment_logs", "roundOff REAL DEFAULT 0");
   }
 
   // --- EXPENSE TRACKING LOGIC ---
@@ -1599,7 +1648,19 @@ class DatabaseHelper {
       final isReceived = (poData.remove('isReceived') as bool?) ?? true;
 
       poData['isReceived'] = isReceived ? 1 : 0;
-      poData['receivedDate'] = isReceived ? (poData['orderDate'] ?? isoDate(DateTime.now())) : '';
+      final recDateStr = isReceived ? ((poData['orderDate'] as String? ?? '').isNotEmpty ? poData['orderDate'] as String : isoDate(DateTime.now())) : '';
+      poData['receivedDate'] = recDateStr;
+      if (isReceived && poData['paymentTermDays'] == null && (poData['dueDate'] as String? ?? '').trim().isEmpty) {
+        final supId = poData['supplierId'] as int?;
+        if (supId != null) {
+          final supRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id = ?', whereArgs: [supId], limit: 1)).firstOrNull;
+          final termDays = supRow?['paymentTermDays'] as int?;
+          if (termDays != null && termDays >= 0) {
+            poData['paymentTermDays'] = termDays;
+            poData['dueDate'] = computeDueDate(recDateStr, termDays);
+          }
+        }
+      }
 
       poId = await txn.insert('purchase_orders', poData);
 
@@ -1872,6 +1933,18 @@ class DatabaseHelper {
         if (billNumber.trim().isNotEmpty) {
           updates['billNumber'] = billNumber.trim();
         }
+        final existingDue = (po['dueDate'] as String? ?? '').trim();
+        if (existingDue.isEmpty && po['paymentTermDays'] == null) {
+          final supId = po['supplierId'] as int?;
+          if (supId != null) {
+            final supRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id = ?', whereArgs: [supId], limit: 1)).firstOrNull;
+            final termDays = supRow?['paymentTermDays'] as int?;
+            if (termDays != null && termDays >= 0) {
+              updates['paymentTermDays'] = termDays;
+              updates['dueDate'] = computeDueDate(receivedDate, termDays);
+            }
+          }
+        }
         await txn.update('purchase_orders', updates, where: 'id = ?', whereArgs: [poId]);
       } else if (billNumber.trim().isNotEmpty) {
         await txn.update('purchase_orders', {'billNumber': billNumber.trim()}, where: 'id = ?', whereArgs: [poId]);
@@ -1913,11 +1986,11 @@ $_poItemsSummarySql
   // ------------------------------------------
   // ACCOUNTS PAYABLE (A/P) LEDGER
   // ------------------------------------------
-  static Future<int?> recordPOPayment(int poId, double amount, String method, String date, String poNumber, String supplierName, {double discountAmount = 0.0, String batchId = '', String referenceNo = ''}) async {
+  static Future<int?> recordPOPayment(int poId, double amount, String method, String date, String poNumber, String supplierName, {double discountAmount = 0.0, double roundOff = 0.0, String batchId = '', String referenceNo = ''}) async {
     final db = await getDatabase();
     return db.transaction((txn) async {
       int? insertedLogId;
-      if (amount.abs() > 0.0001 || discountAmount > 0.0001) {
+      if (amount.abs() > 0.0001 || discountAmount > 0.0001 || roundOff.abs() > 0.0001) {
         if (amount.abs() > 0.0001) {
           await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
         }
@@ -1930,12 +2003,19 @@ $_poItemsSummarySql
           'batchId': batchId,
           'referenceNo': referenceNo,
           'discount': discountAmount > 0.0001 ? discountAmount : 0.0,
+          'roundOff': roundOff.abs() > 0.0001 ? roundOff : 0.0,
         });
       }
       if (discountAmount > 0.0001) {
         await txn.rawUpdate(
           'UPDATE purchase_orders SET discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
           [discountAmount, discountAmount, poId],
+        );
+      }
+      if (roundOff.abs() > 0.0001) {
+        await txn.rawUpdate(
+          'UPDATE purchase_orders SET roundOff = COALESCE(roundOff, 0) + ? WHERE id = ?',
+          [roundOff, poId],
         );
       }
       return insertedLogId;
@@ -1962,7 +2042,8 @@ $_poItemsSummarySql
         final poId = alloc['poId'] as int;
         final amount = (alloc['amount'] as num).toDouble();
         final disc = (alloc['discount'] as num?)?.toDouble() ?? 0.0;
-        if (amount.abs() <= 0.0001 && disc <= 0.0001) continue;
+        final ro = (alloc['roundOff'] as num?)?.toDouble() ?? 0.0;
+        if (amount.abs() <= 0.0001 && disc <= 0.0001 && ro.abs() <= 0.0001) continue;
 
         if (amount.abs() > 0.0001) {
           await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
@@ -1975,12 +2056,19 @@ $_poItemsSummarySql
           'batchId': batchId,
           'referenceNo': referenceNo,
           'discount': disc > 0.0001 ? disc : 0.0,
+          'roundOff': ro.abs() > 0.0001 ? ro : 0.0,
         });
         logIds.add(id);
         if (disc > 0.0001) {
           await txn.rawUpdate(
             'UPDATE purchase_orders SET discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
             [disc, disc, poId],
+          );
+        }
+        if (ro.abs() > 0.0001) {
+          await txn.rawUpdate(
+            'UPDATE purchase_orders SET roundOff = COALESCE(roundOff, 0) + ? WHERE id = ?',
+            [ro, poId],
           );
         }
       }
@@ -2001,13 +2089,14 @@ $_poItemsSummarySql
           ? await txn.query('vendor_payment_logs', where: 'batchId = ?', whereArgs: [batchId])
           : [target];
 
-      final Map<int, ({double amt, double disc})> byPo = {};
+      final Map<int, ({double amt, double disc, double ro})> byPo = {};
       for (final row in logsToDelete) {
         final poId = row['poId'] as int;
         final amt = (row['amount'] as num?)?.toDouble() ?? 0.0;
         final disc = (row['discount'] as num?)?.toDouble() ?? 0.0;
+        final ro = (row['roundOff'] as num?)?.toDouble() ?? 0.0;
         final prev = byPo[poId];
-        byPo[poId] = (amt: (prev?.amt ?? 0.0) + amt, disc: (prev?.disc ?? 0.0) + disc);
+        byPo[poId] = (amt: (prev?.amt ?? 0.0) + amt, disc: (prev?.disc ?? 0.0) + disc, ro: (prev?.ro ?? 0.0) + ro);
       }
 
       final ids = logsToDelete.map((r) => r['id'] as int).toList();
@@ -2028,8 +2117,8 @@ $_poItemsSummarySql
 
       for (final e in byPo.entries) {
         await txn.rawUpdate(
-          'UPDATE purchase_orders SET amountPaid = COALESCE(amountPaid, 0) - ?, discount = MAX(0, COALESCE(discount, 0) - ?), grandTotal = COALESCE(grandTotal, 0) + ? WHERE id = ?',
-          [e.value.amt, e.value.disc, e.value.disc, e.key],
+          'UPDATE purchase_orders SET amountPaid = COALESCE(amountPaid, 0) - ?, discount = MAX(0, COALESCE(discount, 0) - ?), grandTotal = COALESCE(grandTotal, 0) + ?, roundOff = COALESCE(roundOff, 0) - ? WHERE id = ?',
+          [e.value.amt, e.value.disc, e.value.disc, e.value.ro, e.key],
         );
       }
       return ids.length;
@@ -2090,6 +2179,18 @@ $_poItemsSummarySql
   static String isoDate(DateTime dt) => dt.toIso8601String();
   static String isoNow() => DateTime.now().toIso8601String();
 
+  static String formatPaymentTerms(int? days) {
+    if (days == null || days < 0) return 'Off';
+    if (days == 0) return 'Due on Receipt';
+    return 'NET $days';
+  }
+
+  static String computeDueDate(String baseIso, int? termDays) {
+    if (termDays == null || termDays < 0) return '';
+    final dt = _safeParseDate(baseIso) ?? DateTime.now();
+    return DateTime(dt.year, dt.month, dt.day + termDays).toIso8601String();
+  }
+
   // ------------------------------------------
   // SQL SCALABILITY & PAGINATION ENGINE
   // ------------------------------------------
@@ -2129,9 +2230,7 @@ $_poItemsSummarySql
     final pos = await db.query('purchase_orders', where: 'COALESCE(isCancelled, 0) = 0 AND COALESCE(isReceived, 1) = 1');
     double pendingPayables = 0.0;
     for (final po in pos) {
-      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      final bal = gt - ap;
+      final bal = poBalance(po);
       if (bal > 0.01) pendingPayables += bal;
     }
 
@@ -2251,6 +2350,7 @@ $_poItemsSummarySql
     final lines = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, COALESCE(orders.customerName, '') as orderCustomerName, "
           "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
+          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
           "CASE WHEN (rentals.phone2 IS NULL OR rentals.phone2 = '') THEN COALESCE(customers.phone2, '') ELSE rentals.phone2 END as phone2 "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
@@ -2501,6 +2601,7 @@ $_poItemsSummarySql
     final rows = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
           "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
+          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
           "CASE WHEN (rentals.phone2 IS NULL OR rentals.phone2 = '') THEN COALESCE(customers.phone2, '') ELSE rentals.phone2 END as phone2 "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
@@ -2535,6 +2636,7 @@ $_poItemsSummarySql
     required String contractor, required String phone, required String phone2,
     required String address, required double advanceDeposit, required String paymentMethod,
     required String checkoutDate, required String notes, String expectedReturnDate = '', String? customerRefNo,
+    bool updatePaymentTerms = false, int? paymentTermDays,
   }) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
@@ -2559,6 +2661,16 @@ $_poItemsSummarySql
           'createdDate': checkoutDate,
         };
         if (customerRefNo != null) orderUpdates['customerRefNo'] = customerRefNo.trim();
+        if (updatePaymentTerms) {
+          DateTime? latestRet;
+          for (final r in group.items) {
+            final d = _safeParseDate(r['returnDate']);
+            if (d != null && (latestRet == null || d.isAfter(latestRet))) latestRet = d;
+          }
+          final baseIso = latestRet != null ? isoDate(latestRet) : checkoutDate;
+          orderUpdates['paymentTermDays'] = (paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null;
+          orderUpdates['dueDate'] = computeDueDate(baseIso, paymentTermDays);
+        }
         await txn.update('orders', orderUpdates, where: 'id=?', whereArgs: [group.orderId]);
       }
 
@@ -2623,6 +2735,34 @@ $_poItemsSummarySql
     });
   }
 
+  static Future<void> _finalizeOrderInvoice(Transaction txn, int orderId, String returnDate) async {
+    final orderRow = (await txn.query('orders', where: 'id=?', whereArgs: [orderId])).firstOrNull;
+    if (orderRow == null) return;
+    final updates = <String, dynamic>{};
+    if ((orderRow['invoiceNumber'] as String? ?? '').isEmpty) {
+      final bizRows = await txn.query('business_info', where: 'id=1');
+      final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
+      final dt = DateTime.parse(returnDate);
+      final fyPrefix = getFiscalYear(dt, fyStartMonth);
+      updates['invoiceNumber'] = await generateNextSequence(txn, 'INV', fyPrefix);
+    }
+    final existingDue = (orderRow['dueDate'] as String? ?? '').trim();
+    if (existingDue.isEmpty && orderRow['paymentTermDays'] == null) {
+      final custId = orderRow['customerId'] as int?;
+      if (custId != null) {
+        final custRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id=?', whereArgs: [custId], limit: 1)).firstOrNull;
+        final termDays = custRow?['paymentTermDays'] as int?;
+        if (termDays != null && termDays >= 0) {
+          updates['paymentTermDays'] = termDays;
+          updates['dueDate'] = computeDueDate(returnDate, termDays);
+        }
+      }
+    }
+    if (updates.isNotEmpty) {
+      await txn.update('orders', updates, where: 'id=?', whereArgs: [orderId]);
+    }
+  }
+
   static Future<void> returnOrderGroup(List<Map<String, dynamic>> items, String returnDate, {String? customerRefNo}) async {
     final db = await getDatabase();
     await db.transaction((txn) async {
@@ -2640,15 +2780,7 @@ $_poItemsSummarySql
         }
         final activeCount = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=? AND (returned=0 OR returned IS NULL)', [orderId])).first['c'] as int? ?? 0;
         if (activeCount == 0) {
-          final orderRow = (await txn.query('orders', where: 'id=?', whereArgs: [orderId])).firstOrNull;
-          if (orderRow != null && (orderRow['invoiceNumber'] as String? ?? '').isEmpty) {
-            final bizRows = await txn.query('business_info', where: 'id=1');
-            final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-            final dt = DateTime.parse(returnDate);
-            final fyPrefix = getFiscalYear(dt, fyStartMonth);
-            final invNum = await generateNextSequence(txn, 'INV', fyPrefix);
-            await txn.update('orders', {'invoiceNumber': invNum}, where: 'id=?', whereArgs: [orderId]);
-          }
+          await _finalizeOrderInvoice(txn, orderId, returnDate);
         }
         await _syncGroupSettlement(txn, orderId: orderId);
       } else {
@@ -2755,15 +2887,7 @@ $_poItemsSummarySql
         }
         final activeCount = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=? AND (returned=0 OR returned IS NULL)', [orderId])).first['c'] as int? ?? 0;
         if (activeCount == 0) {
-          final orderRow = (await txn.query('orders', where: 'id=?', whereArgs: [orderId])).firstOrNull;
-          if (orderRow != null && (orderRow['invoiceNumber'] as String? ?? '').isEmpty) {
-            final bizRows = await txn.query('business_info', where: 'id=1');
-            final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-            final dt = DateTime.parse(returnDate);
-            final fyPrefix = getFiscalYear(dt, fyStartMonth);
-            final invNum = await generateNextSequence(txn, 'INV', fyPrefix);
-            await txn.update('orders', {'invoiceNumber': invNum}, where: 'id=?', whereArgs: [orderId]);
-          }
+          await _finalizeOrderInvoice(txn, orderId, returnDate);
         }
         await _syncGroupSettlement(txn, orderId: orderId);
       }
@@ -2773,14 +2897,14 @@ $_poItemsSummarySql
     });
   }
 
-  static Future<int?> addPaymentToRentalGroup(int firstId, double amount, bool isFull, List<int> allIds, {String paymentMethod = '', double discountAmount = 0.0, String? paidAt, String batchId = '', String referenceNo = ''}) async {
+  static Future<int?> addPaymentToRentalGroup(int firstId, double amount, bool isFull, List<int> allIds, {String paymentMethod = '', double discountAmount = 0.0, double roundOff = 0.0, String? paidAt, String batchId = '', String referenceNo = ''}) async {
     final db = await getDatabase();
     return db.transaction((txn) async {
       int? insertedLogId;
-      // Store an explicit payment/refund log when a monetary amount or settlement discount was entered.
-      if (amount.abs() > 0.0001 || discountAmount > 0.0001) {
-        final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
-        final orderId = head?['orderId'] as int?;
+      final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
+      final orderId = head?['orderId'] as int?;
+      // Store an explicit payment/refund log when a monetary amount, discount, or round-off was entered.
+      if (amount.abs() > 0.0001 || discountAmount > 0.0001 || roundOff.abs() > 0.0001) {
         insertedLogId = await txn.insert('payment_logs', {
           'orderId': orderId,
           'fallbackRentalId': orderId == null ? firstId : null,
@@ -2790,16 +2914,15 @@ $_poItemsSummarySql
           'batchId': batchId,
           'referenceNo': referenceNo,
           'discount': discountAmount > 0.0001 ? discountAmount : 0.0,
+          'roundOff': roundOff.abs() > 0.0001 ? roundOff : 0.0,
         });
       }
       // Keep running financial state on the group head row.
-      await txn.rawUpdate('UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, paymentMethod=? WHERE id=?', [amount, discountAmount, paymentMethod, firstId]);
-      // Full settlement marks all invoice lines as settled.
-      if (isFull) {
-        for (final id in allIds) {
-          await txn.rawUpdate('UPDATE rentals SET isSettled=1 WHERE id=?', [id]);
-        }
-      }
+      await txn.rawUpdate(
+        'UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, roundOff=COALESCE(roundOff, 0)+?, paymentMethod=? WHERE id=?',
+        [amount, discountAmount, roundOff, paymentMethod, firstId],
+      );
+      await _syncGroupSettlement(txn, orderId: orderId, rentalId: firstId);
       return insertedLogId;
     });
   }
@@ -2821,15 +2944,15 @@ $_poItemsSummarySql
 
       for (final alloc in allocations) {
         final firstId = alloc['firstId'] as int;
-        final allIds = List<int>.from(alloc['allIds'] as List);
         final amount = (alloc['amount'] as num).toDouble();
         final disc = (alloc['discount'] as num?)?.toDouble() ?? 0.0;
+        final ro = (alloc['roundOff'] as num?)?.toDouble() ?? 0.0;
         final isFull = alloc['isFull'] as bool? ?? false;
-        if (amount.abs() <= 0.0001 && disc <= 0.0001 && !isFull) continue;
+        if (amount.abs() <= 0.0001 && disc <= 0.0001 && ro.abs() <= 0.0001 && !isFull) continue;
 
-        if (amount.abs() > 0.0001 || disc > 0.0001) {
-          final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
-          final orderId = head?['orderId'] as int?;
+        final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
+        final orderId = head?['orderId'] as int?;
+        if (amount.abs() > 0.0001 || disc > 0.0001 || ro.abs() > 0.0001) {
           final id = await txn.insert('payment_logs', {
             'orderId': orderId,
             'fallbackRentalId': orderId == null ? firstId : null,
@@ -2839,15 +2962,15 @@ $_poItemsSummarySql
             'batchId': batchId,
             'referenceNo': referenceNo,
             'discount': disc > 0.0001 ? disc : 0.0,
+            'roundOff': ro.abs() > 0.0001 ? ro : 0.0,
           });
           logIds.add(id);
         }
-        await txn.rawUpdate('UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, paymentMethod=? WHERE id=?', [amount, disc, paymentMethod, firstId]);
-        if (isFull) {
-          for (final id in allIds) {
-            await txn.rawUpdate('UPDATE rentals SET isSettled=1 WHERE id=?', [id]);
-          }
-        }
+        await txn.rawUpdate(
+          'UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, roundOff=COALESCE(roundOff, 0)+?, paymentMethod=? WHERE id=?',
+          [amount, disc, ro, paymentMethod, firstId],
+        );
+        await _syncGroupSettlement(txn, orderId: orderId, rentalId: firstId);
       }
       return (batchId: batchId, logIds: logIds);
     });
@@ -2865,12 +2988,13 @@ $_poItemsSummarySql
           ? await txn.query('payment_logs', where: 'batchId = ?', whereArgs: [batchId])
           : [target];
 
-      final Map<String, ({int? orderId, int? fallbackId, double sumAmt, double sumDisc, double sumRecovery})> affected = {};
+      final Map<String, ({int? orderId, int? fallbackId, double sumAmt, double sumDisc, double sumRoundOff, double sumRecovery})> affected = {};
       for (final row in logsToDelete) {
         final oid = row['orderId'] as int?;
         final fid = row['fallbackRentalId'] as int?;
         final amt = (row['amount'] as num?)?.toDouble() ?? 0.0;
         final disc = (row['discount'] as num?)?.toDouble() ?? 0.0;
+        final ro = (row['roundOff'] as num?)?.toDouble() ?? 0.0;
         final isRec = (row['isRecovery'] as int? ?? 0) == 1;
         final key = oid != null ? 'o:$oid' : 'f:${fid ?? 0}';
         final prev = affected[key];
@@ -2879,6 +3003,7 @@ $_poItemsSummarySql
           fallbackId: fid,
           sumAmt: (prev?.sumAmt ?? 0.0) + amt,
           sumDisc: (prev?.sumDisc ?? 0.0) + disc,
+          sumRoundOff: (prev?.sumRoundOff ?? 0.0) + ro,
           sumRecovery: (prev?.sumRecovery ?? 0.0) + (isRec ? amt : 0.0),
         );
       }
@@ -2915,27 +3040,11 @@ $_poItemsSummarySql
         final lastMethod = remLogs.isNotEmpty ? (remLogs.first['method'] as String? ?? '') : '';
 
         await txn.rawUpdate(
-          'UPDATE rentals SET advanceDeposit = advanceDeposit - ?, badDebt = COALESCE(badDebt, 0) + ?, discount = MAX(0, COALESCE(discount, 0) - ?), paymentMethod = ? WHERE id = ?',
-          [entry.sumAmt, entry.sumRecovery, entry.sumDisc, lastMethod, headId],
+          'UPDATE rentals SET advanceDeposit = advanceDeposit - ?, badDebt = COALESCE(badDebt, 0) + ?, discount = MAX(0, COALESCE(discount, 0) - ?), roundOff = COALESCE(roundOff, 0) - ?, paymentMethod = ? WHERE id = ?',
+          [entry.sumAmt, entry.sumRecovery, entry.sumDisc, entry.sumRoundOff, lastMethod, headId],
         );
 
-        final lines = await txn.rawQuery(
-          "SELECT rentals.*, items.name as itemName, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE ${entry.orderId != null ? 'rentals.orderId = ?' : 'rentals.id = ?'}",
-          [entry.orderId ?? headId],
-        );
-        if (lines.isNotEmpty) {
-          final grp = RentalGroup(orderId: entry.orderId, fallbackId: entry.orderId == null ? headId : null, items: lines);
-          if (grp.balance.abs() > 0.01) {
-            await txn.rawUpdate(
-              'UPDATE rentals SET isSettled = 0 WHERE ${entry.orderId != null ? 'orderId = ?' : 'id = ?'}',
-              [entry.orderId ?? headId],
-            );
-          }
-        }
+        await _syncGroupSettlement(txn, orderId: entry.orderId, rentalId: entry.orderId == null ? headId : null);
       }
       return ids.length;
     });
@@ -3022,6 +3131,7 @@ $_poItemsSummarySql
     String upiId = '',
     String upiName = '',
     String paymentLink = '',
+    int? paymentTermDays,
   }) async {
     final db = await getDatabase();
     return db.insert('customers', {
@@ -3044,6 +3154,7 @@ $_poItemsSummarySql
       'upiId': upiId,
       'upiName': upiName,
       'paymentLink': paymentLink,
+      'paymentTermDays': (paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null,
     });
   }
 
@@ -3068,6 +3179,8 @@ $_poItemsSummarySql
     String? upiId,
     String? upiName,
     String? paymentLink,
+    bool updatePaymentTerms = false,
+    int? paymentTermDays,
   }) async {
     final db = await getDatabase();
     final data = <String, dynamic>{
@@ -3091,6 +3204,9 @@ $_poItemsSummarySql
     if (upiId != null) data['upiId'] = upiId;
     if (upiName != null) data['upiName'] = upiName;
     if (paymentLink != null) data['paymentLink'] = paymentLink;
+    if (updatePaymentTerms) {
+      data['paymentTermDays'] = (paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null;
+    }
     await db.transaction((txn) async {
       final existing = (await txn.query('customers', columns: ['name'], where: 'id=?', whereArgs: [id], limit: 1)).firstOrNull;
       final oldName = existing?['name'] as String? ?? '';
@@ -3120,7 +3236,7 @@ $_poItemsSummarySql
     final db = await getDatabase();
     final rows = await db.rawQuery(
       '''
-      SELECT po.grandTotal, po.amountPaid, po.isCancelled, po.isReceived
+      SELECT po.grandTotal, po.roundOff, po.amountPaid, po.isCancelled, po.isReceived
       FROM purchase_orders po
       LEFT JOIN customers c ON po.supplierId = c.id
       WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
@@ -3131,9 +3247,7 @@ $_poItemsSummarySql
     for (final po in rows) {
       if ((po['isCancelled'] as int? ?? 0) == 1) continue;
       if ((po['isReceived'] as int? ?? 1) != 1) continue;
-      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      final bal = gt - ap;
+      final bal = poBalance(po);
       if (bal > 0.01) owed += bal;
     }
     return owed;
@@ -3144,6 +3258,7 @@ $_poItemsSummarySql
     final rows = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
           "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
+          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
@@ -3227,7 +3342,7 @@ $_poItemsSummarySql
       }
 
       final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      final bal = gt - ap;
+      final bal = poBalance(po);
       final isReceived = (po['isReceived'] as int? ?? 1) == 1;
 
       totalProcured += gt;
@@ -3420,7 +3535,7 @@ $_poItemsSummarySql
     }
 
     if (type == 'Payment') {
-      where.add('(p.amount > 0 OR (p.amount = 0 AND COALESCE(p.discount, 0) > 0))');
+      where.add('(p.amount > 0 OR (p.amount = 0 AND (COALESCE(p.discount, 0) > 0 OR COALESCE(p.roundOff, 0) != 0)))');
     }
     if (type == 'Refund') {
       where.add('p.amount < 0');
@@ -3444,7 +3559,7 @@ $_poItemsSummarySql
     final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
     // firstLogId helps UI tag the original advance/security entry per invoice group.
     final rows = await db.rawQuery(
-      "SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, COALESCE(p.discount, 0) AS discount, p.method, p.paidAt, "
+      "SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, COALESCE(p.discount, 0) AS discount, COALESCE(p.roundOff, 0) AS roundOff, p.method, p.paidAt, "
           "COALESCE(p.batchId, '') AS batchId, COALESCE(p.referenceNo, '') AS referenceNo, "
           "COALESCE(o.customerName, r.contractor, '') AS customerName, "
           "COALESCE(o.proformaNumber, '') AS proformaNumber, COALESCE(o.invoiceNumber, '') AS invoiceNumber, COALESCE(o.customerRefNo, '') AS customerRefNo, "
@@ -3471,6 +3586,7 @@ $_poItemsSummarySql
     return db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
           "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
+          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
@@ -4668,6 +4784,7 @@ $_poItemsSummarySql
     }
 
     final discount = group.discount;
+    final roundOff = group.roundOff;
     final grandTotal = fin['grandTotal'] as double;
     final taxableBase = fin['taxableBase'] as double;
     final totalTaxAmount = fin['taxAmount'] as double;
@@ -4701,7 +4818,7 @@ $_poItemsSummarySql
       }
     }
 
-    final balance = grandTotal - advancePaid - laterPayments + totalRefunds - badDebt;
+    final balance = (grandTotal + roundOff) - advancePaid - laterPayments + totalRefunds - badDebt;
 
     final List<pw.Widget> taxRows = [];
     if (totalTaxAmount > 0 || slabs.isNotEmpty) {
@@ -4737,6 +4854,9 @@ $_poItemsSummarySql
     final balanceValue = formatMoney(balance.abs());
     final statusStr = rentals.every((r) => (r['isSettled'] as int? ?? 0) == 1) ? '*** SETTLED ***' : '*** PENDING ***';
     final invNo = order['invoiceNumber']?.toString().isNotEmpty == true ? order['invoiceNumber'] as String : 'INV-$orderId';
+    final termDays = order['paymentTermDays'] as int?;
+    final dueDateStr = (order['dueDate'] as String? ?? '').trim();
+    final bool showTerms = (termDays != null && termDays >= 0) || dueDateStr.isNotEmpty;
     final partyPhone = rentals.isNotEmpty && ((rentals.first['phone'] as String?) ?? '').isNotEmpty
         ? '${rentals.first['phone']}${rentals.first['phone2']?.toString().isNotEmpty == true ? ' | ${rentals.first['phone2']}' : ''}'
         : '';
@@ -4750,6 +4870,8 @@ $_poItemsSummarySql
       if (discount > 0) finRow('Settlement Discount:', '- ${formatMoney(discount)}'),
       pw.Divider(height: 6, thickness: 0.5, borderStyle: is57mm ? pw.BorderStyle.dashed : pw.BorderStyle.solid),
       finRow('TOTAL BILLED:', formatMoney(grandTotal, absolute: true), bold: true),
+      if (roundOff < -0.005) finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}'),
+      if (roundOff > 0.005) finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}'),
       if (advancePaid > 0) finRow('Advance/Security:', '- ${formatMoney(advancePaid)}'),
       if (laterPayments > 0) finRow('Payment(s) Rcvd:', '- ${formatMoney(laterPayments)}'),
       if (totalRefunds > 0) finRow('Refund(s) Issued:', '+ ${formatMoney(totalRefunds)}'),
@@ -4768,6 +4890,8 @@ $_poItemsSummarySql
               'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
             'Order Date: ${formatDateString(order['createdDate'] as String? ?? '')}',
             'Invoice Date: ${finalRet == null ? 'Pending' : formatDateFromDt(finalRet)}',
+            if (showTerms && termDays != null && termDays >= 0) 'Payment Terms: ${formatPaymentTerms(termDays)}',
+            if (showTerms && dueDateStr.isNotEmpty) 'Due Date: ${formatDateString(dueDateStr)}',
           ],
           partyLabel: 'BILL TO',
           partyName: custDisplayName,
@@ -4891,12 +5015,13 @@ $_poItemsSummarySql
     final tax = buildTaxSettings(effectiveTaxType, poTaxMode, 0.0, bizTaxRegNo, countryCode: countryCode);
 
     final grandTotal = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
+    final roundOff = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
     final subtotal = (po['subtotal'] as num?)?.toDouble() ?? 0.0;
     final taxAmount = (po['taxAmount'] as num?)?.toDouble() ?? 0.0;
     final discount = (po['discount'] as num?)?.toDouble() ?? 0.0;
     final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
     final amountPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-    final balance = grandTotal - amountPaid;
+    final balance = poBalance(po);
 
     await _ensureVendorPaymentLogsTableExists(db);
     final paymentLogs = await db.query('vendor_payment_logs', where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC');
@@ -5058,10 +5183,16 @@ $_poItemsSummarySql
       ...taxRows,
       pw.Divider(height: 6, thickness: 0.5, borderStyle: is57mm ? pw.BorderStyle.dashed : pw.BorderStyle.solid),
       finRow('GRAND TOTAL:', formatMoney(grandTotal), bold: true),
+      if (roundOff < -0.005) finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}'),
+      if (roundOff > 0.005) finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}'),
       if (initialAdvance > 0) finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
       if (laterPayments > 0) finRow('Payment(s) Made:', '- ${formatMoney(laterPayments)}'),
       if (totalRefunds > 0) finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}'),
     ];
+
+    final termDays = po['paymentTermDays'] as int?;
+    final dueDateStr = (po['dueDate'] as String? ?? '').trim();
+    final bool showBillTerms = showAsBill && ((termDays != null && termDays >= 0) || dueDateStr.isNotEmpty);
 
     final doc = pw.Document();
     final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);
@@ -5076,6 +5207,10 @@ $_poItemsSummarySql
               'Exp. Delivery: ${formatDateString(po['expectedDeliveryDate'] as String?)}',
             if (isReceived && (po['receivedDate'] as String? ?? '').isNotEmpty)
               'Received: ${formatDateString(po['receivedDate'] as String?)}',
+            if (showBillTerms && termDays != null && termDays >= 0)
+              'Payment Terms: ${formatPaymentTerms(termDays)}',
+            if (showBillTerms && dueDateStr.isNotEmpty)
+              'Due Date: ${formatDateString(dueDateStr)}',
           ],
           partyLabel: 'VENDOR',
           partyName: supplier['name'] as String? ?? po['supplierName'] as String? ?? 'Unknown Supplier',
@@ -5533,13 +5668,14 @@ $_poItemsSummarySql
           "WHERE COALESCE(rentals.isCancelled, 0) = 0",
     );
     final groups = groupRentalsByInvoice(lines).where((g) => _inDateRange(_groupAccrualDate(g), range));
-    double rev = 0.0, pen = 0.0, otherRev = 0.0, disc = 0.0, bd = 0.0;
+    double rev = 0.0, pen = 0.0, otherRev = 0.0, disc = 0.0, bd = 0.0, roundOffNet = 0.0;
     for (final g in groups) {
       final fin = g.calculateFinancialBreakdown();
       rev += (fin['rentalBase'] as num?)?.toDouble() ?? 0.0;
       pen += (fin['penaltyBase'] as num?)?.toDouble() ?? 0.0;
       disc += g.discount;
       bd += g.badDebt;
+      roundOffNet += g.roundOff;
     }
     final expRows = await db.query('expenses', where: "category != 'Asset Procurement (PO)'");
     double exp = 0.0;
@@ -5559,15 +5695,55 @@ $_poItemsSummarySql
       'otherRevenue': otherRev,
       'discounts': disc,
       'badDebt': bd,
+      'roundOff': roundOffNet,
       'expenses': exp,
-      'net': (rev + pen + otherRev) - disc - exp - bd,
+      'net': (rev + pen + otherRev + roundOffNet) - disc - exp - bd,
     };
+  }
+
+  static void _addAgingBucket(
+    Map<String, Map<String, dynamic>> byParty,
+    String partyName,
+    double bal,
+    int days,
+    bool hasDueDate,
+  ) {
+    final entry = byParty.putIfAbsent(partyName, () => {
+      'name': partyName,
+      'current': 0.0,
+      '1_30': 0.0,
+      '31_60': 0.0,
+      '61_90': 0.0,
+      '90_plus': 0.0,
+      'total': 0.0,
+      'oldest_inv': null as int?,
+      'hasDueDate': false,
+    });
+
+    if (days <= 0) {
+      entry['current'] = (entry['current'] as double) + bal;
+    } else if (days <= 30) {
+      entry['1_30'] = (entry['1_30'] as double) + bal;
+    } else if (days <= 60) {
+      entry['31_60'] = (entry['31_60'] as double) + bal;
+    } else if (days <= 90) {
+      entry['61_90'] = (entry['61_90'] as double) + bal;
+    } else {
+      entry['90_plus'] = (entry['90_plus'] as double) + bal;
+    }
+    entry['total'] = (entry['total'] as double) + bal;
+    final prevOldest = entry['oldest_inv'] as int?;
+    if (prevOldest == null || days > prevOldest) {
+      entry['oldest_inv'] = days;
+    }
+    if (hasDueDate) entry['hasDueDate'] = true;
   }
 
   static Future<List<Map<String, dynamic>>> getARAging() async {
     final db = await getDatabase();
     final lines = await db.rawQuery(
       "SELECT rentals.*, items.name as itemName, "
+          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
           "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
           "FROM rentals JOIN items ON rentals.itemId=items.id "
           "LEFT JOIN orders ON orders.id=rentals.orderId "
@@ -5583,38 +5759,25 @@ $_poItemsSummarySql
 
     for (final g in groups) {
       final bal = g.balance;
-      DateTime? latestRet;
-      for (final r in g.items) {
-        final d = _safeParseDate(r['returnDate']);
-        if (d != null) {
-          final pd = DateTime(d.year, d.month, d.day);
-          if (latestRet == null || pd.isAfter(latestRet)) latestRet = pd;
-        }
-      }
-      int days = pureNow.difference(latestRet ?? pureNow).inDays;
-      if (days < 0) days = 0;
-
-      final entry = byCustomer.putIfAbsent(g.contractor, () => {
-        'name': g.contractor,
-        '0_30': 0.0,
-        '31_60': 0.0,
-        '61_90': 0.0,
-        '90_plus': 0.0,
-        'total': 0.0,
-        'oldest_inv': 0,
-      });
-
-      if (days <= 30) {
-        entry['0_30'] = (entry['0_30'] as double) + bal;
-      } else if (days <= 60) {
-        entry['31_60'] = (entry['31_60'] as double) + bal;
-      } else if (days <= 90) {
-        entry['61_90'] = (entry['61_90'] as double) + bal;
+      final dueParsed = g.dueDate.isNotEmpty ? _safeParseDate(g.dueDate) : null;
+      DateTime anchor;
+      bool hasDueDate = false;
+      if (dueParsed != null) {
+        anchor = DateTime(dueParsed.year, dueParsed.month, dueParsed.day);
+        hasDueDate = true;
       } else {
-        entry['90_plus'] = (entry['90_plus'] as double) + bal;
+        DateTime? latestRet;
+        for (final r in g.items) {
+          final d = _safeParseDate(r['returnDate']);
+          if (d != null) {
+            final pd = DateTime(d.year, d.month, d.day);
+            if (latestRet == null || pd.isAfter(latestRet)) latestRet = pd;
+          }
+        }
+        anchor = latestRet ?? pureNow;
       }
-      entry['total'] = (entry['total'] as double) + bal;
-      if (days > (entry['oldest_inv'] as int)) entry['oldest_inv'] = days;
+      final days = pureNow.difference(anchor).inDays;
+      _addAgingBucket(byCustomer, g.contractor, bal, days, hasDueDate);
     }
 
     final result = byCustomer.values.toList();
@@ -5632,39 +5795,26 @@ $_poItemsSummarySql
       final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
       if (isCancelled) continue;
 
-      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      final bal = gt - ap;
+      final bal = poBalance(po);
       if (bal <= 0.01) continue;
 
       final supplierName = po['supplierName'] as String? ?? 'Unknown Supplier';
-      final dtStr = po['receivedDate'] as String? ?? po['orderDate'] as String? ?? '';
-      final d = _safeParseDate(dtStr) ?? pureNow;
-      final pd = DateTime(d.year, d.month, d.day);
-      int days = pureNow.difference(pd).inDays;
-      if (days < 0) days = 0;
-
-      final entry = bySupplier.putIfAbsent(supplierName, () => {
-        'name': supplierName,
-        '0_30': 0.0,
-        '31_60': 0.0,
-        '61_90': 0.0,
-        '90_plus': 0.0,
-        'total': 0.0,
-        'oldest_inv': 0,
-      });
-
-      if (days <= 30) {
-        entry['0_30'] = (entry['0_30'] as double) + bal;
-      } else if (days <= 60) {
-        entry['31_60'] = (entry['31_60'] as double) + bal;
-      } else if (days <= 90) {
-        entry['61_90'] = (entry['61_90'] as double) + bal;
+      final dueStr = (po['dueDate'] as String? ?? '').trim();
+      final dueParsed = dueStr.isNotEmpty ? _safeParseDate(dueStr) : null;
+      DateTime anchor;
+      bool hasDueDate = false;
+      if (dueParsed != null) {
+        anchor = DateTime(dueParsed.year, dueParsed.month, dueParsed.day);
+        hasDueDate = true;
       } else {
-        entry['90_plus'] = (entry['90_plus'] as double) + bal;
+        final recStr = (po['receivedDate'] as String? ?? '').trim();
+        final ordStr = (po['orderDate'] as String? ?? '').trim();
+        final dtStr = recStr.isNotEmpty ? recStr : ordStr;
+        final d = _safeParseDate(dtStr) ?? pureNow;
+        anchor = DateTime(d.year, d.month, d.day);
       }
-      entry['total'] = (entry['total'] as double) + bal;
-      if (days > (entry['oldest_inv'] as int)) entry['oldest_inv'] = days;
+      final days = pureNow.difference(anchor).inDays;
+      _addAgingBucket(bySupplier, supplierName, bal, days, hasDueDate);
     }
 
     final res = bySupplier.values.toList()
@@ -5869,6 +6019,8 @@ class RentalGroup {
   String get proformaNumber => items.first['proformaNumber'] as String? ?? '';
   String get invoiceNumber => items.first['invoiceNumber'] as String? ?? '';
   String get customerRefNo => items.first['customerRefNo'] as String? ?? '';
+  int? get paymentTermDays => items.first['orderPaymentTermDays'] as int?;
+  String get dueDate => (items.first['orderDueDate'] as String? ?? '').trim();
 
   bool get isGroup         => orderId != null;
   bool get isFullyReturned => items.every((r) => r['returned'] == 1);
@@ -5910,6 +6062,7 @@ class RentalGroup {
       : 'f:${fallbackId ?? (items.firstOrNull?['id'] as int? ?? 0)}';
   double get advance => items.fold(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
   double get discount => items.fold(0.0, (s, r) => s + ((r['discount'] as num?)?.toDouble() ?? 0.0));
+  double get roundOff => items.fold(0.0, (s, r) => s + ((r['roundOff'] as num?)?.toDouble() ?? 0.0));
   double get badDebt => items.fold(0.0, (s, r) => s + ((r['badDebt'] as num?)?.toDouble() ?? 0.0));
 
   // CPA FIX: Standalone legacy rentals default to 'none'/0.0. Order lines check order-level fallback when line-level taxRate is null.
@@ -6032,7 +6185,7 @@ class RentalGroup {
   double get grandTotal => calculateFinancialBreakdown()['grandTotal'] as double;
   double get totalTaxAmount => calculateFinancialBreakdown()['taxAmount'] as double;
 
-  double get balance => grandTotal - advance - badDebt;
+  double get balance => (grandTotal + roundOff) - advance - badDebt;
 
   double calculateTotalCost() {
     if (isCancelled) return 0.0;
@@ -7156,6 +7309,20 @@ class UniversalRentalCard extends StatelessWidget {
                   style: TextStyle(fontWeight: FontWeight.w600, color: isOverdue ? Colors.orange : (isDueToday ? Colors.amber : Theme.of(context).textTheme.bodySmall?.color)),
                 ),
               ],
+            ] else if (group.isFullyReturned && !group.isCancelled && group.dueDate.isNotEmpty) ...[
+              const TextSpan(text: '  •  '),
+              () {
+                final dDt = DateTime.tryParse(group.dueDate);
+                final pureDue = dDt != null ? DateTime(dDt.year, dDt.month, dDt.day) : null;
+                final isPastDue = pureDue != null && !group.isSettled && group.balance > 0.01 && pureToday.isAfter(pureDue);
+                return TextSpan(
+                  text: 'Due: ${DatabaseHelper.formatDateString(group.dueDate)}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: isPastDue ? Colors.orange : Theme.of(context).textTheme.bodySmall?.color,
+                  ),
+                );
+              }(),
             ],
           ]), overflow: TextOverflow.ellipsis)),
           divider,
@@ -7236,6 +7403,8 @@ class UniversalRentalCard extends StatelessWidget {
                       if (penalty > 0) AppUI.finRow('Penalty:', '+ ${formatMoney(penalty)}', color: Colors.redAccent),
                       if (taxAmount > 0) AppUI.finRow('Total Tax:', '+ ${formatMoney(taxAmount)}'),
                       if (group.discount > 0) AppUI.finRow('Discount:', '- ${formatMoney(group.discount)}'),
+                      if (group.roundOff < -0.005) AppUI.finRow('Underpayment Adj.:', '- ${formatMoney(-group.roundOff)}', color: Colors.orange),
+                      if (group.roundOff > 0.005) AppUI.finRow('Overpayment Adj.:', '+ ${formatMoney(group.roundOff)}', color: Colors.teal),
                       if (group.badDebt > 0) AppUI.finRow('Written Off:', '- ${formatMoney(group.badDebt)}', color: Colors.redAccent),
                       if (advancePaid > 0) AppUI.finRow('Advance/Security:', '- ${formatMoney(advancePaid)}'),
                       if (laterPayments > 0) AppUI.finRow('Payment(s):', '- ${formatMoney(laterPayments)}'),
@@ -7332,14 +7501,14 @@ class UniversalPOCard extends StatelessWidget {
     final expPure = expDt != null ? DateTime(expDt.year, expDt.month, expDt.day) : null;
     final bool isOverdueDelivery = expPure != null && expPure.isBefore(todayPure);
     final bool isDueToday = expPure != null && expPure.isAtSameMomentAs(todayPure);
-    final grandTotal = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
+    final roundOff = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
     final amountPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
     final subtotal = (po['subtotal'] as num?)?.toDouble() ?? 0.0;
     final taxAmount = (po['taxAmount'] as num?)?.toDouble() ?? 0.0;
     final discount = (po['discount'] as num?)?.toDouble() ?? 0.0;
     final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
     final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-    final balance = (isCancelled ? 0.0 : grandTotal) - amountPaid;
+    final balance = DatabaseHelper.poBalance(po);
     final isSettled = balance.abs() <= 0.01;
 
     final int poId = po['id'] as int;
@@ -7487,21 +7656,14 @@ class UniversalPOCard extends StatelessWidget {
                       } else if (val == 'ledger') {
                         onViewPayments?.call();
                       } else if (val == 'pdf') {
-                        final size = await pickPdfSize(context);
-                        if (size != null && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Generating PO PDF...')));
-                          try {
-                            final bytes = await DatabaseHelper.generatePdfPurchaseOrder(poId, pageSize: size);
-                            if (context.mounted) {
-                              Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(
-                                appBar: AppBar(title: Text(isReceived ? 'Vendor Bill Preview' : 'Purchase Order Preview')),
-                                body: PdfPreview(build: (_) async => bytes),
-                              )));
-                            }
-                          } catch (e) {
-                            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('PDF failed: $e')));
-                          }
-                        }
+                        final docLabel = billNum.isNotEmpty ? billNum : poNum;
+                        await AppUI.openPdfDocument(
+                          context,
+                          buildPdf: (size) => DatabaseHelper.generatePdfPurchaseOrder(poId, pageSize: size),
+                          previewTitle: isReceived ? 'Vendor Bill Preview' : 'Purchase Order Preview',
+                          shareFilename: isReceived ? 'vendor_bill_$docLabel.pdf' : 'purchase_order_$docLabel.pdf',
+                          loadingMessage: 'Generating PO PDF...',
+                        );
                       } else if (val == 'attachments') {
                         await AttachmentSheet.show(context, entityType: 'purchase_order', entityId: poId, title: 'PO Bills — $poNum');
                         onReload?.call();
@@ -7543,6 +7705,21 @@ class UniversalPOCard extends StatelessWidget {
                   text: 'Due: ${DatabaseHelper.formatDateString(expectedDeliveryDate)}',
                   style: TextStyle(fontWeight: FontWeight.w600, color: isOverdueDelivery ? Colors.orange : (isDueToday ? Colors.amber : Theme.of(context).textTheme.bodySmall?.color)),
                 ),
+              ] else if (isReceived && !isCancelled && (po['dueDate'] as String? ?? '').trim().isNotEmpty) ...[
+                const TextSpan(text: '  •  '),
+                () {
+                  final poDueStr = (po['dueDate'] as String).trim();
+                  final poDueDt = DateTime.tryParse(poDueStr);
+                  final poDuePure = poDueDt != null ? DateTime(poDueDt.year, poDueDt.month, poDueDt.day) : null;
+                  final isBillPastDue = poDuePure != null && !isSettled && balance > 0.01 && todayPure.isAfter(poDuePure);
+                  return TextSpan(
+                    text: 'Due: ${DatabaseHelper.formatDateString(poDueStr)}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: isBillPastDue ? Colors.redAccent : Theme.of(context).textTheme.bodySmall?.color,
+                    ),
+                  );
+                }(),
               ],
             ]), overflow: TextOverflow.ellipsis)),
             divider,
@@ -7556,6 +7733,8 @@ class UniversalPOCard extends StatelessWidget {
                 if (penalty > 0) AppUI.finRow('Penalty:', '+ ${formatMoney(penalty)}', color: Colors.redAccent),
                 if (taxAmount > 0) AppUI.finRow('Total Tax:', '+ ${formatMoney(taxAmount)}'),
                 if (discount > 0) AppUI.finRow('Deduction / Discount:', '- ${formatMoney(discount)}'),
+                if (roundOff < -0.005) AppUI.finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}', color: Colors.orange),
+                if (roundOff > 0.005) AppUI.finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}', color: Colors.teal),
                 if (initialAdvance > 0) AppUI.finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
                 if (laterPaid > 0) AppUI.finRow('Payment(s):', '- ${formatMoney(laterPaid)}'),
                 if (totalRefunds > 0) AppUI.finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}', color: Colors.orange),
@@ -7748,8 +7927,7 @@ class TransactionDialogs {
   }) async {
     assert(isVendor ? po != null : group != null);
     final double signedBal = isVendor
-        ? (((po!['isCancelled'] as int? ?? 0) == 1 ? 0.0 : ((po['grandTotal'] as num?)?.toDouble() ?? 0.0)) -
-            ((po['amountPaid'] as num?)?.toDouble() ?? 0.0))
+        ? DatabaseHelper.poBalance(po!)
         : group!.balance;
     final bool isRefund = signedBal < 0;
     final double absBal = signedBal.abs();
@@ -7764,7 +7942,7 @@ class TransactionDialogs {
     final methodOptions = availablePaymentMethods();
     String method = methodOptions.first, discType = 'None';
     bool isBadDebt = false;
-    bool autoClearShortfall = true;
+    bool autoClearTolerance = true;
     DateTime payDate = DateTime.now();
     final stagedAttachments = <({String name, Uint8List bytes})>[];
 
@@ -7775,25 +7953,22 @@ class TransactionDialogs {
     await AppUI.showFormDialog(context, title: title, onSave: () async {
       final amt = double.tryParse(payC.text.trim()) ?? 0.0;
       final dVal = double.tryParse(discC.text.trim()) ?? 0.0;
-      double disc = isBadDebt
+      final double disc = (isBadDebt || isRefund)
           ? 0.0
           : (discType == 'Percentage'
                   ? (baseForPct * (dVal / 100.0))
                   : (discType == 'Flat' ? dVal : 0.0))
               .clamp(0.0, absBal);
 
-      final double rawShortfall = (absBal - amt - disc).clamp(0.0, double.infinity);
-      final bool canAutoClear = !isBadDebt &&
-          !isRefund &&
-          tol > 0 &&
-          amt > 0.0001 &&
-          rawShortfall > 0.01 &&
-          rawShortfall <= tol + 0.0001;
-      if (canAutoClear && autoClearShortfall) {
-        disc += rawShortfall;
+      final double signedDiff = (amt + disc) - absBal;
+      double roundOffAmt = 0.0;
+      if (!isBadDebt && !isRefund && tol > 0 && amt > 0.0001 && signedDiff.abs() > 0.01 && signedDiff.abs() <= tol + 0.0001) {
+        if (autoClearTolerance) {
+          roundOffAmt = signedDiff;
+        }
       }
 
-      if (amt + disc > absBal + 0.01) {
+      if ((isBadDebt || isRefund) && (amt + disc > absBal + 0.01)) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Total exceeds balance.')));
         }
@@ -7806,7 +7981,10 @@ class TransactionDialogs {
         throw Exception('Validation Error');
       }
 
-      final isFull = (amt + disc) >= absBal - 0.01;
+      final bool isFull = (isBadDebt || isRefund)
+          ? (amt >= absBal - 0.01)
+          : (((amt + disc) - (absBal + roundOffAmt)).abs() <= 0.01);
+      final double excessOverpay = (!isBadDebt && !isRefund && roundOffAmt.abs() <= 0.0001 && signedDiff > 0.01) ? signedDiff : 0.0;
       final refNo = refC.text.trim();
       final isoDt = DatabaseHelper.isoDate(payDate);
 
@@ -7822,6 +8000,7 @@ class TransactionDialogs {
             po['poNumber'] as String? ?? '',
             po['supplierName'] as String? ?? '',
             discountAmount: isRefund ? 0.0 : disc,
+            roundOff: isRefund ? 0.0 : roundOffAmt,
             referenceNo: refNo,
           );
           if (logId != null && stagedAttachments.isNotEmpty) {
@@ -7841,9 +8020,12 @@ class TransactionDialogs {
           }
           if (context.mounted) {
             final attSuffix = attSaved > 0 ? ' ($attSaved proof${attSaved == 1 ? '' : 's'})' : '';
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('${isRefund ? 'Vendor refund recorded' : (isFull ? 'Vendor bill settled fully' : 'Partial vendor payment recorded')}$attSuffix.')),
-            );
+            final msg = isRefund
+                ? 'Vendor refund recorded'
+                : (excessOverpay > 0.01
+                    ? 'Overpayment recorded — Refund Due: ${formatMoney(excessOverpay)}'
+                    : (isFull ? 'Vendor bill settled fully' : 'Partial vendor payment recorded'));
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$msg$attSuffix.')));
           }
         } else if (isBadDebt) {
           await DatabaseHelper.writeOffBadDebt(
@@ -7864,6 +8046,7 @@ class TransactionDialogs {
             group.items.map((i) => i['id'] as int).toList(),
             paymentMethod: method,
             discountAmount: disc,
+            roundOff: isRefund ? 0.0 : roundOffAmt,
             paidAt: isoDt,
             referenceNo: refNo,
           );
@@ -7884,9 +8067,12 @@ class TransactionDialogs {
           }
           if (context.mounted) {
             final attSuffix = attSaved > 0 ? ' ($attSaved proof${attSaved == 1 ? '' : 's'})' : '';
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('${isFull ? 'Settled fully' : 'Partial recorded'}$attSuffix.')),
-            );
+            final msg = isRefund
+                ? 'Refund recorded'
+                : (excessOverpay > 0.01
+                    ? 'Overpayment recorded — Refund Due: ${formatMoney(excessOverpay)}'
+                    : (isFull ? 'Settled fully' : 'Partial recorded'));
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$msg$attSuffix.')));
           }
         }
         onSuccess();
@@ -7902,23 +8088,26 @@ class TransactionDialogs {
         final cs = Theme.of(ctx).colorScheme;
         final enteredAmt = double.tryParse(payC.text.trim()) ?? 0.0;
         final enteredD = double.tryParse(discC.text.trim()) ?? 0.0;
-        final manualDisc = isBadDebt
+        final manualDisc = (isBadDebt || isRefund)
             ? 0.0
             : (discType == 'Percentage'
                     ? (baseForPct * (enteredD / 100.0))
                     : (discType == 'Flat' ? enteredD : 0.0))
                 .clamp(0.0, absBal);
-        final shortfall = (absBal - enteredAmt - manualDisc).clamp(0.0, double.infinity);
-        final showTolerance = !isBadDebt &&
+        final double signedDiff = (enteredAmt + manualDisc) - absBal;
+        final bool isTolEligible = !isBadDebt &&
             !isRefund &&
             tol > 0 &&
             enteredAmt > 0.0001 &&
-            shortfall > 0.01 &&
-            shortfall <= tol + 0.0001;
+            signedDiff.abs() > 0.01 &&
+            signedDiff.abs() <= tol + 0.0001;
+        final bool isOverTol = signedDiff > 0.01;
+        final bool isExcessOverpay = !isBadDebt && !isRefund && enteredAmt > 0.0001 && signedDiff > tol + 0.0001;
+        final double roundCashTarget = tol >= 0.50 ? absBal.roundToDouble() : absBal.floorToDouble();
 
         final bool isFullAmt = (enteredAmt - absBal).abs() < 0.01;
         final bool isHalfAmt = (enteredAmt - (absBal * 0.5)).abs() < 0.01;
-        final bool isRoundAmt = (enteredAmt - absBal.floorToDouble()).abs() < 0.01 && absBal != absBal.floorToDouble();
+        final bool isRoundAmt = (enteredAmt - roundCashTarget).abs() < 0.01 && (roundCashTarget - absBal).abs() >= 0.01;
 
         return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(
@@ -7948,7 +8137,7 @@ class TransactionDialogs {
                 label: Text('Round Cash', style: TextStyle(fontSize: 11.5, fontWeight: isRoundAmt ? FontWeight.bold : FontWeight.w500, color: isRoundAmt ? cs.primary : null)),
                 side: isRoundAmt ? BorderSide(color: cs.primary) : null,
                 padding: EdgeInsets.zero,
-                onPressed: () { payC.text = (absBal.floorToDouble()).toStringAsFixed(2); setSt(() {}); },
+                onPressed: () { payC.text = roundCashTarget.toStringAsFixed(2); setSt(() {}); },
               ),
             ],
           ),
@@ -7961,27 +8150,54 @@ class TransactionDialogs {
             validator: (v) => (double.tryParse(v ?? '') ?? -1) < 0 ? 'Invalid' : null,
           ),
           const SizedBox(height: 12),
-          if (showTolerance) ...[
+          if (isTolEligible) ...[
             AppUI.accentCard(
               ctx,
               margin: const EdgeInsets.only(bottom: 12),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              accentColor: Colors.green,
-              tintColor: Colors.green,
+              accentColor: isOverTol ? Colors.teal : Colors.green,
+              tintColor: isOverTol ? Colors.teal : Colors.green,
               child: CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 controlAffinity: ListTileControlAffinity.leading,
-                value: autoClearShortfall,
-                onChanged: (v) => setSt(() => autoClearShortfall = v ?? true),
+                value: autoClearTolerance,
+                onChanged: (v) => setSt(() => autoClearTolerance = v ?? true),
                 title: Text(
-                  'Auto-clear shortfall (${formatMoney(shortfall)})',
+                  isOverTol
+                      ? 'Auto-clear overpayment (+${formatMoney(signedDiff)})'
+                      : 'Auto-clear shortfall (-${formatMoney(-signedDiff)})',
                   style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                 ),
                 subtitle: Text(
-                  'Within ${formatMoney(tol)} tolerance — marks invoice settled via round-off discount.',
+                  'Within ±${formatMoney(tol)} tolerance — marks ${isVendor ? 'bill' : 'invoice'} settled via round-off.',
                   style: const TextStyle(fontSize: 11),
                 ),
+              ),
+            ),
+          ],
+          if (isExcessOverpay) ...[
+            AppUI.accentCard(
+              ctx,
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              accentColor: Colors.orange,
+              tintColor: Colors.orange,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 1),
+                    child: Icon(Icons.warning_amber_rounded, size: 17, color: Colors.orange),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Overpayment of ${formatMoney(signedDiff)} exceeds ${tol > 0 ? formatMoney(tol) : 'configured'} tolerance — ${isVendor ? 'PO' : 'invoice'} will remain open as Refund Due.',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.orange),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -8072,9 +8288,7 @@ class TransactionDialogs {
       if (isVendor) {
         final po = d as Map<String, dynamic>;
         if ((po['isCancelled'] as int? ?? 0) == 1) continue;
-        final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-        final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-        final bal = gt - ap;
+        final bal = DatabaseHelper.poBalance(po);
         if (bal <= 0.01) continue;
         rows.add({
           'poId': po['id'] as int,
@@ -8119,7 +8333,7 @@ class TransactionDialogs {
     final methodOptions = availablePaymentMethods();
     String method = methodOptions.first;
     DateTime payDate = DateTime.now();
-    bool autoClearShortfall = true;
+    bool autoClearTolerance = true;
     bool lumpManuallyEdited = false;
     final stagedAttachments = <({String name, Uint8List bytes})>[];
 
@@ -8131,15 +8345,21 @@ class TransactionDialogs {
         );
 
     void applyFifoToSelected(double lump) {
-      double rem = lump.clamp(0.0, selectedTotalDue());
-      for (final r in rows) {
-        final ctrl = r['ctrl'] as TextEditingController;
-        if (!(r['selected'] as bool)) {
-          ctrl.text = '0.00';
-          continue;
+      double rem = lump < 0 ? 0.0 : lump;
+      final selectedIndices = <int>[];
+      for (int i = 0; i < rows.length; i++) {
+        if (rows[i]['selected'] as bool) {
+          selectedIndices.add(i);
+        } else {
+          (rows[i]['ctrl'] as TextEditingController).text = '0.00';
         }
+      }
+      for (int k = 0; k < selectedIndices.length; k++) {
+        final r = rows[selectedIndices[k]];
+        final ctrl = r['ctrl'] as TextEditingController;
         final bal = r['bal'] as double;
-        final alloc = rem >= bal ? bal : rem;
+        final isLastSelected = k == selectedIndices.length - 1;
+        final double alloc = isLastSelected ? rem : (rem >= bal ? bal : rem);
         ctrl.text = alloc > 0.0001 ? alloc.toStringAsFixed(2) : '0.00';
         rem = (rem - alloc).clamp(0.0, double.infinity);
       }
@@ -8182,21 +8402,21 @@ class TransactionDialogs {
       }
     }
 
-    ({int? tailIdx, double shortfall}) findToleranceTarget() {
-      if (tol <= 0) return (tailIdx: null, shortfall: 0.0);
+    ({int? tailIdx, double signedDiff}) findToleranceTarget() {
+      if (tol <= 0) return (tailIdx: null, signedDiff: 0.0);
       int? candidateIdx;
-      double candidateShortfall = 0.0;
+      double candidateDiff = 0.0;
       for (int i = 0; i < rows.length; i++) {
         if (!(rows[i]['selected'] as bool)) continue;
         final bal = rows[i]['bal'] as double;
         final paid = double.tryParse((rows[i]['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-        final diff = bal - paid;
-        if (paid > 0.0001 && diff > 0.01 && diff <= tol + 0.0001) {
+        final diff = paid - bal;
+        if (paid > 0.0001 && diff.abs() > 0.01 && diff.abs() <= tol + 0.0001) {
           candidateIdx = i;
-          candidateShortfall = diff;
+          candidateDiff = diff;
         }
       }
-      return (tailIdx: candidateIdx, shortfall: candidateShortfall);
+      return (tailIdx: candidateIdx, signedDiff: candidateDiff);
     }
 
     final formKey = GlobalKey<FormState>();
@@ -8218,20 +8438,26 @@ class TransactionDialogs {
             final allSelected = selCount == rows.length;
             final typedLump = double.tryParse(lumpC.text.trim()) ?? 0.0;
             double totalPaid = 0.0;
+            double totalExcessOverpay = 0.0;
             int settledCount = 0;
             for (int i = 0; i < rows.length; i++) {
               if (!(rows[i]['selected'] as bool)) continue;
               final bal = rows[i]['bal'] as double;
               final paid = double.tryParse((rows[i]['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-              final disc = (autoClearShortfall && tolTarget.tailIdx == i) ? tolTarget.shortfall : 0.0;
+              final ro = (autoClearTolerance && tolTarget.tailIdx == i) ? tolTarget.signedDiff : 0.0;
               totalPaid += paid;
-              if ((paid + disc) >= bal - 0.01) settledCount++;
+              if ((paid - (bal + ro)).abs() <= 0.01) {
+                settledCount++;
+              } else if ((paid - (bal + ro)) > 0.01) {
+                totalExcessOverpay += (paid - bal);
+              }
             }
             final double allocDiff = lumpManuallyEdited ? (typedLump - totalPaid) : 0.0;
             final bool hasMismatch = lumpManuallyEdited && selCount > 0 && allocDiff.abs() > 0.01;
+            final double roundCashSel = tol >= 0.50 ? selDue.roundToDouble() : selDue.floorToDouble();
             final bool isFullSelAmt = selDue > 0.01 && (typedLump - selDue).abs() < 0.01;
             final bool isHalfSelAmt = selDue > 0.01 && (typedLump - (selDue * 0.5)).abs() < 0.01;
-            final bool isRoundSelAmt = selDue > 0.01 && (typedLump - selDue.floorToDouble()).abs() < 0.01 && selDue != selDue.floorToDouble();
+            final bool isRoundSelAmt = selDue > 0.01 && (typedLump - roundCashSel).abs() < 0.01 && (roundCashSel - selDue).abs() >= 0.01;
 
             return Padding(
               padding: EdgeInsets.only(bottom: bottomInset),
@@ -8340,10 +8566,9 @@ class TransactionDialogs {
                                       padding: EdgeInsets.zero,
                                       onPressed: selDue > 0.01
                                           ? () {
-                                              final v = selDue.floorToDouble();
                                               lumpManuallyEdited = true;
-                                              lumpC.text = v.toStringAsFixed(2);
-                                              applyFifoToSelected(v);
+                                              lumpC.text = roundCashSel.toStringAsFixed(2);
+                                              applyFifoToSelected(roundCashSel);
                                               setSt(() {});
                                             }
                                           : null,
@@ -8371,8 +8596,6 @@ class TransactionDialogs {
                                     if (selectedCount() == 0) return 'Tick at least one ${isVendor ? 'PO' : 'invoice'} below';
                                     final val = double.tryParse((v ?? '').trim());
                                     if (val == null || val <= 0) return 'Enter amount > 0';
-                                    final sDue = selectedTotalDue();
-                                    if (val > sDue + 0.01) return 'Exceeds selected due (${formatMoney(sDue)})';
                                     if (lumpManuallyEdited && (val - selectedAllocatedSum()).abs() > 0.01) {
                                       return 'Mismatch: rows total ${formatMoney(selectedAllocatedSum())}';
                                     }
@@ -8406,22 +8629,49 @@ class TransactionDialogs {
                                     ctx,
                                     margin: const EdgeInsets.only(bottom: 10),
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                    accentColor: Colors.green,
-                                    tintColor: Colors.green,
+                                    accentColor: tolTarget.signedDiff > 0 ? Colors.teal : Colors.green,
+                                    tintColor: tolTarget.signedDiff > 0 ? Colors.teal : Colors.green,
                                     child: CheckboxListTile(
                                       contentPadding: EdgeInsets.zero,
                                       dense: true,
                                       controlAffinity: ListTileControlAffinity.leading,
-                                      value: autoClearShortfall,
-                                      onChanged: (v) => setSt(() => autoClearShortfall = v ?? true),
+                                      value: autoClearTolerance,
+                                      onChanged: (v) => setSt(() => autoClearTolerance = v ?? true),
                                       title: Text(
-                                        'Auto-clear ${formatMoney(tolTarget.shortfall)} on ${rows[tolTarget.tailIdx!]['docLabel']}',
+                                        tolTarget.signedDiff > 0
+                                            ? 'Auto-clear +${formatMoney(tolTarget.signedDiff)} overpayment on ${rows[tolTarget.tailIdx!]['docLabel']}'
+                                            : 'Auto-clear -${formatMoney(-tolTarget.signedDiff)} shortfall on ${rows[tolTarget.tailIdx!]['docLabel']}',
                                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                                       ),
                                       subtitle: Text(
-                                        'Within ${formatMoney(tol)} tolerance — settles invoice cleanly.',
+                                        'Within ±${formatMoney(tol)} tolerance — settles ${isVendor ? 'PO' : 'invoice'} cleanly.',
                                         style: const TextStyle(fontSize: 11),
                                       ),
+                                    ),
+                                  ),
+                                ],
+                                if (totalExcessOverpay > 0.01) ...[
+                                  AppUI.accentCard(
+                                    ctx,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    accentColor: Colors.orange,
+                                    tintColor: Colors.orange,
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 1),
+                                          child: Icon(Icons.warning_amber_rounded, size: 17, color: Colors.orange),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Overpayment of ${formatMoney(totalExcessOverpay)} exceeds tolerance — overpaid ${isVendor ? 'PO(s)' : 'invoice(s)'} will stay open as Refund Due.',
+                                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.orange),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],
@@ -8473,7 +8723,7 @@ class TransactionDialogs {
                                     child: Text(
                                       typedLump > 0.0001
                                           ? 'Tick the ${isVendor ? 'POs' : 'invoices'} below to allocate ${formatMoney(typedLump)}.'
-                                          : 'Tick one or more ${isVendor ? 'POs' : 'invoices'} below and adjust amounts if partial/disputed.',
+                                          : 'Tick one or more ${isVendor ? 'POs' : 'invoices'} below and adjust amounts if partial/overpaid.',
                                       style: TextStyle(fontSize: 11.5, color: cs.primary, fontStyle: FontStyle.italic),
                                     ),
                                   ),
@@ -8484,10 +8734,11 @@ class TransactionDialogs {
                                     final isSel = r['selected'] as bool;
                                     final bal = r['bal'] as double;
                                     final paid = double.tryParse((r['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-                                    final disc = (isSel && autoClearShortfall && tolTarget.tailIdx == i) ? tolTarget.shortfall : 0.0;
-                                    final isFullRow = isSel && (paid + disc) >= bal - 0.01;
-                                    final isPartialRow = isSel && paid > 0.0001 && !isFullRow;
-                                    final remAfter = (bal - paid - disc).clamp(0.0, double.infinity);
+                                    final ro = (isSel && autoClearTolerance && tolTarget.tailIdx == i) ? tolTarget.signedDiff : 0.0;
+                                    final isFullRow = isSel && (paid - (bal + ro)).abs() <= 0.01;
+                                    final isOverpayRow = isSel && (paid - (bal + ro)) > 0.01;
+                                    final isPartialRow = isSel && paid > 0.0001 && !isFullRow && !isOverpayRow;
+                                    final remAfter = (bal - paid).clamp(0.0, double.infinity);
 
                                     return Padding(
                                       padding: const EdgeInsets.only(bottom: 8),
@@ -8529,8 +8780,15 @@ class TransactionDialogs {
                                                   ),
                                                   if (isFullRow)
                                                     Text(
-                                                      disc > 0.01 ? 'Full (incl. tolerance)' : 'Full settlement',
-                                                      style: const TextStyle(fontSize: 10.5, color: Colors.green, fontWeight: FontWeight.w600),
+                                                      ro > 0.005
+                                                          ? 'Full (incl. +${formatMoney(ro)} overpay)'
+                                                          : (ro < -0.005 ? 'Full (incl. -${formatMoney(-ro)} short)' : 'Full settlement'),
+                                                      style: TextStyle(fontSize: 10.5, color: ro > 0.005 ? Colors.teal : Colors.green, fontWeight: FontWeight.w600),
+                                                    )
+                                                  else if (isOverpayRow)
+                                                    Text(
+                                                      'Overpayment • Refund Due ${formatMoney(paid - bal)}',
+                                                      style: const TextStyle(fontSize: 10.5, color: Colors.orange, fontWeight: FontWeight.w600),
                                                     )
                                                   else if (isPartialRow)
                                                     Text(
@@ -8563,7 +8821,6 @@ class TransactionDialogs {
                                                 if (!(r['selected'] as bool)) return null;
                                                 final p = double.tryParse((v ?? '').trim());
                                                 if (p == null || p < 0) return 'Invalid';
-                                                if (p > bal + 0.01) return 'Max ${bal.toStringAsFixed(2)}';
                                                 return null;
                                               },
                                               onChanged: (_) {
@@ -8586,8 +8843,14 @@ class TransactionDialogs {
                         const Divider(height: 12),
                         if (selCount > 0) AppUI.finRow('Selected Due:', formatMoney(selDue)),
                         AppUI.finRow('Total Allocated:', formatMoney(totalPaid), bold: true, color: cs.primary),
-                        if (autoClearShortfall && tolTarget.tailIdx != null)
-                          AppUI.finRow('Tolerance Discount:', formatMoney(tolTarget.shortfall), color: Colors.green),
+                        if (autoClearTolerance && tolTarget.tailIdx != null)
+                          AppUI.finRow(
+                            tolTarget.signedDiff > 0 ? 'Overpayment Adj.:' : 'Underpayment Adj.:',
+                            tolTarget.signedDiff > 0 ? '+ ${formatMoney(tolTarget.signedDiff)}' : '- ${formatMoney(-tolTarget.signedDiff)}',
+                            color: tolTarget.signedDiff > 0 ? Colors.teal : Colors.orange,
+                          ),
+                        if (totalExcessOverpay > 0.01)
+                          AppUI.finRow('Excess (Refund Due):', formatMoney(totalExcessOverpay), color: Colors.orange),
                         SizedBox(height: s.gapSm),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.end,
@@ -8620,23 +8883,23 @@ class TransactionDialogs {
                                   if (!(r['selected'] as bool)) continue;
                                   final bal = r['bal'] as double;
                                   final paid = double.tryParse((r['ctrl'] as TextEditingController).text.trim()) ?? 0.0;
-                                  if (paid < 0 || paid > bal + 0.01) {
+                                  if (paid < 0) {
                                     if (context.mounted) {
                                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Invalid amount for ${r['docLabel']}.')));
                                     }
                                     return;
                                   }
-                                  double disc = 0.0;
-                                  if (autoClearShortfall && tolT.tailIdx == i && tolT.shortfall > 0.01) {
-                                    disc = tolT.shortfall;
+                                  double ro = 0.0;
+                                  if (autoClearTolerance && tolT.tailIdx == i && tolT.signedDiff.abs() > 0.01) {
+                                    ro = tolT.signedDiff;
                                   }
-                                  if (paid <= 0.0001 && disc <= 0.0001) continue;
+                                  if (paid <= 0.0001 && ro.abs() <= 0.0001) continue;
                                   sumCash += paid;
-                                  final isFull = (paid + disc) >= bal - 0.01;
+                                  final isFull = (paid - (bal + ro)).abs() <= 0.01;
                                   if (isVendor) {
-                                    allocations.add({'poId': r['poId'], 'amount': paid, 'discount': disc});
+                                    allocations.add({'poId': r['poId'], 'amount': paid, 'roundOff': ro});
                                   } else {
-                                    allocations.add({'firstId': r['firstId'], 'allIds': r['allIds'], 'amount': paid, 'discount': disc, 'isFull': isFull});
+                                    allocations.add({'firstId': r['firstId'], 'allIds': r['allIds'], 'amount': paid, 'roundOff': ro, 'isFull': isFull});
                                   }
                                 }
 
@@ -9262,7 +9525,10 @@ class TransactionDialogs {
       return;
     }
     final isNegativePaid = g.advance < -0.0001;
+    final canEditTerms = g.orderId != null && g.isFullyReturned;
     final nameC = TextEditingController(text: g.contractor), phoneC = TextEditingController(text: g.phone), phone2C = TextEditingController(text: g.phone2), addC = TextEditingController(text: g.address), advC = TextEditingController(text: g.advance.abs() > 0.0001 ? g.advance.toStringAsFixed(2) : ''), noteC = TextEditingController(text: g.notes), custRefC = TextEditingController(text: g.customerRefNo);
+    String termPreset = AppUI.paymentTermPresetFor(g.paymentTermDays);
+    final customTermC = TextEditingController(text: (termPreset == 'Custom' && g.paymentTermDays != null) ? g.paymentTermDays.toString() : '');
     final methodOptions = availablePaymentMethods(g.paymentMethod);
     String meth = g.paymentMethod.isNotEmpty ? g.paymentMethod : methodOptions.first;
     DateTime dt = DateTime.tryParse(g.checkoutDate) ?? DateTime.now();
@@ -9271,7 +9537,8 @@ class TransactionDialogs {
     await AppUI.showFormDialog(context, title: g.isGroup ? 'Edit Order #${g.orderId}' : 'Edit Rental',
         onSave: () async {
           try {
-            await DatabaseHelper.updateRentalGroup(g, contractor: nameC.text.trim(), phone: phoneC.text.trim(), phone2: phone2C.text.trim(), address: addC.text.trim(), advanceDeposit: isNegativePaid ? g.advance : (double.tryParse(advC.text) ?? 0.0), paymentMethod: meth, checkoutDate: DatabaseHelper.isoDate(dt), notes: noteC.text.trim(), expectedReturnDate: expDt != null ? DatabaseHelper.isoDate(expDt!) : '', customerRefNo: g.orderId != null ? custRefC.text.trim() : null);
+            final newTermDays = canEditTerms ? AppUI.resolvePaymentTermDays(termPreset, customTermC) : null;
+            await DatabaseHelper.updateRentalGroup(g, contractor: nameC.text.trim(), phone: phoneC.text.trim(), phone2: phone2C.text.trim(), address: addC.text.trim(), advanceDeposit: isNegativePaid ? g.advance : (double.tryParse(advC.text) ?? 0.0), paymentMethod: meth, checkoutDate: DatabaseHelper.isoDate(dt), notes: noteC.text.trim(), expectedReturnDate: expDt != null ? DatabaseHelper.isoDate(expDt!) : '', customerRefNo: g.orderId != null ? custRefC.text.trim() : null, updatePaymentTerms: canEditTerms, paymentTermDays: newTermDays);
             onSuccess();
           } catch (e) {
             if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Save failed: $e')));
@@ -9296,6 +9563,13 @@ class TransactionDialogs {
               const SizedBox(width: 8),
               Expanded(child: DropdownButtonFormField<String>(initialValue: meth, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: methodOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) => setSt(() => meth = v!))),
             ]),
+            if (canEditTerms)
+              ...AppUI.buildPaymentTermsField(
+                context: ctx,
+                preset: termPreset,
+                customController: customTermC,
+                onPresetChanged: (v) => setSt(() => termPreset = v),
+              ),
             AppUI.buildTextField(controller: noteC, label: 'Notes', maxLines: 2),
             ListTile(contentPadding: EdgeInsets.zero, title: Text('Checkout: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt); if (p != null) setSt(() => dt = p); }),
             ListTile(
@@ -9316,7 +9590,7 @@ class TransactionDialogs {
             ),
           ]))
         ]);
-    AppUI.disposeAfterDialog([nameC, phoneC, phone2C, addC, advC, noteC, custRefC]);
+    AppUI.disposeAfterDialog([nameC, phoneC, phone2C, addC, advC, noteC, custRefC, customTermC]);
   }
 
   static Future<void> editPO(BuildContext context, Map<String, dynamic> po, VoidCallback onSuccess) async {
@@ -9324,7 +9598,8 @@ class TransactionDialogs {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot edit a cancelled/voided PO.')));
       return;
     }
-    if ((po['isReceived'] as int? ?? 1) == 1 && !appSettingsNotifier.allowFinalInvoiceEditing) {
+    final isReceivedBill = (po['isReceived'] as int? ?? 1) == 1;
+    if (isReceivedBill && !appSettingsNotifier.allowFinalInvoiceEditing) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot edit: Vendor Bill has already been received. Enable "Allow Invoice Editing" in Settings.')));
       return;
     }
@@ -9337,6 +9612,9 @@ class TransactionDialogs {
 
     final initialPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
     final isNegativePaid = initialPaid < -0.0001;
+    final existingTermDays = po['paymentTermDays'] as int?;
+    String termPreset = AppUI.paymentTermPresetFor(existingTermDays);
+    final customTermC = TextEditingController(text: (termPreset == 'Custom' && existingTermDays != null) ? existingTermDays.toString() : '');
     final billNumC = TextEditingController(text: po['billNumber'] as String? ?? '');
     final advC = TextEditingController(text: initialPaid.abs() > 0.0001 ? initialPaid.toStringAsFixed(2) : '');
     final noteC = TextEditingController(text: po['notes'] as String? ?? '');
@@ -9354,8 +9632,9 @@ class TransactionDialogs {
         try {
           final db = await DatabaseHelper.getDatabase();
           final newAmountPaid = isNegativePaid ? initialPaid : (double.tryParse(advC.text.trim()) ?? 0.0);
+          final newTermDays = isReceivedBill ? AppUI.resolvePaymentTermDays(termPreset, customTermC) : null;
           await db.transaction((txn) async {
-            final freshPo = (await txn.query('purchase_orders', columns: ['isReceived', 'isCancelled'], where: 'id = ?', whereArgs: [poId])).firstOrNull;
+            final freshPo = (await txn.query('purchase_orders', columns: ['isReceived', 'isCancelled', 'receivedDate'], where: 'id = ?', whereArgs: [poId])).firstOrNull;
             if (freshPo != null && (freshPo['isCancelled'] as int? ?? 0) == 1) {
               throw Exception('Cannot edit a cancelled/voided PO.');
             }
@@ -9373,18 +9652,20 @@ class TransactionDialogs {
               throw Exception('Advance/Paid cannot be less than subsequent recorded payments (${formatMoney(laterSum)}). Delete later payment logs first.');
             }
 
-            await txn.update(
-              'purchase_orders',
-              {
-                'billNumber': billNumC.text.trim(),
-                'orderDate': DatabaseHelper.isoDate(dt),
-                'expectedDeliveryDate': expDt != null ? DatabaseHelper.isoDate(expDt!) : '',
-                'notes': noteC.text.trim(),
-                'amountPaid': newAmountPaid,
-              },
-              where: 'id = ?',
-              whereArgs: [poId],
-            );
+            final poUpdates = <String, dynamic>{
+              'billNumber': billNumC.text.trim(),
+              'orderDate': DatabaseHelper.isoDate(dt),
+              'expectedDeliveryDate': expDt != null ? DatabaseHelper.isoDate(expDt!) : '',
+              'notes': noteC.text.trim(),
+              'amountPaid': newAmountPaid,
+            };
+            if (isReceivedBill) {
+              final recDateStr = (freshPo?['receivedDate'] as String? ?? po['receivedDate'] as String? ?? '').trim();
+              final baseIso = recDateStr.isNotEmpty ? recDateStr : DatabaseHelper.isoDate(dt);
+              poUpdates['paymentTermDays'] = (newTermDays != null && newTermDays >= 0) ? newTermDays : null;
+              poUpdates['dueDate'] = DatabaseHelper.computeDueDate(baseIso, newTermDays);
+            }
+            await txn.update('purchase_orders', poUpdates, where: 'id = ?', whereArgs: [poId]);
 
             if (logs.isNotEmpty) {
               final firstLogId = logs.first['id'] as int;
@@ -9431,6 +9712,13 @@ class TransactionDialogs {
               onChanged: (v) => setSt(() => meth = v!),
             )),
           ]),
+          if (isReceivedBill)
+            ...AppUI.buildPaymentTermsField(
+              context: ctx,
+              preset: termPreset,
+              customController: customTermC,
+              onPresetChanged: (v) => setSt(() => termPreset = v),
+            ),
           AppUI.buildTextField(controller: noteC, label: 'Notes', maxLines: 2),
           ListTile(contentPadding: EdgeInsets.zero, title: Text('Order Date: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt); if (p != null) setSt(() => dt = p); }),
           ListTile(
@@ -9452,7 +9740,7 @@ class TransactionDialogs {
         ])),
       ],
     );
-    AppUI.disposeAfterDialog([billNumC, advC, noteC]);
+    AppUI.disposeAfterDialog([billNumC, advC, noteC, customTermC]);
   }
 }
 
@@ -9566,14 +9854,25 @@ class AppUI {
         child: IgnorePointer(child: TextFormField(
           key: ValueKey(selectedPartyId),
           initialValue: selectedPartyId != null ? partyList.firstWhere((p) => p['id'] == selectedPartyId, orElse: () => {'name': ''})['name'] : 'Select $partyLabel',
-          decoration: inputDecoration(partyLabel, i: partyIcon).copyWith(suffixIcon: const Icon(Icons.search)),
+          decoration: inputDecoration(partyLabel, i: partyIcon).copyWith(
+            prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            suffixIcon: const Icon(Icons.search, size: 18),
+            suffixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          ),
         )),
       )),
       const SizedBox(width: 8),
-      Expanded(child: TextFormField(readOnly: true, controller: dateCtrl, decoration: inputDecoration(dateLabel, i: Icons.calendar_today), onTap: () async {
-        final p = await AppUI.pickDateWithCurrentTime(context, selectedDate);
-        if (p != null) { onDateSelected(p); dateCtrl.text = DatabaseHelper.formatDateFromDt(p); }
-      }))
+      Expanded(child: TextFormField(
+        readOnly: true,
+        controller: dateCtrl,
+        decoration: inputDecoration(dateLabel, i: Icons.calendar_today).copyWith(
+          prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        ),
+        onTap: () async {
+          final p = await AppUI.pickDateWithCurrentTime(context, selectedDate);
+          if (p != null) { onDateSelected(p); dateCtrl.text = DatabaseHelper.formatDateFromDt(p); }
+        },
+      ))
     ]);
   }
 
@@ -9747,6 +10046,7 @@ class AppUI {
     bool showTaxRate = true,
     double defaultTaxRate = 0.0,
   }) {
+    final s = AppProvider.of(context);
     String fmtRate(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
     Widget buildLineCard(int i, TransactionLineItem line) {
@@ -9754,9 +10054,9 @@ class AppUI {
       final price = double.tryParse(line.priceC.text) ?? 0.0;
       final lineEst = qty * price;
       return Card(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: EdgeInsets.only(bottom: s.gapSm),
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: s.cardPadding,
           child: Column(
             children: [
               Row(
@@ -9903,7 +10203,7 @@ class AppUI {
     }
 
     return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: EdgeInsets.symmetric(horizontal: s.pagePadding.left, vertical: s.gapSm),
       children: [
         for (final entry in lines.asMap().entries) buildLineCard(entry.key, entry.value),
         Align(
@@ -10639,10 +10939,20 @@ class AppUI {
         await Printing.sharePdf(bytes: bytes, filename: shareFilename);
       } else {
         if (!context.mounted) return;
+        final is57mm = size == '57mm';
         await nav.push(MaterialPageRoute(
           builder: (_) => Scaffold(
             appBar: AppBar(title: Text(previewTitle)),
-            body: PdfPreview(build: (_) async => bytes),
+            body: PdfPreview(
+              build: (_) async => bytes,
+              initialPageFormat: is57mm ? PdfPageFormat.roll57 : PdfPageFormat.a4,
+              dpi: is57mm ? 360.0 : 260.0,
+              maxPageWidth: is57mm ? 340 : null,
+              canChangePageFormat: false,
+              canChangeOrientation: false,
+              canDebug: false,
+              pdfFileName: shareFilename,
+            ),
           ),
         ));
       }
@@ -10950,43 +11260,79 @@ class AppUI {
     required double subtotal,
     required String taxLabel,
     required double taxAmount,
-    required Color taxColor,
     required String totalLabel,
-    required double grandTotal,
-    required Color totalColor,
+    required String totalText,
+    List<({String label, String amountText})>? breakdownRows,
+    Color? totalValueColor,
   }) {
     final s = AppProvider.of(context);
+    final cs = Theme.of(context).colorScheme;
+    final bodySmallColor = cs.onSurfaceVariant;
+    final labelStyle = TextStyle(fontSize: 12.5, color: bodySmallColor, fontWeight: FontWeight.w500);
+    final valStyle = kTabularStyle.copyWith(fontSize: 13, fontWeight: FontWeight.w600, color: cs.onSurface);
+    final bool isMixedBreakdown = breakdownRows != null && breakdownRows.isNotEmpty;
+
     return Container(
-      margin: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 6),
+      margin: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 0),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
       ),
-      padding: s.cardPadding,
+      padding: EdgeInsets.symmetric(horizontal: s.isCompact ? 10 : 12, vertical: s.isCompact ? 8 : 10),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(subtotalLabel, style: const TextStyle(fontWeight: FontWeight.w600)),
-              Text(formatMoney(subtotal), style: kTabularStyle.copyWith(fontWeight: FontWeight.w600)),
+          if (isMixedBreakdown) ...[
+            for (int i = 0; i < breakdownRows.length; i++) ...[
+              if (i > 0) const SizedBox(height: 3),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(child: Text(breakdownRows[i].label, style: labelStyle, overflow: TextOverflow.ellipsis, maxLines: 1)),
+                  const SizedBox(width: 8),
+                  Text(breakdownRows[i].amountText, style: valStyle.copyWith(color: cs.primary)),
+                ],
+              ),
             ],
-          ),
-          const SizedBox(height: 4),
+          ] else ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(child: Text(subtotalLabel, style: labelStyle, overflow: TextOverflow.ellipsis, maxLines: 1)),
+                const SizedBox(width: 8),
+                Text(formatMoney(subtotal), style: valStyle),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(child: Text(taxLabel, style: labelStyle, overflow: TextOverflow.ellipsis, maxLines: 1)),
+                const SizedBox(width: 8),
+                Text('+ ${formatMoney(taxAmount)}', style: valStyle.copyWith(color: bodySmallColor)),
+              ],
+            ),
+          ],
+          Divider(height: s.isCompact ? 10 : 12, thickness: 0.8, color: cs.outlineVariant.withValues(alpha: 0.55)),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(taxLabel),
-              Text('+ ${formatMoney(taxAmount)}', style: kTabularStyle.copyWith(color: taxColor, fontWeight: FontWeight.w600)),
-            ],
-          ),
-          const Divider(),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(totalLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5)),
-              Text(formatMoney(grandTotal), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 17, color: totalColor)),
+              Expanded(
+                child: Text(
+                  totalLabel,
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: cs.onSurface, letterSpacing: 0.2),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                totalText,
+                style: isMixedBreakdown
+                    ? TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: bodySmallColor)
+                    : kTabularStyle.copyWith(fontWeight: FontWeight.w700, fontSize: 16.5, color: totalValueColor ?? cs.primary),
+              ),
             ],
           ),
         ],
@@ -11026,6 +11372,81 @@ class AppUI {
     ];
   }
 
+  static const List<({String label, int? days})> paymentTermPresets = [
+    (label: 'Off', days: null),
+    (label: 'Due on Receipt', days: 0),
+    (label: 'NET 7', days: 7),
+    (label: 'NET 15', days: 15),
+    (label: 'NET 30', days: 30),
+    (label: 'NET 45', days: 45),
+    (label: 'NET 60', days: 60),
+    (label: 'Custom', days: -1),
+  ];
+
+  static String paymentTermPresetFor(int? days) {
+    if (days == null || days < 0) return 'Off';
+    for (final p in paymentTermPresets) {
+      if (p.days == days) return p.label;
+    }
+    return 'Custom';
+  }
+
+  static int? resolvePaymentTermDays(String preset, TextEditingController customController) {
+    if (preset == 'Off') return null;
+    if (preset == 'Custom') {
+      final parsed = int.tryParse(customController.text.trim());
+      return (parsed != null && parsed >= 0) ? parsed : null;
+    }
+    for (final p in paymentTermPresets) {
+      if (p.label == preset) return p.days;
+    }
+    return null;
+  }
+
+  static List<Widget> buildPaymentTermsField({
+    required BuildContext context,
+    required String preset,
+    required TextEditingController customController,
+    required ValueChanged<String> onPresetChanged,
+    String label = 'Payment Terms',
+  }) {
+    final s = AppProvider.of(context);
+    return [
+      Padding(
+        padding: EdgeInsets.only(bottom: s.gapSm),
+        child: DropdownButtonFormField<String>(
+          initialValue: preset,
+          isExpanded: true,
+          decoration: inputDecoration(label, i: Icons.event_repeat_outlined),
+          items: paymentTermPresets
+              .map((p) => DropdownMenuItem<String>(
+                    value: p.label,
+                    child: Text(
+                      p.label == 'Due on Receipt' ? 'Due on Receipt (0 days)' : p.label,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ))
+              .toList(),
+          onChanged: (v) {
+            if (v != null) onPresetChanged(v);
+          },
+        ),
+      ),
+      if (preset == 'Custom')
+        buildTextField(
+          controller: customController,
+          label: 'Custom Terms (Days) *',
+          icon: Icons.schedule_outlined,
+          type: TextInputType.number,
+          validator: (v) {
+            final n = int.tryParse(v?.trim() ?? '');
+            return (n == null || n < 1 || n > 999) ? 'Enter 1 - 999 days' : null;
+          },
+        ),
+    ];
+  }
+
   static Future<bool> showPartyFormDialog(
     BuildContext context, {
     required String partyType,
@@ -11053,6 +11474,11 @@ class AppUI {
     final upiC = TextEditingController(text: existing?['upiId'] ?? '');
     final upiNameC = TextEditingController(text: existing?['upiName'] ?? '');
     final payLinkC = TextEditingController(text: existing?['paymentLink'] ?? '');
+    final existingTermDays = existing?['paymentTermDays'] as int?;
+    String termPreset = paymentTermPresetFor(existingTermDays);
+    final customTermC = TextEditingController(
+      text: (termPreset == 'Custom' && existingTermDays != null) ? existingTermDays.toString() : '',
+    );
 
     bool isBl = (existing?['isBlacklisted'] as int? ?? 0) == 1;
     final hasBankDetails = [
@@ -11086,6 +11512,8 @@ class AppUI {
           }
         }
 
+        final resolvedTermDays = resolvePaymentTermDays(termPreset, customTermC);
+
         if (isEdit) {
           await DatabaseHelper.updateCustomer(
             existing['id'],
@@ -11108,6 +11536,8 @@ class AppUI {
             upiId: upiC.text.trim(),
             upiName: upiNameC.text.trim(),
             paymentLink: payLinkC.text.trim(),
+            updatePaymentTerms: true,
+            paymentTermDays: resolvedTermDays,
           );
         } else {
           final newId = await DatabaseHelper.insertCustomer(
@@ -11128,6 +11558,7 @@ class AppUI {
             upiId: upiC.text.trim(),
             upiName: upiNameC.text.trim(),
             paymentLink: payLinkC.text.trim(),
+            paymentTermDays: resolvedTermDays,
           );
           for (final att in stagedAttachments) {
             await DatabaseHelper.saveVerifiedAttachment(
@@ -11143,6 +11574,18 @@ class AppUI {
       children: [
         buildTextField(controller: nC, label: 'Name *', validator: (v) => v?.trim().isEmpty == true ? 'Required' : null),
         if (isTax) buildTextField(controller: tC, label: '${DatabaseHelper._taxRegLabel(biz['taxType'])} (Optional)', icon: Icons.badge_outlined),
+        StatefulBuilder(
+          builder: (ctx, setSt) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: buildPaymentTermsField(
+              context: ctx,
+              preset: termPreset,
+              customController: customTermC,
+              onPresetChanged: (v) => setSt(() => termPreset = v),
+              label: partyType == 'Supplier' ? 'Default Bill Payment Terms' : 'Default Invoice Payment Terms',
+            ),
+          ),
+        ),
         buildTextField(controller: p1C, label: 'Primary Phone', type: TextInputType.phone),
         buildTextField(controller: p2C, label: 'Alternate Phone', type: TextInputType.phone),
         buildTextField(controller: eC, label: 'Email', type: TextInputType.emailAddress),
@@ -11230,7 +11673,7 @@ class AppUI {
       ],
     );
     disposeAfterDialog([
-      nC, p1C, p2C, eC, aC, ntC, tC,
+      nC, p1C, p2C, eC, aC, ntC, tC, customTermC,
       bnC, baNameC, baNoC, bcC, beC, upiC, upiNameC, payLinkC,
     ]);
     return changed;
@@ -12446,14 +12889,13 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
   }
 
   Future<void> _openProformaPdf(int orderId) async {
-    final nav = Navigator.of(context);
-
-    final size = await pickPdfSize(context);
-    if (size == null || !mounted) return;
-
-    final bytes = await DatabaseHelper.generatePdfProformaForOrder(orderId, pageSize: size);
-    if (!mounted) return;
-    await nav.push(MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: const Text('Proforma Preview')), body: PdfPreview(build: (_) async => bytes))));
+    await AppUI.openPdfDocument(
+      context,
+      buildPdf: (size) => DatabaseHelper.generatePdfProformaForOrder(orderId, pageSize: size),
+      previewTitle: 'Proforma Preview',
+      shareFilename: 'proforma_order_$orderId.pdf',
+      loadingMessage: 'Generating Proforma PDF...',
+    );
   }
 
   Future<void> _editGroup(RentalGroup group) async { await TransactionDialogs.editGroup(context, group, _load); }
@@ -12487,7 +12929,7 @@ class _ActiveRentalsTabState extends State<ActiveRentalsTab> {
       onReturn: () => _handleReturn(g),
       onCancel: !g.isCancelled ? () => _cancel(g) : null,
       onProforma: g.orderId != null ? () => _openProformaPdf(g.orderId!) : null,
-      onViewPayments: (g.advance.abs() > 0.01 || g.discount > 0.01)
+      onViewPayments: (g.advance.abs() > 0.01 || g.discount > 0.01 || g.roundOff.abs() > 0.01)
           ? () => AppUI.showLedgerViewPicker(
                 context,
                 orderId: g.orderId,
@@ -12618,23 +13060,12 @@ class _HistoryTabState extends State<HistoryTab> {
   }
 
   Future<void> _openInvoicePdf(int orderId) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final nav = Navigator.of(context);
-
-    final size = await pickPdfSize(context);
-    if (size == null || !mounted) return;
-
-    messenger.showSnackBar(const SnackBar(content: Text('Generating PDF...')));
-    try {
-      final bytes = await DatabaseHelper.generatePdfFinalInvoiceForOrder(orderId, pageSize: size);
-      if (!mounted) return;
-      await nav.push(MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('Final Invoice Preview')),
-          body: PdfPreview(build: (_) async => bytes),
-        ),
-      ));
-    } catch (e) { if (mounted) messenger.showSnackBar(SnackBar(content: Text('Failed: $e'))); }
+    await AppUI.openPdfDocument(
+      context,
+      buildPdf: (size) => DatabaseHelper.generatePdfFinalInvoiceForOrder(orderId, pageSize: size),
+      previewTitle: 'Final Invoice Preview',
+      shareFilename: 'final_invoice_order_$orderId.pdf',
+    );
   }
 
   Future<void> _editGroup(RentalGroup group) async { await TransactionDialogs.editGroup(context, group, _load); }
@@ -13347,6 +13778,8 @@ class _PartiesListTabState extends State<_PartiesListTab> {
             itemBuilder: (_, i) {
               final c = _parties[i], name = c['name'] as String? ?? '', owed = _owedBalances[c['id']] ?? 0.0, isBl = (c['isBlacklisted'] as int? ?? 0) == 1, attCount = _attachmentCounts[c['id']] ?? 0;
               final partyNum = c['customerNumber'] as String? ?? '';
+              final termDays = c['paymentTermDays'] as int?;
+              final hasTerms = termDays != null && termDays >= 0;
               return AppUI.accentCard(
                 context,
                 accentColor: isBl ? Colors.redAccent : null,
@@ -13362,7 +13795,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                   const SizedBox(width: 10),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [if (isBl) const Padding(padding: EdgeInsets.only(right: 5), child: Icon(Icons.block, size: 14, color: Colors.red)), Expanded(child: Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: isBl ? Colors.red : null)))]),
-                    if (partyNum.isNotEmpty || attCount > 0)
+                    if (partyNum.isNotEmpty || hasTerms || attCount > 0)
                       Padding(
                         padding: const EdgeInsets.only(top: 4, bottom: 2),
                         child: Wrap(
@@ -13375,6 +13808,14 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                 decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(4)),
                                 child: Text(partyNum, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.onPrimaryContainer)),
+                              ),
+                            if (hasTerms)
+                              AppUI.tag(
+                                DatabaseHelper.formatPaymentTerms(termDays),
+                                Colors.blue,
+                                fontSize: 10,
+                                radius: 4,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               ),
                             if (attCount > 0)
                               AppUI.tag(
@@ -13550,13 +13991,14 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   }
 
   Future<void> _openInvoicePdf(int orderId, {required bool finalInvoice}) async {
-    final size = await pickPdfSize(context); if (size == null || !mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Generating PDF...')));
-    try {
-      final bytes = finalInvoice ? await DatabaseHelper.generatePdfFinalInvoiceForOrder(orderId, pageSize: size) : await DatabaseHelper.generatePdfProformaForOrder(orderId, pageSize: size);
-      if (!mounted) return;
-      Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: Text(finalInvoice ? 'Final Invoice' : 'Proforma')), body: PdfPreview(build: (_) async => bytes))));
-    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e'))); }
+    await AppUI.openPdfDocument(
+      context,
+      buildPdf: (size) => finalInvoice
+          ? DatabaseHelper.generatePdfFinalInvoiceForOrder(orderId, pageSize: size)
+          : DatabaseHelper.generatePdfProformaForOrder(orderId, pageSize: size),
+      previewTitle: finalInvoice ? 'Final Invoice' : 'Proforma',
+      shareFilename: finalInvoice ? 'final_invoice_order_$orderId.pdf' : 'proforma_order_$orderId.pdf',
+    );
   }
 
   Future<void> _handleReturn(RentalGroup g) async => await TransactionDialogs.handleReturn(context, g, _load);
@@ -13576,7 +14018,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
       onProforma: !g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: false) : null,
       onPdf: g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: true) : null,
       onCancel: !g.isCancelled ? () async { final label = g.isFullyReturned ? 'Invoice' : 'Order'; final confirmed = await _confirmDialog(context, title: 'Cancel $label', message: 'Cancel $label?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.cancelRentalGroup(g.items.map((i) => i['id'] as int).toList()); _load(); } } : null,
-      onViewPayments: (g.isFullyReturned || g.isCancelled || g.advance.abs() > 0.01 || g.discount > 0.01)
+      onViewPayments: (g.isFullyReturned || g.isCancelled || g.advance.abs() > 0.01 || g.discount > 0.01 || g.roundOff.abs() > 0.01)
           ? () => AppUI.showLedgerViewPicker(
                 context,
                 orderId: g.orderId,
@@ -13595,6 +14037,8 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
     final isSupplier = widget.partyType == 'Supplier';
     final name = _customer['name'] as String? ?? '', isBl = (_customer['isBlacklisted'] as int? ?? 0) == 1, owed = (_stats['owedBalance'] as double?) ?? 0.0, ref = (_stats['refundBalance'] as double?) ?? 0.0;
     final rMeta = regionMeta(s.activeCountryCode);
+    final termDays = _customer['paymentTermDays'] as int?;
+    final hasTerms = termDays != null && termDays >= 0;
     final bankName = (_customer['bankName'] as String? ?? '').trim();
     final bankAccountName = (_customer['bankAccountName'] as String? ?? '').trim();
     final bankAccountNo = (_customer['bankAccountNo'] as String? ?? '').trim();
@@ -13650,8 +14094,9 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
             children: [
               Card(child: Padding(padding: s.cardPadding, child: Column(children: [
                 Row(children: [CircleAvatar(radius: s.isCompact ? 24 : 28, backgroundColor: isBl ? Colors.red.withValues(alpha: 0.15) : cs.primary.withValues(alpha: 0.18), child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?', style: TextStyle(fontSize: s.isCompact ? 20 : 24, fontWeight: FontWeight.bold, color: isBl ? Colors.red : cs.primary))), const SizedBox(width: 14), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(children: [Expanded(child: Text(name, style: TextStyle(fontSize: s.isCompact ? 18 : 20, fontWeight: FontWeight.bold))), if (isBl) AppUI.tag('FLAGGED / BLACKLISTED', Colors.red, fontSize: 10, radius: 4)]), if ((_customer['joinedDate'] ?? '').isNotEmpty) Text('Since ${DatabaseHelper.formatDateString(_customer['joinedDate'])}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color))]))]),
-                if ((_customer['phone']??'').isNotEmpty || (_customer['email']??'').isNotEmpty || (_customer['address']??'').isNotEmpty || (_customer['notes']??'').isNotEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
+                if ((_customer['phone']??'').isNotEmpty || (_customer['email']??'').isNotEmpty || (_customer['address']??'').isNotEmpty || (_customer['notes']??'').isNotEmpty || hasTerms) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
                 if ((_customer['phone']??'').isNotEmpty) _InfoRow(icon: Icons.phone, text: '${_customer['phone']}${(_customer['phone2']??'').isNotEmpty ? ' / ${_customer['phone2']}' : ''}'), if ((_customer['email']??'').isNotEmpty) _InfoRow(icon: Icons.email, text: _customer['email']), if ((_customer['address']??'').isNotEmpty) _InfoRow(icon: Icons.location_on, text: _customer['address']), if ((_customer['notes']??'').isNotEmpty) _InfoRow(icon: Icons.notes, text: _customer['notes']),
+                if (hasTerms) _InfoRow(icon: Icons.event_repeat_outlined, text: 'Payment Terms: ${DatabaseHelper.formatPaymentTerms(termDays)}'),
                 if (hasBank) ...[
                   const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
                   Row(
@@ -13764,7 +14209,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                       : (isSupplier ? Colors.green : Colors.orange);
                   final List<dynamic> openDocs = owed > 0
                       ? (isSupplier
-                          ? _allPOs.where((po) => (po['isCancelled'] as int? ?? 0) == 0 && (po['isReceived'] as int? ?? 1) == 1 && (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0)) > 0.01).toList()
+                          ? _allPOs.where((po) => (po['isCancelled'] as int? ?? 0) == 0 && (po['isReceived'] as int? ?? 1) == 1 && DatabaseHelper.poBalance(po) > 0.01).toList()
                           : _allHistory.where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).toList())
                       : (ref > 0
                           ? (isSupplier
@@ -13772,9 +14217,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                                   final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                                   final isRec = (po['isReceived'] as int? ?? 1) == 1;
                                   if (!isCanc && !isRec) return false;
-                                  final gt = isCanc ? 0.0 : ((po['grandTotal'] as num?)?.toDouble() ?? 0.0);
-                                  final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-                                  return (gt - ap) < -0.01;
+                                  return DatabaseHelper.poBalance(po) < -0.01;
                                 }).toList()
                               : _allHistory.where((g) => (g.isFullyReturned || g.isCancelled) && !g.isSettled && g.balance < -0.01).toList())
                           : const []);
@@ -13842,6 +14285,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                   final isRec = (po['isReceived'] as int? ?? 1) == 1;
                   final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
                   final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+                  final ro = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
                   final poNum = po['poNumber'] as String? ?? '';
                   final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                   return UniversalPOCard(
@@ -13849,7 +14293,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                     paymentLogs: _paymentLogsByPO[poId],
                     attachmentCount: _attachmentCounts[poId] ?? 0,
                     onReload: _load,
-                    onViewPayments: (isRec || isCanc || ap.abs() > 0.01 || disc > 0.01)
+                    onViewPayments: (isRec || isCanc || ap.abs() > 0.01 || disc > 0.01 || ro.abs() > 0.01)
                         ? () => AppUI.showLedgerViewPicker(
                               context,
                               ledgerType: 'Vendor Ledger (A/P)',
@@ -13929,32 +14373,113 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
   });
   void _removeLine(int index) { if (_lines.length > 1) { setState(() { _lines[index].dispose(); _lines.removeAt(index); }); } }
 
-  ({double subtotal, double taxAmount, double grandTotal}) _calculateOrderTotals() {
+  ({
+    bool hasPeriod,
+    String periodLabel,
+    bool hasDaily,
+    bool hasMonthly,
+    double subtotal,
+    double taxAmount,
+    double grandTotal,
+    double dailySub,
+    double dailyTax,
+    double dailyGrand,
+    double monthlySub,
+    double monthlyTax,
+    double monthlyGrand,
+  }) _calculateOrderTotals() {
     double sub = 0.0, tax = 0.0, grand = 0.0;
+    double dailySub = 0.0, dailyTax = 0.0, dailyGrand = 0.0;
+    double monthlySub = 0.0, monthlyTax = 0.0, monthlyGrand = 0.0;
+    bool hasDaily = false, hasMonthly = false;
+    int periodDays = 1;
+    String monthPeriodLabel = '';
+
+    final bool hasPeriod = _expectedReturnDate != null;
+    final String checkoutIso = DatabaseHelper.isoDate(_selectedDate);
+    final String? returnIso = _expectedReturnDate != null ? DatabaseHelper.isoDate(_expectedReturnDate!) : null;
+    if (hasPeriod) {
+      final d = RentalUtils.calculateBillingDuration(checkoutIso, returnIso, 1, 'day');
+      periodDays = d.totalDays;
+    }
+
     for (final l in _lines) {
       if (l.itemId == null) continue;
       final qty = int.tryParse(l.qtyC.text) ?? 0;
       final rate = double.tryParse(l.priceC.text) ?? 0.0;
       if (qty <= 0) continue;
-      final lineRaw = qty * rate;
-      final taxRate = (double.tryParse(l.taxRateC.text.trim()) ?? 0.0).clamp(0.0, 100.0);
-      if (taxRate <= 0) {
-        sub += lineRaw;
-        grand += lineRaw;
-      } else if (_taxMode == 'inclusive') {
-        final base = lineRaw / (1 + (taxRate / 100.0));
-        final t = lineRaw - base;
-        sub += base;
-        tax += t;
-        grand += lineRaw;
+      final isMonth = l.billingUnit == 'month';
+      if (isMonth) {
+        hasMonthly = true;
       } else {
-        final t = lineRaw * (taxRate / 100.0);
-        sub += lineRaw;
-        tax += t;
-        grand += lineRaw + t;
+        hasDaily = true;
+      }
+
+      double lineRaw;
+      if (hasPeriod) {
+        final dur = RentalUtils.calculateBillingDuration(checkoutIso, returnIso, 1, l.billingUnit);
+        periodDays = dur.totalDays;
+        if (isMonth) monthPeriodLabel = dur.unitLabel;
+        lineRaw = ((rate * qty * dur.units) * 100).roundToDouble() / 100.0;
+      } else {
+        lineRaw = ((rate * qty) * 100).roundToDouble() / 100.0;
+      }
+
+      final taxRate = (double.tryParse(l.taxRateC.text.trim()) ?? 0.0).clamp(0.0, 100.0);
+      double lineBase = lineRaw;
+      double lineTax = 0.0;
+      double lineGrand = lineRaw;
+      if (taxRate > 0) {
+        if (_taxMode == 'inclusive') {
+          lineBase = lineRaw / (1 + (taxRate / 100.0));
+          lineTax = lineRaw - lineBase;
+        } else {
+          lineTax = lineRaw * (taxRate / 100.0);
+          lineGrand = lineRaw + lineTax;
+        }
+      }
+
+      sub += lineBase;
+      tax += lineTax;
+      grand += lineGrand;
+      if (isMonth) {
+        monthlySub += lineBase;
+        monthlyTax += lineTax;
+        monthlyGrand += lineGrand;
+      } else {
+        dailySub += lineBase;
+        dailyTax += lineTax;
+        dailyGrand += lineGrand;
       }
     }
-    return (subtotal: sub, taxAmount: tax, grandTotal: grand);
+
+    final String periodLabel = !hasPeriod
+        ? ''
+        : (hasMonthly && !hasDaily && monthPeriodLabel.isNotEmpty)
+            ? monthPeriodLabel
+            : '$periodDays ${periodDays == 1 ? 'day' : 'days'}';
+
+    if (!hasPeriod && hasMonthly && !hasDaily) {
+      sub = monthlySub;
+      tax = monthlyTax;
+      grand = monthlyGrand;
+    }
+
+    return (
+      hasPeriod: hasPeriod,
+      periodLabel: periodLabel,
+      hasDaily: hasDaily,
+      hasMonthly: hasMonthly,
+      subtotal: sub,
+      taxAmount: tax,
+      grandTotal: grand,
+      dailySub: dailySub,
+      dailyTax: dailyTax,
+      dailyGrand: dailyGrand,
+      monthlySub: monthlySub,
+      monthlyTax: monthlyTax,
+      monthlyGrand: monthlyGrand,
+    );
   }
 
   Future<void> _load() async {
@@ -14064,12 +14589,31 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
   }
 
   @override Widget build(BuildContext context) {
+    final s = AppProvider.of(context);
     final totals = _calculateOrderTotals();
+    final String taxModeShort = _taxMode == 'inclusive' ? 'Incl.' : 'Excl.';
+    final bool isMixedOpenEnded = !totals.hasPeriod && totals.hasDaily && totals.hasMonthly;
+    final String subtotalLabel = totals.hasPeriod
+        ? (_taxMode == 'inclusive' ? 'Est. Base (${totals.periodLabel}):' : 'Est. Subtotal (${totals.periodLabel}):')
+        : (totals.hasMonthly && !totals.hasDaily
+            ? (_taxMode == 'inclusive' ? 'Monthly Taxable Base:' : 'Monthly Subtotal:')
+            : (_taxMode == 'inclusive' ? 'Daily Taxable Base:' : 'Daily Subtotal:'));
+    final String totalLabel = totals.hasPeriod
+        ? 'EST. ORDER TOTAL'
+        : (isMixedOpenEnded
+            ? 'OPEN-ENDED ESTIMATE'
+            : (totals.hasMonthly && !totals.hasDaily ? 'EST. MONTHLY RATE' : 'EST. DAILY RATE'));
+    final String totalText = totals.hasPeriod
+        ? formatMoney(totals.grandTotal)
+        : (isMixedOpenEnded
+            ? 'Set Return Date'
+            : (totals.hasMonthly && !totals.hasDaily ? '${formatMoney(totals.monthlyGrand)}/mo' : '${formatMoney(totals.dailyGrand)}/d'));
+
     return Scaffold(
       appBar: AppBar(title: const Text('Create Rental Order')),
       body: Column(children: [
-        Container(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Customer Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), TextButton.icon(onPressed: () => setState(() => _isFormExpanded = !_isFormExpanded), icon: Icon(_isFormExpanded ? Icons.expand_less : Icons.expand_more), label: Text(_isFormExpanded ? 'Hide' : 'Show'))])),
-        if (_isFormExpanded) SingleChildScrollView(padding: const EdgeInsets.fromLTRB(12, 0, 12, 12), child: Column(children: [
+        Container(padding: EdgeInsets.symmetric(horizontal: s.pagePadding.left), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Customer Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), TextButton.icon(onPressed: () => setState(() => _isFormExpanded = !_isFormExpanded), icon: Icon(_isFormExpanded ? Icons.expand_less : Icons.expand_more), label: Text(_isFormExpanded ? 'Hide' : 'Show'))])),
+        if (_isFormExpanded) SingleChildScrollView(padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, s.gapSm), child: Column(children: [
           AppUI.buildPartyDateRow(
             context: context, partyLabel: 'Customer', partyIcon: Icons.person, selectedPartyId: _selectedCustomerId,
             partyList: _customers, filter: (c, q) => (c['name']?.toString().toLowerCase() ?? '').contains(q.toLowerCase()) || (c['phone']?.toString() ?? '').contains(q),
@@ -14077,9 +14621,9 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
             onPartySelected: (id) => setState(() => _selectedCustomerId = id),
             selectedDate: _selectedDate, dateCtrl: _dateCtrl, dateLabel: 'Checkout Date', onDateSelected: (d) { setState(() => _selectedDate = d); _updateOrderPreview(d); },
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: s.gapSm),
           Row(children: [ Expanded(child: TextFormField(controller: _advC, decoration: AppUI.inputDecoration('Advance ($curr)', i: Icons.payments), keyboardType: const TextInputType.numberWithOptions(decimal: true))), const SizedBox(width: 8), Expanded(child: DropdownButtonFormField<String>(initialValue: _selectedPaymentMethod, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: availablePaymentMethods(_selectedPaymentMethod).map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) { if (v != null) setState(() => _selectedPaymentMethod = v); })) ]),
-          const SizedBox(height: 12),
+          SizedBox(height: s.gapSm),
           AppUI.buildDocAndRefRow(
             context,
             docLabel: 'Order No. (Auto)',
@@ -14087,19 +14631,19 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
             refLabel: 'Cust. PO / Ref',
             refController: _custRefC,
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: s.gapSm),
           AppUI.buildExpectedDateAndTaxModeRow(
             context: context,
-            dateLabel: 'Expected Return (Opt.)',
+            dateLabel: 'Return Date (Opt.)',
             expectedDate: _expectedReturnDate,
             baseDate: _selectedDate,
             onExpectedDateChanged: (d) => setState(() => _expectedReturnDate = d),
             taxMode: _taxMode,
             onTaxModeChanged: (v) => setState(() => _taxMode = v),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: s.gapSm),
           TextFormField(controller: _notesC, decoration: AppUI.inputDecoration('Order Notes', i: Icons.notes)),
-          const SizedBox(height: 8),
+          SizedBox(height: s.gapSm),
           AppUI.buildStagedAttachmentsRow(
             context,
             attachments: _stagedAttachments,
@@ -14111,7 +14655,7 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
             onRemove: (i) => setState(() => _stagedAttachments.removeAt(i)),
           ),
         ])),
-        Container(width: double.infinity, color: Theme.of(context).colorScheme.surfaceContainerHighest, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), child: const Text('Select Equipment', style: TextStyle(fontWeight: FontWeight.bold))),
+        Container(width: double.infinity, color: Theme.of(context).colorScheme.surfaceContainerHighest, padding: EdgeInsets.symmetric(horizontal: s.pagePadding.left, vertical: s.isCompact ? 8 : 10), child: const Text('Select Equipment', style: TextStyle(fontWeight: FontWeight.bold))),
         Expanded(child: Column(children: [
           Expanded(child: AppUI.buildLineItemsList(
             context: context, lines: _lines, inventoryItems: _items, priceLabel: 'Rate ($curr)',
@@ -14124,17 +14668,24 @@ class _NewSalesOrderScreenState extends State<NewSalesOrderScreen> {
           )),
           AppUI.buildOrderTotalsCard(
             context,
-            subtotalLabel: 'Est. Rate Subtotal:',
+            subtotalLabel: subtotalLabel,
             subtotal: totals.subtotal,
-            taxLabel: 'Item-Wise Output Tax (${_taxMode == 'inclusive' ? 'Incl.' : 'Excl.'}):',
+            taxLabel: 'Tax ($taxModeShort):',
             taxAmount: totals.taxAmount,
-            taxColor: Colors.blue,
-            totalLabel: 'EST. PERIOD TOTAL:',
-            grandTotal: totals.grandTotal,
-            totalColor: Colors.green,
+            totalLabel: totalLabel,
+            totalText: totalText,
+            breakdownRows: isMixedOpenEnded
+                ? [
+                    (label: 'Daily (${formatMoney(totals.dailySub)} + ${formatMoney(totals.dailyTax)} tax):', amountText: '${formatMoney(totals.dailyGrand)}/d'),
+                    (label: 'Monthly (${formatMoney(totals.monthlySub)} + ${formatMoney(totals.monthlyTax)} tax):', amountText: '${formatMoney(totals.monthlyGrand)}/mo'),
+                  ]
+                : null,
           ),
         ])),
-        Padding(padding: const EdgeInsets.all(12), child: SizedBox(width: double.infinity, child: ElevatedButton.icon(icon: const Icon(Icons.check), label: const Text('Save Rental Order'), style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)), onPressed: _saveOrder))),
+        Padding(
+          padding: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapSm, s.pagePadding.right, s.gapMd),
+          child: SizedBox(width: double.infinity, child: ElevatedButton.icon(icon: const Icon(Icons.check), label: const Text('Save Rental Order'), style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)), onPressed: _saveOrder)),
+        ),
       ]),
     );
   }
@@ -14236,9 +14787,9 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         if (_filterMode == 'Awaiting Receipt') {
           filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 0 && (p['isReceived'] as int? ?? 1) == 0).toList();
         } else if (_filterMode == 'Unpaid / Due' || _filterMode == 'Unsettled / Due') {
-          filtered = filtered.where((p) => (((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0)).abs() > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
+          filtered = filtered.where((p) => DatabaseHelper.poBalance(p).abs() > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
         } else if (_filterMode == 'Fully Paid' || _filterMode == 'Settled / Paid') {
-          filtered = filtered.where((p) => (((p['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((p['amountPaid'] as num?)?.toDouble() ?? 0.0)).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
+          filtered = filtered.where((p) => DatabaseHelper.poBalance(p).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
         } else if (_filterMode == 'Cancelled') {
           filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
         }
@@ -14314,6 +14865,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                     final isReceived = (po['isReceived'] as int? ?? 1) == 1;
                     final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
                     final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+                    final ro = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
                     final poNum = po['poNumber'] as String? ?? '';
                     final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                     return UniversalPOCard(
@@ -14321,7 +14873,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                       paymentLogs: _paymentLogsByPO[poId],
                       attachmentCount: _attachmentCounts[poId] ?? 0,
                       onReload: _loadData,
-                      onViewPayments: (isReceived || isCanc || ap.abs() > 0.01 || disc > 0.01)
+                      onViewPayments: (isReceived || isCanc || ap.abs() > 0.01 || disc > 0.01 || ro.abs() > 0.01)
                           ? () => AppUI.showLedgerViewPicker(
                                 context,
                                 ledgerType: 'Vendor Ledger (A/P)',
@@ -14440,9 +14992,11 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
     double tax = 0.0;
     double grand = 0.0;
     for (var l in _lines) {
+      if (l.itemId == null) continue;
       final qty = int.tryParse(l.qtyC.text) ?? 0;
+      if (qty <= 0) continue;
       final cost = double.tryParse(l.priceC.text) ?? 0.0;
-      final lineRaw = qty * cost;
+      final lineRaw = ((qty * cost) * 100).roundToDouble() / 100.0;
       final rate = (double.tryParse(l.taxRateC.text.trim()) ?? 0.0).clamp(0.0, 100.0);
       if (rate <= 0) {
         sub += lineRaw;
@@ -14567,14 +15121,16 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppProvider.of(context);
     final totals = _calculatePOTotals();
+    final String taxModeShort = _taxMode == 'inclusive' ? 'Incl.' : 'Excl.';
 
     return Scaffold(
       appBar: AppBar(title: const Text('Create Purchase Order')),
       body: Column(
         children: [
-          Container(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Vendor Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), TextButton.icon(onPressed: () => setState(() => _isFormExpanded = !_isFormExpanded), icon: Icon(_isFormExpanded ? Icons.expand_less : Icons.expand_more), label: Text(_isFormExpanded ? 'Hide' : 'Show'))])),
-          if (_isFormExpanded) SingleChildScrollView(padding: const EdgeInsets.fromLTRB(12, 0, 12, 12), child: Column(children: [
+          Container(padding: EdgeInsets.symmetric(horizontal: s.pagePadding.left), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Vendor Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), TextButton.icon(onPressed: () => setState(() => _isFormExpanded = !_isFormExpanded), icon: Icon(_isFormExpanded ? Icons.expand_less : Icons.expand_more), label: Text(_isFormExpanded ? 'Hide' : 'Show'))])),
+          if (_isFormExpanded) SingleChildScrollView(padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, s.gapSm), child: Column(children: [
             AppUI.buildPartyDateRow(
                 context: context, partyLabel: 'Vendor', partyIcon: Icons.domain, selectedPartyId: _selectedSupplierId, partyList: _suppliers,
                 filter: (s, q) => (s['name']?.toString().toLowerCase() ?? '').contains(q.toLowerCase()),
@@ -14582,9 +15138,9 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
                 onPartySelected: (id) => setState(() => _selectedSupplierId = id),
                 selectedDate: _orderDate, dateCtrl: _dateCtrl, dateLabel: 'Order Date', onDateSelected: (d) { setState(() { _orderDate = d; }); _updatePoNumber(d); }
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: s.gapSm),
             Row(children: [ Expanded(child: TextFormField(controller: _amountPaidC, decoration: AppUI.inputDecoration('Advance ($curr)', i: Icons.payments), keyboardType: const TextInputType.numberWithOptions(decimal: true))), const SizedBox(width: 8), Expanded(child: DropdownButtonFormField<String>(initialValue: _selectedPaymentMethod, isExpanded: true, decoration: AppUI.inputDecoration('Method', i: Icons.payment), items: availablePaymentMethods(_selectedPaymentMethod).map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(), onChanged: (v) { if (v != null) setState(() => _selectedPaymentMethod = v); })) ]),
-            const SizedBox(height: 12),
+            SizedBox(height: s.gapSm),
             AppUI.buildDocAndRefRow(
               context,
               docLabel: 'PO No. (Auto)',
@@ -14592,19 +15148,19 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
               refLabel: 'Vendor Bill No.',
               refController: _billNumC,
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: s.gapSm),
             AppUI.buildExpectedDateAndTaxModeRow(
               context: context,
-              dateLabel: 'Expected Delivery (Opt.)',
+              dateLabel: 'Delivery Date (Opt.)',
               expectedDate: _expectedDeliveryDate,
               baseDate: _orderDate,
               onExpectedDateChanged: (d) => setState(() => _expectedDeliveryDate = d),
               taxMode: _taxMode,
               onTaxModeChanged: (v) => setState(() => _taxMode = v),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: s.gapSm),
             TextFormField(controller: _notesC, decoration: AppUI.inputDecoration('Order Notes', i: Icons.notes)),
-            const SizedBox(height: 8),
+            SizedBox(height: s.gapSm),
             AppUI.buildStagedAttachmentsRow(
               context,
               attachments: _stagedAttachments,
@@ -14616,7 +15172,7 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
               onRemove: (i) => setState(() => _stagedAttachments.removeAt(i)),
             ),
           ])),
-          Container(width: double.infinity, color: Theme.of(context).colorScheme.surfaceContainerHighest, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), child: const Text('Acquisition Items', style: TextStyle(fontWeight: FontWeight.bold))),
+          Container(width: double.infinity, color: Theme.of(context).colorScheme.surfaceContainerHighest, padding: EdgeInsets.symmetric(horizontal: s.pagePadding.left, vertical: s.isCompact ? 8 : 10), child: const Text('Acquisition Items', style: TextStyle(fontWeight: FontWeight.bold))),
           Expanded(child: Column(children: [
             Expanded(child: AppUI.buildLineItemsList(
               context: context, lines: _lines, inventoryItems: _inventoryItems, priceLabel: 'Cost ($curr)',
@@ -14629,17 +15185,18 @@ class _NewPurchaseOrderScreenState extends State<NewPurchaseOrderScreen> {
             )),
             AppUI.buildOrderTotalsCard(
               context,
-              subtotalLabel: 'Taxable Subtotal:',
+              subtotalLabel: _taxMode == 'inclusive' ? 'Taxable Base:' : 'Subtotal:',
               subtotal: totals.subtotal,
-              taxLabel: 'Item-Wise Input Tax (${_taxMode == 'inclusive' ? 'Incl.' : 'Excl.'}):',
+              taxLabel: 'Input Tax ($taxModeShort):',
               taxAmount: totals.taxAmount,
-              taxColor: Colors.green,
-              totalLabel: 'GRAND TOTAL:',
-              grandTotal: totals.grandTotal,
-              totalColor: Colors.blue,
+              totalLabel: 'GRAND TOTAL',
+              totalText: formatMoney(totals.grandTotal),
             ),
           ])),
-          Padding(padding: const EdgeInsets.all(12), child: SizedBox(width: double.infinity, child: ElevatedButton.icon(icon: const Icon(Icons.check), label: const Text('Save Purchase Order'), style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)), onPressed: _savePO))),
+          Padding(
+            padding: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapSm, s.pagePadding.right, s.gapMd),
+            child: SizedBox(width: double.infinity, child: ElevatedButton.icon(icon: const Icon(Icons.check), label: const Text('Save Purchase Order'), style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)), onPressed: _savePO)),
+          ),
         ],
       ),
     );
@@ -14691,10 +15248,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
           final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
           final isReceived = (po['isReceived'] as int? ?? 1) == 1;
           if (!isReceived && !isCancelled) continue;
-          // Conceptually, a cancelled PO has a billed total of $0.00
-          final gt = isCancelled ? 0.0 : (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-          final bal = gt - ap;
+          final bal = DatabaseHelper.poBalance(po);
 
           if (_displayDocNumber != null && po['poNumber'] != _displayDocNumber) continue;
           if (_displayDocNumber == null && _scopedOrderId != null && po['id'] != _scopedOrderId) continue;
@@ -14746,9 +15300,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
       final pos = await DatabaseHelper.getPurchaseOrders(isReceived: true);
       for (final po in pos) {
         if ((po['isCancelled'] as int? ?? 0) == 1) continue;
-        final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-        final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-        if (gt - ap <= 0.01) continue;
+        if (DatabaseHelper.poBalance(po) <= 0.01) continue;
         final name = (po['supplierName'] as String? ?? 'Unknown').trim();
         byParty.putIfAbsent(name, () => []).add(po);
       }
@@ -14770,8 +15322,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
     final entries = byParty.entries.map((e) {
       final double total = e.value.fold(0.0, (s, d) {
         if (isVendor) {
-          final po = d as Map<String, dynamic>;
-          return s + (((po['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((po['amountPaid'] as num?)?.toDouble() ?? 0.0));
+          return s + DatabaseHelper.poBalance(d as Map<String, dynamic>);
         }
         return s + (d as RentalGroup).balance;
       });
@@ -14906,11 +15457,11 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
             final billNum = (g['billNumber'] as String? ?? '').trim();
             final isCancelled = (g['isCancelled'] as int? ?? 0) == 1;
             final rawGt = (g['grandTotal'] as num?)?.toDouble() ?? 0.0;
-            final gt = isCancelled ? 0.0 : rawGt;
+            final ro = isCancelled ? 0.0 : ((g['roundOff'] as num?)?.toDouble() ?? 0.0);
             final disc = (g['discount'] as num?)?.toDouble() ?? 0.0;
             final preDiscBilled = isCancelled ? rawGt : (rawGt + disc);
             final ap = (g['amountPaid'] as num?)?.toDouble() ?? 0.0;
-            final bal = gt - ap;
+            final bal = DatabaseHelper.poBalance(g);
             final isRef = bal < 0;
             final col = isCancelled ? Colors.redAccent : (isRef ? Colors.green : Colors.redAccent);
             final poLabel = (g['poNumber'] as String? ?? '').isNotEmpty ? g['poNumber'] as String : 'PO-#$poId';
@@ -14924,6 +15475,8 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                 Divider(height: s.isCompact ? 12 : 16),
                 _txtRow('Total Billed:', formatMoney(preDiscBilled), strike: isCancelled), _txtRow('Paid:', '- ${formatMoney(ap)}'),
                 if (!isCancelled && disc > 0) _txtRow('Discount:', '- ${formatMoney(disc)}'),
+                if (!isCancelled && ro < -0.005) _txtRow('Underpayment Adj.:', '- ${formatMoney(-ro)}', c: Colors.orange),
+                if (!isCancelled && ro > 0.005) _txtRow('Overpayment Adj.:', '+ ${formatMoney(ro)}', c: Colors.teal),
                 const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(bal, absolute: true), bld: true, c: col),
                 SizedBox(height: s.gapSm),
                 Row(children: [
@@ -14960,7 +15513,11 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Out: ${DatabaseHelper.formatDateString(g.checkoutDate)}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12)), if (g.isCancelled) AppUI.tag('CANCELLED INVOICE', Colors.redAccent)]),
               Divider(height: s.isCompact ? 12 : 16),
               _txtRow('Total Billed:', formatMoney(preDiscBilled), strike: g.isCancelled), _txtRow('Paid:', '- ${formatMoney(g.advance)}'),
-              if (!g.isCancelled && g.discount > 0) _txtRow('Discount:', '- ${formatMoney(g.discount)}'), const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(g.balance, absolute: true), bld: true, c: col),
+              if (!g.isCancelled && g.discount > 0) _txtRow('Discount:', '- ${formatMoney(g.discount)}'),
+              if (!g.isCancelled && g.roundOff < -0.005) _txtRow('Underpayment Adj.:', '- ${formatMoney(-g.roundOff)}', c: Colors.orange),
+              if (!g.isCancelled && g.roundOff > 0.005) _txtRow('Overpayment Adj.:', '+ ${formatMoney(g.roundOff)}', c: Colors.teal),
+              if (!g.isCancelled && g.badDebt > 0) _txtRow('Written Off:', '- ${formatMoney(g.badDebt)}', c: Colors.redAccent),
+              const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(g.balance, absolute: true), bld: true, c: col),
               SizedBox(height: s.gapSm),
               Row(children: [
                 if (g.orderId != null) ...[
@@ -15007,7 +15564,7 @@ class PaymentHistoryScreen extends StatefulWidget {
 
 class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   final _searchCtrl = TextEditingController(); Timer? _debounce; String _filterMode = 'All';
-  bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0, _totalDiscounts = 0.0;
+  bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0, _totalDiscounts = 0.0, _totalRoundOff = 0.0;
   Map<int, int> _paymentAttCounts = {};
   Map<int, int> _parentDocAttCounts = {};
   late final int? _scopedOrderId, _scopedFallbackRentalId; late final String? _displayDocNumber;
@@ -15022,12 +15579,14 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       final rows = await DatabaseHelper.getPaymentHistory(search: _searchCtrl.text, type: _filterMode, orderId: _scopedOrderId, fallbackRentalId: _scopedFallbackRentalId);
       final payAtt = await DatabaseHelper.getAttachmentCountsByEntity('payment_log');
       final orderAtt = await DatabaseHelper.getAttachmentCountsByEntity('order');
-      double inAmt = 0.0, outAmt = 0.0, discAmt = 0.0;
+      double inAmt = 0.0, outAmt = 0.0, discAmt = 0.0, roAmt = 0.0;
       for (final r in rows) {
         final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
         final d = (r['discount'] as num?)?.toDouble() ?? 0.0;
+        final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
         if (a >= 0) { inAmt += a; } else { outAmt += a.abs(); }
         if (d > 0) discAmt += d;
+        roAmt += ro;
       }
       if (!mounted) return;
       setState(() {
@@ -15037,6 +15596,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         _totalPayments = inAmt;
         _totalRefunds = outAmt;
         _totalDiscounts = discAmt;
+        _totalRoundOff = roAmt;
         _loading = false;
       });
     } else {
@@ -15048,13 +15608,15 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       double outAmt = 0.0;
       double inAmt = 0.0;
       double discAmt = 0.0;
+      double roAmt = 0.0;
       final s = _searchCtrl.text.trim().toLowerCase();
 
       for (var v in vendorLogs) {
         final amt = (v['amount'] as num?)?.toDouble() ?? 0.0;
         final disc = (v['discount'] as num?)?.toDouble() ?? 0.0;
-        if (_filterMode == 'Payment' && amt <= 0 && disc <= 0) continue;
-        if (_filterMode == 'Refund' && (amt >= 0 || (amt == 0 && disc > 0))) continue;
+        final ro = (v['roundOff'] as num?)?.toDouble() ?? 0.0;
+        if (_filterMode == 'Payment' && amt <= 0 && disc <= 0 && ro.abs() <= 0.0001) continue;
+        if (_filterMode == 'Refund' && (amt >= 0 || (amt == 0 && (disc > 0 || ro.abs() > 0.0001)))) continue;
 
         final supplierName = v['supplierName'] as String? ?? 'Unknown';
         final poNum = v['poNumber'] as String? ?? '';
@@ -15078,6 +15640,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           'poId': v['poId'],
           'amount': amt,
           'discount': disc,
+          'roundOff': ro,
           'customerName': supplierName,
           'method': method,
           'paidAt': v['paidAt'],
@@ -15093,6 +15656,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         // outAmt = Outbound to Vendor. inAmt = Inbound Refunds from Vendor.
         if (amt >= 0) { outAmt += amt; } else { inAmt += amt.abs(); }
         if (disc > 0) discAmt += disc;
+        roAmt += ro;
       }
       if (!mounted) return;
       setState(() {
@@ -15102,6 +15666,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         _totalRefunds = outAmt;
         _totalPayments = inAmt;
         _totalDiscounts = discAmt;
+        _totalRoundOff = roAmt;
         _loading = false;
       });
     }
@@ -15136,11 +15701,17 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     final logId = r['id'] as int;
     final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
     final disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
+    final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
     final batchId = (r['batchId'] as String? ?? '').trim();
+    final extras = <String>[
+      if (disc > 0.0001) '+ ${formatMoney(disc)} discount',
+      if (ro < -0.005) '- ${formatMoney(-ro)} underpayment',
+      if (ro > 0.005) '+ ${formatMoney(ro)} overpayment',
+    ];
     final entryDesc = (amt.abs() <= 0.0001 && disc > 0.0001)
         ? '${formatMoney(disc)} discount'
-        : (disc > 0.0001
-            ? '${formatMoney(amt, absolute: true)} (+ ${formatMoney(disc)} discount)'
+        : (extras.isNotEmpty
+            ? '${formatMoney(amt, absolute: true)} (${extras.join(', ')})'
             : formatMoney(amt, absolute: true));
     final ok = await _confirmDialog(
       context,
@@ -15190,11 +15761,16 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
               Text('${_rows.length} txn', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
               if (_totalDiscounts > 0.005)
                 Text('Disc: ${formatMoney(_totalDiscounts)}', style: kTabularStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.teal)),
+              if (_totalRoundOff.abs() > 0.005)
+                Text(
+                  'Round: ${_totalRoundOff > 0 ? '+' : '-'}${formatMoney(_totalRoundOff, absolute: true)}',
+                  style: kTabularStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: _totalRoundOff > 0 ? Colors.teal : Colors.orange),
+                ),
             ]),
           ]))),
           ..._rows.map((r) {
             final int logId = r['id'] as int;
-            final amt = (r['amount'] as num?)?.toDouble() ?? 0.0, disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
+            final amt = (r['amount'] as num?)?.toDouble() ?? 0.0, disc = (r['discount'] as num?)?.toDouble() ?? 0.0, ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
             final isRef = amt < 0, isDiscOnly = amt.abs() <= 0.0001 && disc > 0.0001;
             final cust = (r['customerName'] as String? ?? '').trim(), mth = (r['method'] as String? ?? '').trim(), oId = r['orderId'] as int?, fId = r['fallbackRentalId'] as int?, inv = r['invoiceNumber'] as String? ?? '', prf = r['proformaNumber'] as String? ?? '';
             final billNum = (r['billNumber'] as String? ?? '').trim();
@@ -15256,6 +15832,10 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                     AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
                   if (!isDiscOnly && disc > 0.0001)
                     AppUI.tag('Disc: ${formatMoney(disc)}', Colors.teal),
+                  if (ro < -0.005)
+                    AppUI.tag('Underpayment: -${formatMoney(-ro)}', Colors.orange),
+                  if (ro > 0.005)
+                    AppUI.tag('Overpayment: +${formatMoney(ro)}', Colors.teal),
                   if (isVendor && billNum.isNotEmpty) AppUI.tag('Vendor Bill: $billNum', Colors.blueGrey),
                   if (!isVendor && custRef.isNotEmpty) AppUI.tag('Cust PO: $custRef', Colors.blueGrey),
                   if (batchId.isNotEmpty) AppUI.tag('Batch: $batchId', cs.primary),
@@ -15371,7 +15951,8 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
     final exp = (_plData['expenses'] as num?)?.toDouble() ?? 0.0;
     final disc = (_plData['discounts'] as num?)?.toDouble() ?? 0.0;
     final bd = (_plData['badDebt'] as num?)?.toDouble() ?? 0.0;
-    final net = (rev + pen + otherRev) - exp - disc - bd;
+    final ro = (_plData['roundOff'] as num?)?.toDouble() ?? 0.0;
+    final net = (rev + pen + otherRev + ro) - exp - disc - bd;
     return ListView(padding: s.pagePadding, children: [
       _customRangeBanner(context),
       Card(child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -15379,6 +15960,7 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
         _finRow('Rental Revenue', rev),
         _finRow('Damages & Penalties', pen),
         if (otherRev > 0) _finRow('Other Revenue', otherRev),
+        if (ro.abs() > 0.005) _finRow('Payment Round-Off (Net)', ro, c: ro >= 0 ? Colors.teal : Colors.orange),
         const Divider(height: 24), _hdr('Deductions & Expenses'),
         _finRow('Discounts Given', -disc),
         _finRow('Bad Debt Written Off', -bd),
@@ -15393,9 +15975,15 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
     final isAP = _agingType == 'A/P (Suppliers)';
     final activeList = isAP ? _apAging : _arAging;
 
-    double t0_30 = 0, t31_60 = 0, t61_90 = 0, t90p = 0;
-    for (var r in activeList) { t0_30 += r['0_30']; t31_60 += r['31_60']; t61_90 += r['61_90']; t90p += r['90_plus']; }
-    final total = t0_30 + t31_60 + t61_90 + t90p;
+    double tCurrent = 0, t1_30 = 0, t31_60 = 0, t61_90 = 0, t90p = 0;
+    for (var r in activeList) {
+      tCurrent += (r['current'] as num?)?.toDouble() ?? 0.0;
+      t1_30 += (r['1_30'] as num?)?.toDouble() ?? 0.0;
+      t31_60 += (r['31_60'] as num?)?.toDouble() ?? 0.0;
+      t61_90 += (r['61_90'] as num?)?.toDouble() ?? 0.0;
+      t90p += (r['90_plus'] as num?)?.toDouble() ?? 0.0;
+    }
+    final total = tCurrent + t1_30 + t31_60 + t61_90 + t90p;
 
     return ListView(padding: s.pagePadding, children: [
       Padding(
@@ -15411,12 +15999,44 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
       ),
       Card(child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _hdr(isAP ? 'A/P Aging Summary (Payables)' : 'A/R Aging Summary (Receivables)'), const Divider(),
-        _finRow('0 - 30 Days', t0_30), _finRow('31 - 60 Days', t31_60), _finRow('61 - 90 Days', t61_90, c: Colors.orange), _finRow('90+ Days (High Risk)', t90p, c: Colors.redAccent),
+        _finRow('Current (Not Due)', tCurrent, c: Colors.teal),
+        _finRow('1 - 30 Days', t1_30),
+        _finRow('31 - 60 Days', t31_60),
+        _finRow('61 - 90 Days', t61_90, c: Colors.orange),
+        _finRow('90+ Days (High Risk)', t90p, c: Colors.redAccent),
         const Divider(height: 24, thickness: 2), _finRow('TOTAL OUTSTANDING', total, bld: true, c: isAP ? Colors.redAccent : Colors.green, fs: 16),
       ]))),
       SizedBox(height: s.gapMd), Text(isAP ? 'Supplier Breakdown' : 'Customer Breakdown', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), SizedBox(height: s.gapSm),
       if (activeList.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(isAP ? 'No A/P payables due.' : 'No A/R receivables due.', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color))))
-      else ...activeList.map((c) => Card(margin: EdgeInsets.only(bottom: s.gapSm), child: ListTile(title: Text(c['name'], style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5)), subtitle: Text('Oldest: ${c['oldest_inv']} days', style: const TextStyle(fontSize: 12)), trailing: Text(formatMoney(c['total']), style: TextStyle(fontWeight: FontWeight.bold, color: isAP ? Colors.redAccent : Colors.green, fontSize: s.isCompact ? 14 : 15)))))
+      else ...activeList.map((c) {
+        final oldestDays = c['oldest_inv'] as int?;
+        final hasDueDate = c['hasDueDate'] == true;
+        final String statusText;
+        Color? statusColor;
+        if (oldestDays == null) {
+          statusText = 'Current';
+        } else if (oldestDays > 0) {
+          statusText = hasDueDate
+              ? 'Past due: $oldestDays day${oldestDays == 1 ? '' : 's'}'
+              : 'Age: $oldestDays day${oldestDays == 1 ? '' : 's'}';
+          statusColor = oldestDays > 60 ? Colors.redAccent : (hasDueDate ? Colors.orange : null);
+        } else if (oldestDays == 0) {
+          statusText = hasDueDate ? 'Current (Due today)' : 'Current (Today)';
+          statusColor = Colors.teal;
+        } else {
+          final rem = -oldestDays;
+          statusText = 'Current (Due in $rem day${rem == 1 ? '' : 's'})';
+          statusColor = Colors.teal;
+        }
+        return Card(
+          margin: EdgeInsets.only(bottom: s.gapSm),
+          child: ListTile(
+            title: Text(c['name'], style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5)),
+            subtitle: Text(statusText, style: TextStyle(fontSize: 12, color: statusColor)),
+            trailing: Text(formatMoney(c['total']), style: TextStyle(fontWeight: FontWeight.bold, color: isAP ? Colors.redAccent : Colors.green, fontSize: s.isCompact ? 14 : 15)),
+          ),
+        );
+      })
     ]);
   }
 
@@ -16474,11 +17094,7 @@ void _applyPOSort(List<Map<String, dynamic>> list, String mode) {
       break;
     case 'Highest Balance':
     case 'Highest Amount':
-      list.sort((a, b) {
-        final balA = ((a['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((a['amountPaid'] as num?)?.toDouble() ?? 0.0);
-        final balB = ((b['grandTotal'] as num?)?.toDouble() ?? 0.0) - ((b['amountPaid'] as num?)?.toDouble() ?? 0.0);
-        return balB.compareTo(balA);
-      });
+      list.sort((a, b) => DatabaseHelper.poBalance(b).compareTo(DatabaseHelper.poBalance(a)));
       break;
   }
 }
@@ -16951,17 +17567,9 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
           }
         } else {
           if (_filterMode == 'Settled / Paid') {
-            filtered = filtered.where((p) {
-              final gt = (p['grandTotal'] as num?)?.toDouble() ?? 0.0;
-              final ap = (p['amountPaid'] as num?)?.toDouble() ?? 0.0;
-              return (gt - ap).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0;
-            }).toList();
+            filtered = filtered.where((p) => DatabaseHelper.poBalance(p).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
           } else if (_filterMode == 'Unsettled / Due') {
-            filtered = filtered.where((p) {
-              final gt = (p['grandTotal'] as num?)?.toDouble() ?? 0.0;
-              final ap = (p['amountPaid'] as num?)?.toDouble() ?? 0.0;
-              return (gt - ap).abs() > 0.01 && (p['isCancelled'] as int? ?? 0) == 0;
-            }).toList();
+            filtered = filtered.where((p) => DatabaseHelper.poBalance(p).abs() > 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
           } else if (_filterMode == 'Cancelled') {
             filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
           }
@@ -16995,8 +17603,7 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
               : (poNum.isNotEmpty ? poNum : 'PO-#$poId');
           final refNum = (isVendorBill && rawBillNum.isNotEmpty && poNum.isNotEmpty && rawBillNum != poNum) ? poNum : '';
           final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-          final bal = gt - ap;
+          final bal = DatabaseHelper.poBalance(po);
           final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
           final statusColor = isVendorBill ? (bal.abs() > 0.01 ? Colors.orange : Colors.green) : null;
           final rawDate = isVendorBill && (po['receivedDate'] as String? ?? '').isNotEmpty
@@ -17205,20 +17812,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final ctrl = TextEditingController(text: s.overdueDays.toString());
     AppUI.showFormDialog(
       context,
-      title: 'Overdue Threshold',
+      title: 'Open Rental Alert',
       onSave: () async {
         final n = int.tryParse(ctrl.text.trim());
         if (n != null && n > 0) await s.setOverdueDays(n);
       },
       children: [
-        Text('Rentals older than this many days will be flagged as overdue.', style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color)),
+        Text('Active unreturned rentals with no Expected Return Date will be flagged as overdue after this many days.', style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color)),
         const SizedBox(height: 14),
         TextFormField(
           controller: ctrl,
           autofocus: true,
           keyboardType: TextInputType.number,
           textAlign: TextAlign.center,
-          decoration: AppUI.inputDecoration('Threshold').copyWith(suffixText: 'days'),
+          decoration: AppUI.inputDecoration('Alert After').copyWith(suffixText: 'days'),
           validator: (v) { final n = int.tryParse(v?.trim() ?? ''); return (n == null || n <= 0) ? 'Enter > 0' : null; },
         ),
       ],
@@ -17230,19 +17837,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final ctrl = TextEditingController(text: s.paymentTolerance == s.paymentTolerance.roundToDouble() ? s.paymentTolerance.toStringAsFixed(0) : s.paymentTolerance.toStringAsFixed(2));
     AppUI.showFormDialog(
       context,
-      title: 'Underpayment Tolerance',
+      title: 'Payment Tolerance (Round-Off)',
       onSave: () async {
         final v = double.tryParse(ctrl.text.trim());
         if (v != null && v >= 0) await s.setPaymentTolerance(v);
       },
       children: [
         StatefulBuilder(builder: (dCtx, setSt) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Auto-clear small shortfalls (up to this amount) as a round-off settlement discount when closing an invoice or PO.', style: TextStyle(fontSize: 13, color: Theme.of(dCtx).textTheme.bodySmall?.color)),
+          Text('Auto-clear small underpayments or overpayments (up to ± this amount) as a payment round-off when closing an invoice or PO, without altering discounts or tax.', style: TextStyle(fontSize: 13, color: Theme.of(dCtx).textTheme.bodySmall?.color)),
           const SizedBox(height: 12),
           Wrap(spacing: 6, runSpacing: 4, children: [
             for (final preset in const [0.0, 5.0, 10.0, 50.0])
               ActionChip(
-                label: Text(preset == 0 ? 'Off (0)' : formatMoney(preset, decimals: 0), style: const TextStyle(fontSize: 12)),
+                label: Text(preset == 0 ? 'Off (0)' : '±${formatMoney(preset, decimals: 0)}', style: const TextStyle(fontSize: 12)),
                 padding: EdgeInsets.zero,
                 onPressed: () { ctrl.text = preset.toStringAsFixed(0); setSt(() {}); },
               ),
@@ -17253,7 +17860,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             autofocus: true,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             textAlign: TextAlign.center,
-            decoration: AppUI.inputDecoration('Max Shortfall', p: '$curr '),
+            decoration: AppUI.inputDecoration('Max Tolerance (±)', p: '$curr '),
             validator: (v) { final p = double.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? 'Enter >= 0' : null; },
           ),
         ])),
@@ -17424,8 +18031,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               s: '${regionMeta(s.activeCountryCode)['name']} (${s.currencySymbol}) — Set per business',
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BusinessInfoScreen())),
             ),
-            _tile(compact: compact, i: Icons.warning_amber_rounded, t: 'Overdue Threshold', s: 'Flagged after ${s.overdueDays} days', onTap: _showOverdueDaysDialog),
-            _tile(compact: compact, i: Icons.price_check_outlined, t: 'Underpayment Tolerance', s: s.paymentTolerance <= 0 ? 'Disabled (Exact payment required)' : 'Auto-clear shortfall up to ${formatMoney(s.paymentTolerance)}', onTap: _showPaymentToleranceDialog),
+            _tile(compact: compact, i: Icons.warning_amber_rounded, t: 'Open Rental Alert', s: 'Flag active rentals (no due date) after ${s.overdueDays} days', onTap: _showOverdueDaysDialog),
+            _tile(compact: compact, i: Icons.price_check_outlined, t: 'Payment Tolerance (Round-Off)', s: s.paymentTolerance <= 0 ? 'Disabled (Exact payment required)' : 'Auto-clear ±${formatMoney(s.paymentTolerance)} difference', onTap: _showPaymentToleranceDialog),
             _tile(compact: compact, i: Icons.badge_outlined, t: 'Customer Auto-ID', s: 'Prefix: ${s.customerPrefix} (Next: ${s.customerPrefix}${s.customerSequence.toString().padLeft(4, '0')})', onTap: () => _showPartyPrefixDialog(partyType: 'Customer')),
             _tile(compact: compact, i: Icons.storefront_outlined, t: 'Supplier Auto-ID', s: 'Prefix: ${s.supplierPrefix} (Next: ${s.supplierPrefix}${s.supplierSequence.toString().padLeft(4, '0')})', onTap: () => _showPartyPrefixDialog(partyType: 'Supplier')),
             _swt(compact: compact, i: Icons.draw_outlined, t: 'Proforma Signatures', s: 'Show signature lines on Proforma PDFs', v: s.showProformaSignatures, onChange: s.setShowProformaSignatures),
@@ -17440,8 +18047,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Divider(height: 1),
 
             _hdr('NOTIFICATIONS', compact),
-            _swt(compact: compact, i: Icons.alarm_on, t: 'Overdue Alert', s: 'Alert for rentals > ${s.overdueDays} days & overdue PO deliveries', v: s.notifyOverdue, onChange: s.setNotifyOverdue),
-            _swt(compact: compact, i: Icons.payments_outlined, t: 'Pending Payment Reminder', s: 'Remind about unpaid invoices & vendor bills', v: s.notifyPendingPayments, onChange: s.setNotifyPendingPayments),
+            _swt(compact: compact, i: Icons.alarm_on, t: 'Overdue Alert', s: 'Alert for unreturned rentals (> ${s.overdueDays} days) & overdue PO deliveries', v: s.notifyOverdue, onChange: s.setNotifyOverdue),
+            _swt(compact: compact, i: Icons.payments_outlined, t: 'Pending Payment Reminder', s: 'Remind about due unpaid invoices & vendor bills', v: s.notifyPendingPayments, onChange: s.setNotifyPendingPayments),
             _hdr('SCHEDULED DIGESTS', compact),
             _swt(compact: compact, i: Icons.summarize_outlined, t: 'Daily Summary', s: 'Snapshot of active orders, A/R & A/P dues', v: s.notifySummary, onChange: s.setNotifySummary),
             _infoBox('Fires once per app open, at most once per day.', compact),
@@ -17483,11 +18090,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: _checkingUpdate ? null : _checkForUpdates,
             ),
             _tile(compact: compact, i: Icons.privacy_tip_outlined, t: 'Privacy & Terms', s: 'Offline-first policy, update notice & terms', onTap: _showPrivacyDialog),
-            _tile(compact: compact, i: Icons.share, t: 'Tell a Friend', s: 'Share the app with others', onTap: () => Share.share('Check out Rental Manager, a great offline tool for tracking inventory and invoices: https://gitlab.com/wjust4435/rental_manager')),
+            _tile(compact: compact, i: Icons.share, t: 'Tell a Friend', s: 'Share the app with others', onTap: () => Share.share('Check out Rental Manager, a great offline tool for tracking inventory and invoices: https://rental-manager-ab0a02.gitlab.io/')),
           ],
         ),
       ),
     );
   }
 }
-

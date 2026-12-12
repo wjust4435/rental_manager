@@ -1,0 +1,5 @@
+v2.9.0 (build 22):
+- Added per-party Payment Terms (NET 7/15/30/45/60, Custom), invoice/bill due dates & 5-bucket Aging (incl. Current)
+- Added symmetric Payment Tolerance (± round-off) tracked separately from discounts, with Refund Due warnings on excess overpayment
+- Upgraded Rental/PO Totals card with period-aware daily/monthly math & unified high-DPI PDF preview
+- Disabled Android auto-backup (allowBackup=false) & cleaned up release pipeline notes/APKs

@@ -23,10 +23,10 @@ build_job:
     - flutter pub get
     - flutter build apk --release --split-per-abi
     - cd build/app/outputs/flutter-apk/
-    # Rename for professional look
-    - mv app-armeabi-v7a-release.apk "Rental_Manager_${CI_COMMIT_TAG}_armeabi-v7a.apk"
-    - mv app-arm64-v8a-release.apk "Rental_Manager_${CI_COMMIT_TAG}_arm64-v8a.apk"
-    - mv app-x86_64-release.apk "Rental_Manager_${CI_COMMIT_TAG}_x86_64.apk"
+    # Rename with architecture and target device
+    - mv app-arm64-v8a-release.apk "Rental_Manager_${CI_COMMIT_TAG}_arm64-v8a_Modern-Phones.apk"
+    - mv app-armeabi-v7a-release.apk "Rental_Manager_${CI_COMMIT_TAG}_armeabi-v7a_Older-Phones.apk"
+    - mv app-x86_64-release.apk "Rental_Manager_${CI_COMMIT_TAG}_x86_64_Emulators.apk"
     # NEW: Upload APKs to the permanent Package Registry
     - |
       for apk in Rental_Manager_${CI_COMMIT_TAG}_*.apk; do
@@ -46,19 +46,20 @@ release_job:
     - job: build_job
       artifacts: true
   script:
+    - test -f RELEASE_NOTES.md
     - echo "Generating Release page for $CI_COMMIT_TAG..."
   release:
     name: "Rental Manager $CI_COMMIT_TAG"
-    description: "Official release for version $CI_COMMIT_TAG. Licensed under GNU GPL v3."
+    description: './RELEASE_NOTES.md'
     tag_name: "$CI_COMMIT_TAG"
     assets:
       links:
-        - name: "ARM 64-bit (Modern Phones)"
-          url: "${PACKAGE_URL}/Rental_Manager_${CI_COMMIT_TAG}_arm64-v8a.apk"
-        - name: "ARM 32-bit (Older Phones)"
-          url: "${PACKAGE_URL}/Rental_Manager_${CI_COMMIT_TAG}_armeabi-v7a.apk"
-        - name: "x86_64 (Emulators)"
-          url: "${PACKAGE_URL}/Rental_Manager_${CI_COMMIT_TAG}_x86_64.apk"
+        - name: "Rental_Manager_${CI_COMMIT_TAG}_arm64-v8a_Modern-Phones.apk"
+          url: "${PACKAGE_URL}/Rental_Manager_${CI_COMMIT_TAG}_arm64-v8a_Modern-Phones.apk"
+        - name: "Rental_Manager_${CI_COMMIT_TAG}_armeabi-v7a_Older-Phones.apk"
+          url: "${PACKAGE_URL}/Rental_Manager_${CI_COMMIT_TAG}_armeabi-v7a_Older-Phones.apk"
+        - name: "Rental_Manager_${CI_COMMIT_TAG}_x86_64_Emulators.apk"
+          url: "${PACKAGE_URL}/Rental_Manager_${CI_COMMIT_TAG}_x86_64_Emulators.apk"
   rules:
     - if: $CI_COMMIT_TAG
 

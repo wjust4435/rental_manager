@@ -20,7 +20,9 @@
         android:label="Rental Manager"
         android:name="${applicationName}"
         android:icon="@mipmap/icon2"
-        android:roundIcon="@mipmap/icon2_round">
+        android:roundIcon="@mipmap/icon2_round"
+        android:allowBackup="false"
+        android:fullBackupContent="false">
 
         <activity
             android:name=".MainActivity"

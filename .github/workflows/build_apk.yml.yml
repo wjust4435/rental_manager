@@ -47,31 +47,20 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: flutter build apk --release --split-per-abi
 
-      - name: Prepare Release APKs & Notes
+      - name: Prepare Release APKs
         run: |
           TAG="${GITHUB_REF_NAME}"
           OUT="build/app/outputs/flutter-apk"
-          mv "$OUT/app-arm64-v8a-release.apk" "$OUT/Rental_Manager_${TAG}_ARM64-Modern-Phones_arm64-v8a.apk"
-          mv "$OUT/app-armeabi-v7a-release.apk" "$OUT/Rental_Manager_${TAG}_ARM32-Older-Phones_armeabi-v7a.apk"
-          mv "$OUT/app-x86_64-release.apk" "$OUT/Rental_Manager_${TAG}_Emulator_x86_64.apk"
-
-          cat <<EOF > release_notes.md
-          Official release for version **${TAG}**. Licensed under GNU GPL v3.
-
-          ### Which APK should I download?
-          | Device Type | Architecture | File Name |
-          | :--- | :--- | :--- |
-          | **Modern Android Phones & Tablets (2017+)** | ARM 64-bit (\`arm64-v8a\`) | \`Rental_Manager_${TAG}_ARM64-Modern-Phones_arm64-v8a.apk\` |
-          | **Older 32-bit Android Phones** | ARM 32-bit (\`armeabi-v7a\`) | \`Rental_Manager_${TAG}_ARM32-Older-Phones_armeabi-v7a.apk\` |
-          | **Android Emulators / x86_64 PCs** | x86_64 | \`Rental_Manager_${TAG}_Emulator_x86_64.apk\` |
-          EOF
+          mv "$OUT/app-arm64-v8a-release.apk" "$OUT/Rental_Manager_${TAG}_arm64-v8a_Modern-Phones.apk"
+          mv "$OUT/app-armeabi-v7a-release.apk" "$OUT/Rental_Manager_${TAG}_armeabi-v7a_Older-Phones.apk"
+          mv "$OUT/app-x86_64-release.apk" "$OUT/Rental_Manager_${TAG}_x86_64_Emulators.apk"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           name: "Rental Manager ${{ github.ref_name }}"
-          body_path: release_notes.md
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             build/app/outputs/flutter-apk/Rental_Manager_${{ github.ref_name }}_*.apk
         env:
