@@ -304,16 +304,42 @@
       line-height: 1.4;
     }
 
-    /* Hero Phone Showcase */
+    /* Hero Phone Showcase & Interactive Simulator */
     .phone-stage {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
+    }
+    .sim-mode-bar {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 999px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      gap: 4px;
+    }
+    .sim-mode-btn {
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .sim-mode-btn.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+    .sim-mode-btn:not(.active):hover {
+      color: var(--text);
     }
     .phone-frame {
       position: relative;
-      width: min(296px, 82vw);
+      width: min(306px, 84vw);
       padding: 10px;
       border-radius: 34px;
       background: linear-gradient(160deg, #1b2232, #090c12);
@@ -321,30 +347,116 @@
       box-shadow: var(--shadow);
     }
     .phone-viewport {
+      position: relative;
       border-radius: 24px;
       overflow: hidden;
       aspect-ratio: 9 / 18;
       background: #0f141e;
     }
-    .phone-viewport img {
+    .sim-canvas {
+      position: absolute;
+      top: -5%;
+      left: 0;
+      width: 100%;
+      aspect-ratio: 9 / 20;
+    }
+    .sim-canvas img,
+    .sim-canvas video {
       width: 100%;
       height: 100%;
       display: block;
       object-fit: cover;
-      object-position: center 45%;
-      cursor: zoom-in;
     }
+    .sim-canvas video.hidden,
+    .sim-canvas img.hidden,
+    .sim-hotspots.hidden {
+      display: none;
+    }
+    .sim-hotspots {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+    }
+    .sim-hotspot {
+      position: absolute;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      padding: 0;
+    }
+    .sim-hotspot:hover,
+    .sim-hotspot:focus-visible {
+      background: rgba(245, 158, 11, 0.20);
+      border-color: rgba(245, 158, 11, 0.85);
+      outline: none;
+    }
+    .sim-toast {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 62px;
+      z-index: 8;
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      border: 1px solid rgba(245, 158, 11, 0.65);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 0.74rem;
+      line-height: 1.35;
+      box-shadow: 0 12px 26px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(6px);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .sim-toast.show {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    .sim-toast strong { color: #fbbf24; }
     .stage-controls {
       display: flex;
       align-items: center;
-      gap: 10px;
-      font-size: 0.85rem;
+      gap: 8px;
+      font-size: 0.84rem;
       color: var(--muted);
     }
     .stage-label {
       font-weight: 700;
       color: var(--text);
-      min-width: 170px;
+      min-width: 160px;
+      text-align: center;
+    }
+    .sim-jumps {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      max-width: 340px;
+    }
+    .sim-jump {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text-body);
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .sim-jump.active,
+    .sim-jump:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+    .sim-hint {
+      font-size: 0.76rem;
+      color: var(--muted);
       text-align: center;
     }
 
@@ -986,16 +1098,42 @@
         </div>
 
         <div class="phone-stage">
+          <div class="sim-mode-bar" role="tablist" aria-label="Demo preview mode">
+            <button class="sim-mode-btn active" id="modeInteractive" type="button">Interactive Demo</button>
+            <button class="sim-mode-btn" id="modeVideo" type="button">&#9654; 30s Video</button>
+          </div>
           <div class="phone-frame">
             <div class="phone-viewport">
-              <img id="heroPreviewImg" src="assets/screenshots/03_rentals.png" data-fallback="../fastlane/metadata/android/en-US/images/phoneScreenshots/03_rentals.png" alt="Rental Manager Active Rentals screenshot" />
+              <div class="sim-canvas">
+                <img id="heroPreviewImg" src="assets/screenshots/01_dashboard.png" data-fallback="../fastlane/metadata/android/en-US/images/phoneScreenshots/01_dashboard.png" alt="Rental Manager interactive demo screen" />
+                <div class="sim-hotspots" id="simHotspots" aria-label="Interactive app navigation hotspots"></div>
+                <video id="simVideo" class="hidden" src="assets/walkthrough.mp4" poster="assets/screenshots/01_dashboard.png" muted loop playsinline preload="metadata"></video>
+              </div>
+              <div class="sim-toast" id="simToast" role="status" aria-live="polite"></div>
             </div>
           </div>
-          <div class="stage-controls">
-            <button class="btn btn-icon" id="heroPrev" type="button" aria-label="Previous screen">&larr;</button>
-            <span class="stage-label" id="heroLabel">Active Rentals</span>
+          <div class="stage-controls" id="simControls">
+            <button class="btn btn-icon" id="heroPrev" type="button" aria-label="Back or previous screen">&larr;</button>
+            <span class="stage-label" id="heroLabel">Dashboard</span>
             <button class="btn btn-icon" id="heroNext" type="button" aria-label="Next screen">&rarr;</button>
+            <button class="btn btn-icon" id="heroZoom" type="button" aria-label="Inspect full-size screenshot">Zoom</button>
           </div>
+          <div class="stage-controls" id="videoControls" style="display:none;">
+            <button class="btn btn-icon" id="videoPlayPause" type="button">Pause</button>
+            <span class="stage-label" id="videoTime">0:00 / 0:30</span>
+            <button class="btn btn-icon" id="videoRestart" type="button">Restart</button>
+          </div>
+          <div class="sim-jumps" id="simJumps" aria-label="Quick screen shortcuts">
+            <button class="sim-jump active" data-screen="01_dashboard.png" type="button">Dashboard</button>
+            <button class="sim-jump" data-screen="02_inventory.png" type="button">Inventory</button>
+            <button class="sim-jump" data-screen="03_rentals.png" type="button">Rentals</button>
+            <button class="sim-jump" data-screen="04_history.png" type="button">History</button>
+            <button class="sim-jump" data-screen="11_navigation_drawer.png" type="button">&#9776; Menu</button>
+            <button class="sim-jump" data-screen="07_payment_ledger.png" type="button">Ledgers</button>
+            <button class="sim-jump" data-screen="08_document_center.png" type="button">Docs</button>
+            <button class="sim-jump" data-screen="09_financial_reports.png" type="button">Reports</button>
+          </div>
+          <p class="sim-hint" id="simHint">Tap any tab, &#9776; menu, or card inside the phone to explore Demo Business (read-only).</p>
         </div>
       </div>
     </section>
@@ -1444,28 +1582,237 @@
     });
     applyFilter('flagship');
 
-    // Hero preview switcher (starts on Active Rentals so it doesn't duplicate Dashboard #1)
-    let heroIdx = 1;
+    // Interactive Phone Simulator (Option A) + 30s Video Mode
+    const BOTTOM_TABS = [
+      { l: 0, t: 88.2, w: 25, h: 6.6, go: '01_dashboard.png', title: 'Dashboard tab' },
+      { l: 25, t: 88.2, w: 25, h: 6.6, go: '02_inventory.png', title: 'Inventory tab' },
+      { l: 50, t: 88.2, w: 25, h: 6.6, go: '03_rentals.png', title: 'Rentals tab' },
+      { l: 75, t: 88.2, w: 25, h: 6.6, go: '04_history.png', title: 'History tab' }
+    ];
+    const TOP_PRIMARY = [
+      { l: 1.5, t: 5.3, w: 11, h: 4.6, go: '11_navigation_drawer.png', title: 'Open navigation menu' },
+      { l: 89.5, t: 5.3, w: 10.5, h: 4.6, go: '10_settings.png', title: 'Open Settings' }
+    ];
+    const TOP_BACK = [
+      { l: 1.5, t: 5.3, w: 11, h: 4.6, back: true, title: 'Go back' }
+    ];
+
+    const HOTSPOTS = {
+      '01_dashboard.png': [
+        ...TOP_PRIMARY,
+        ...BOTTOM_TABS,
+        { l: 2.4, t: 11.5, w: 46.8, h: 12.1, go: '02_inventory.png', title: 'View Inventory' },
+        { l: 50.7, t: 11.5, w: 46.8, h: 12.1, go: '03_rentals.png', title: 'View Active Rentals' },
+        { l: 2.4, t: 24.3, w: 46.8, h: 12.1, go: '05_parties.png', title: 'View Customers & Suppliers' },
+        { l: 50.7, t: 24.3, w: 46.8, h: 12.1, go: '04_history.png', title: 'View Rental History' },
+        { l: 2.4, t: 37.5, w: 95.2, h: 7.0, go: '07_payment_ledger.png', title: 'Open Payment Ledger (A/R & A/P)' },
+        { l: 2.4, t: 49.5, w: 30.8, h: 9.0, msg: 'New Rental creation is disabled in this read-only preview. Download the APK to try it in Demo Business!', title: 'New Rental (read-only)' },
+        { l: 34.6, t: 49.5, w: 30.8, h: 9.0, go: '07_payment_ledger.png', title: 'Open Ledgers' },
+        { l: 66.8, t: 49.5, w: 30.8, h: 9.0, msg: 'Business Profile editing is read-only here. Download the APK to customize your shop details & logo.', title: 'Business Info (read-only)' },
+        { l: 2.4, t: 59.1, w: 30.8, h: 9.0, go: '08_document_center.png', title: 'Open Proformas in Document Center' },
+        { l: 34.6, t: 59.1, w: 30.8, h: 9.0, go: '08_document_center.png', title: 'Open Invoices in Document Center' },
+        { l: 66.8, t: 59.1, w: 30.8, h: 9.0, go: '05_parties.png', title: 'Open Parties' },
+        { l: 2.4, t: 72.5, w: 95.2, h: 14.0, go: '03_rentals.png', title: 'Inspect overdue rentals' }
+      ],
+      '02_inventory.png': [
+        ...TOP_PRIMARY,
+        ...BOTTOM_TABS,
+        { l: 81.5, t: 79.5, w: 15, h: 7.2, msg: 'Adding or editing stock items is read-only here. Install the free APK to test full inventory edits in Demo Business.', title: 'Add Inventory Item (read-only)' }
+      ],
+      '03_rentals.png': [
+        ...TOP_PRIMARY,
+        ...BOTTOM_TABS,
+        { l: 71, t: 41.0, w: 25, h: 3.2, msg: '1-Tap Return calculates daily/monthly proration & balance automatically — try it in the installed APK!', title: 'Return Order (read-only)' },
+        { l: 71, t: 75.0, w: 25, h: 3.2, msg: '1-Tap Return calculates daily/monthly proration & balance automatically — try it in the installed APK!', title: 'Return Order (read-only)' },
+        { l: 81.5, t: 79.5, w: 15, h: 7.2, msg: 'Creating rental orders is read-only here. Download the APK to create orders inside the Demo Business sandbox.', title: 'New Rental Order (read-only)' }
+      ],
+      '04_history.png': [
+        ...TOP_PRIMARY,
+        ...BOTTOM_TABS
+      ],
+      '11_navigation_drawer.png': [
+        { l: 67.2, t: 4.5, w: 32.8, h: 90.2, back: true, title: 'Close drawer' },
+        { l: 0, t: 4.9, w: 67, h: 8.5, msg: 'Viewing built-in Demo Business sandbox (read-only). Install the APK to create or switch multiple businesses.', title: 'Account Switcher (read-only)' },
+        { l: 2, t: 16.6, w: 64, h: 4.4, msg: 'Business Info editing is read-only in this preview. Download the APK to set GSTIN, bank details, and logo.', title: 'Business Info (read-only)' },
+        { l: 2, t: 21.0, w: 64, h: 4.4, go: '05_parties.png', title: 'Open Parties' },
+        { l: 2, t: 28.2, w: 64, h: 4.4, go: '06_purchase_orders.png', title: 'Open POs & Bills' },
+        { l: 2, t: 32.6, w: 64, h: 4.4, go: '07_payment_ledger.png', title: 'Open Payment Ledgers' },
+        { l: 2, t: 37.0, w: 64, h: 4.4, go: '08_document_center.png', title: 'Open Document Center' },
+        { l: 2, t: 44.2, w: 64, h: 4.4, go: '09_financial_reports.png', title: 'Open Financial Reports' },
+        { l: 2, t: 48.5, w: 64, h: 8.8, msg: 'Expense & Losses ledgers are available inside the installed APK (with Demo Business sample data).', title: 'Accounting Ledgers (read-only)' },
+        { l: 2, t: 61.0, w: 64, h: 13.5, msg: '1-Click .zip Backup & SHA-256 verification are active in the installed Android APK.', title: 'Backup & Restore (read-only)' }
+      ],
+      '05_parties.png': [
+        ...TOP_BACK,
+        { l: 81.5, t: 86.0, w: 15, h: 7.2, msg: 'Adding customers or suppliers is read-only here. Install the APK to manage parties in Demo Business.', title: 'Add Party (read-only)' }
+      ],
+      '06_purchase_orders.png': [
+        ...TOP_BACK,
+        { l: 81.5, t: 86.0, w: 15, h: 7.2, msg: 'Creating POs & receiving stock is read-only here. Download the APK to test 3-field PO receiving.', title: 'New PO (read-only)' }
+      ],
+      '07_payment_ledger.png': [
+        ...TOP_BACK,
+        { l: 55, t: 86.5, w: 42, h: 6.5, msg: 'Bulk FIFO Settle & payment recording are disabled in read-only preview. Try it in the free APK!', title: 'Settle Payments (read-only)' }
+      ],
+      '08_document_center.png': [
+        ...TOP_BACK,
+        { l: 60, t: 25, w: 36, h: 60, msg: 'PDF generation & sharing are active in the APK. Scroll down to the Invoices section on this page for a live sample!', title: 'Document Preview (read-only)' }
+      ],
+      '09_financial_reports.png': [
+        ...TOP_BACK
+      ],
+      '10_settings.png': [
+        ...TOP_BACK,
+        { l: 4, t: 75, w: 92, h: 19, go: '12_settings_regional.png', title: 'View Regional & Alert Settings' }
+      ],
+      '12_settings_regional.png': [
+        ...TOP_BACK,
+        { l: 4, t: 11, w: 92, h: 16, go: '10_settings.png', title: 'Back to Appearance & Business Settings' }
+      ]
+    };
+
+    let simScreenFile = '01_dashboard.png';
+    let simHistory = [];
+    let toastTimer = null;
+
     const heroImg = document.getElementById('heroPreviewImg');
     const heroLabel = document.getElementById('heroLabel');
-    function updateHero() {
-      const s = SCREENS[heroIdx];
+    const simHotspots = document.getElementById('simHotspots');
+    const simToast = document.getElementById('simToast');
+    const simVideo = document.getElementById('simVideo');
+    const modeInteractiveBtn = document.getElementById('modeInteractive');
+    const modeVideoBtn = document.getElementById('modeVideo');
+    const simControls = document.getElementById('simControls');
+    const videoControls = document.getElementById('videoControls');
+    const simJumps = document.getElementById('simJumps');
+    const simHint = document.getElementById('simHint');
+    const videoPlayPause = document.getElementById('videoPlayPause');
+    const videoTime = document.getElementById('videoTime');
+
+    function showSimToast(message) {
+      simToast.innerHTML = `<strong>Demo Preview:</strong> ${message}`;
+      simToast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => simToast.classList.remove('show'), 3400);
+    }
+
+    function renderScreen(file, pushHist = true) {
+      const idx = SCREENS.findIndex(s => s.file === file);
+      if (idx === -1) return;
+      if (pushHist && simScreenFile !== file) {
+        simHistory.push(simScreenFile);
+        if (simHistory.length > 20) simHistory.shift();
+      }
+      simScreenFile = file;
+      const s = SCREENS[idx];
       delete heroImg.dataset.triedFallback;
       heroImg.dataset.fallback = fallbackSrc(s.file);
       heroImg.src = primarySrc(s.file);
-      heroImg.alt = s.title + ' screenshot';
-      heroLabel.textContent = `${heroIdx + 1}/${SCREENS.length} • ${s.title}`;
+      heroImg.alt = s.title + ' interactive demo screen';
+      heroLabel.textContent = s.title;
+
+      document.querySelectorAll('.sim-jump').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.screen === file);
+      });
+
+      simHotspots.innerHTML = '';
+      (HOTSPOTS[file] || TOP_BACK).forEach(h => {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'sim-hotspot';
+        el.title = h.title || '';
+        el.setAttribute('aria-label', h.title || 'Interactive element');
+        el.style.left = h.l + '%';
+        el.style.top = h.t + '%';
+        el.style.width = h.w + '%';
+        el.style.height = h.h + '%';
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (h.back) {
+            goBackInSim();
+          } else if (h.go) {
+            renderScreen(h.go, true);
+          } else if (h.msg) {
+            showSimToast(h.msg);
+          }
+        });
+        simHotspots.appendChild(el);
+      });
     }
-    document.getElementById('heroPrev').addEventListener('click', () => {
-      heroIdx = (heroIdx - 1 + SCREENS.length) % SCREENS.length;
-      updateHero();
-    });
+
+    function goBackInSim() {
+      if (simHistory.length > 0) {
+        const prev = simHistory.pop();
+        renderScreen(prev, false);
+      } else {
+        const idx = SCREENS.findIndex(s => s.file === simScreenFile);
+        const prevIdx = (idx - 1 + SCREENS.length) % SCREENS.length;
+        renderScreen(SCREENS[prevIdx].file, false);
+      }
+    }
+
+    document.getElementById('heroPrev').addEventListener('click', goBackInSim);
     document.getElementById('heroNext').addEventListener('click', () => {
-      heroIdx = (heroIdx + 1) % SCREENS.length;
-      updateHero();
+      const idx = SCREENS.findIndex(s => s.file === simScreenFile);
+      renderScreen(SCREENS[(idx + 1) % SCREENS.length].file, true);
     });
-    heroImg.addEventListener('click', () => openLightbox(heroIdx));
-    updateHero();
+    document.getElementById('heroZoom').addEventListener('click', () => {
+      const idx = SCREENS.findIndex(s => s.file === simScreenFile);
+      openLightbox(idx >= 0 ? idx : 0);
+    });
+    document.querySelectorAll('.sim-jump').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (modeVideoBtn.classList.contains('active')) setSimMode('interactive');
+        renderScreen(btn.dataset.screen, true);
+      });
+    });
+
+    function setSimMode(mode) {
+      const isVideo = mode === 'video';
+      modeInteractiveBtn.classList.toggle('active', !isVideo);
+      modeVideoBtn.classList.toggle('active', isVideo);
+      heroImg.classList.toggle('hidden', isVideo);
+      simHotspots.classList.toggle('hidden', isVideo);
+      simVideo.classList.toggle('hidden', !isVideo);
+      simControls.style.display = isVideo ? 'none' : 'flex';
+      videoControls.style.display = isVideo ? 'flex' : 'none';
+      simJumps.style.display = isVideo ? 'none' : 'flex';
+      simHint.textContent = isVideo
+        ? '30-second live tour inside Demo Business (Dashboard → Tabs → Parties → POs → Ledgers → Docs → Reports).'
+        : 'Tap any tab, ☰ menu, or card inside the phone to explore Demo Business (read-only).';
+      if (isVideo) {
+        simToast.classList.remove('show');
+        simVideo.play().catch(() => {});
+        videoPlayPause.textContent = 'Pause';
+      } else {
+        simVideo.pause();
+      }
+    }
+
+    modeInteractiveBtn.addEventListener('click', () => setSimMode('interactive'));
+    modeVideoBtn.addEventListener('click', () => setSimMode('video'));
+    videoPlayPause.addEventListener('click', () => {
+      if (simVideo.paused) {
+        simVideo.play().catch(() => {});
+        videoPlayPause.textContent = 'Pause';
+      } else {
+        simVideo.pause();
+        videoPlayPause.textContent = 'Play';
+      }
+    });
+    document.getElementById('videoRestart').addEventListener('click', () => {
+      simVideo.currentTime = 0;
+      simVideo.play().catch(() => {});
+      videoPlayPause.textContent = 'Pause';
+    });
+    simVideo.addEventListener('timeupdate', () => {
+      const cur = Math.floor(simVideo.currentTime || 0);
+      const dur = Math.floor(simVideo.duration || 30);
+      const fmt = (n) => '0:' + String(n).padStart(2, '0');
+      videoTime.textContent = `${fmt(cur)} / ${fmt(dur)}`;
+    });
+
+    renderScreen('01_dashboard.png', false);
 
     // Lightbox
     let lbIdx = 0;
