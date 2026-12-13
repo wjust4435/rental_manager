@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rental_manager/main.dart';
 
 void main() {
@@ -148,7 +149,7 @@ void main() {
       expect(overduePending.isOverdueGroup(30), isTrue);
     });
 
-    testWidgets('UniversalCustomerOrderCard shows PENDING DELIVERY and Deliver action for pending sale', (WidgetTester tester) async {
+    testWidgets('UniversalCustomerOrderCard shows SALE (without PENDING DELIVERY), RENT + days in history, and Call in menu', (WidgetTester tester) async {
       final pendingSale = RentalGroup(
         orderId: 46,
         items: [
@@ -158,6 +159,9 @@ void main() {
             'itemId': 13,
             'itemName': 'Steel Prop',
             'contractor': 'Acme Builders',
+            'phone': '5550100001',
+            'phone2': '5550100002',
+            'address': 'Plot 9',
             'proformaNumber': 'ORD-2026-46',
             'qty': 5,
             'rentalRate': 100.0,
@@ -166,6 +170,35 @@ void main() {
             'checkoutDate': '2026-04-01',
             'expectedReturnDate': '',
             'returned': 0,
+            'isSettled': 0,
+            'isCancelled': 0,
+            'advanceDeposit': 0.0,
+            'discount': 0.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'penaltyFee': 0.0,
+          },
+        ],
+      );
+
+      final returnedRental = RentalGroup(
+        orderId: 47,
+        items: [
+          {
+            'id': 6,
+            'orderId': 47,
+            'itemId': 14,
+            'itemName': 'Concrete Mixer',
+            'contractor': 'Beta Civil',
+            'proformaNumber': 'ORD-2026-47',
+            'invoiceNumber': 'INV-2026-10',
+            'qty': 1,
+            'rentalRate': 600.0,
+            'orderOrderType': 'rental',
+            'orderType': 'rental',
+            'checkoutDate': '2026-04-01',
+            'returnDate': '2026-04-05',
+            'returned': 1,
             'isSettled': 0,
             'isCancelled': 0,
             'advanceDeposit': 0.0,
@@ -188,6 +221,10 @@ void main() {
                     group: pendingSale,
                     onReturn: () {},
                   ),
+                  UniversalCustomerOrderCard(
+                    group: returnedRental,
+                    onViewPayments: () {},
+                  ),
                 ],
               ),
             ),
@@ -197,9 +234,38 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('SALE'), findsOneWidget);
-      expect(find.text('PENDING DELIVERY'), findsOneWidget);
+      expect(find.text('RENT'), findsOneWidget);
+      expect(find.text('PENDING DELIVERY'), findsNothing);
       expect(find.text('Deliver'), findsOneWidget);
+      // Tap-to-Expand is enabled by default -> starts collapsed
+      expect(find.text('Breakdown'), findsNWidgets(2));
+      expect(find.text('Order Total:'), findsNothing);
+      expect(find.textContaining('Order Total:'), findsOneWidget);
+      expect(find.textContaining('Ph#'), findsNothing);
+      expect(find.textContaining('4 days', findRichText: true), findsOneWidget);
+
+      // Tapping card expands financial breakdown; tapping again collapses it
+      await tester.tap(find.text('Acme Builders'));
+      await tester.pumpAndSettle();
       expect(find.text('Order Total:'), findsOneWidget);
+      expect(find.text('Tap to hide'), findsOneWidget);
+
+      await tester.tap(find.text('Acme Builders'));
+      await tester.pumpAndSettle();
+      expect(find.text('Order Total:'), findsNothing);
+      expect(find.text('Breakdown'), findsNWidgets(2));
+
+      // Open 3-dot menu on pendingSale -> shows "Call" without phone number, and tapping Call opens multi-number dialog
+      await tester.tap(find.byIcon(Icons.more_vert).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Call'), findsOneWidget);
+      expect(find.textContaining('5550100001'), findsNothing);
+
+      await tester.tap(find.text('Call'));
+      await tester.pumpAndSettle();
+      expect(find.text('Call Acme Builders'), findsOneWidget);
+      expect(find.text('5550100001'), findsOneWidget);
+      expect(find.text('5550100002'), findsOneWidget);
     });
   });
 
@@ -479,11 +545,13 @@ void main() {
       expect(rental.balance, closeTo(1258.0, 0.01));
     });
 
-    testWidgets('UniversalVendorOrderCard renders AWAITING RECEIPT for PO and HIRE-IN for vendor rental', (WidgetTester tester) async {
+    testWidgets('UniversalVendorOrderCard renders PURCHASE / HIRE-IN tags cleanly and Call in menu', (WidgetTester tester) async {
       final pendingPo = <String, dynamic>{
         'id': 201,
         'poNumber': 'PO-2026-201',
         'supplierName': 'Atlas Supply Co.',
+        'phone': '5550200001',
+        'phone2': '',
         'orderType': 'purchase',
         'isReceived': 0,
         'isCancelled': 0,
@@ -497,21 +565,25 @@ void main() {
         'itemsSummary': 'Steel Props|10|100.0|1000.0|18.0|180.0||0|1|10|0||day',
       };
 
-      final activeHireIn = <String, dynamic>{
+      final returnedHireIn = <String, dynamic>{
         'id': 202,
         'poNumber': 'PO-2026-202',
+        'billNumber': 'BILL-202',
         'supplierName': 'Crest Equipment',
+        'phone': '',
+        'phone2': '',
         'orderType': 'rental',
-        'isReceived': 0,
+        'isReceived': 1,
         'isCancelled': 0,
-        'orderDate': DatabaseHelper.isoDate(DateTime.now()),
+        'orderDate': '2026-04-01',
+        'receivedDate': '2026-04-04',
         'expectedDeliveryDate': '',
-        'subtotal': 0.0,
-        'taxAmount': 0.0,
-        'grandTotal': 0.0,
+        'subtotal': 4500.0,
+        'taxAmount': 810.0,
+        'grandTotal': 5310.0,
         'amountPaid': 500.0,
         'roundOff': 0.0,
-        'itemsSummary': 'Tower Crane|1|1500.0|0.0|18.0|0.0||0|2|11|0||day',
+        'itemsSummary': 'Tower Crane|1|1500.0|4500.0|18.0|810.0||0|2|11|0||day',
       };
 
       await tester.pumpWidget(
@@ -522,7 +594,7 @@ void main() {
               body: ListView(
                 children: [
                   UniversalVendorOrderCard(po: pendingPo),
-                  UniversalVendorOrderCard(po: activeHireIn),
+                  UniversalVendorOrderCard(po: returnedHireIn),
                 ],
               ),
             ),
@@ -531,11 +603,138 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('AWAITING RECEIPT'), findsOneWidget);
+      expect(find.text('PURCHASE'), findsOneWidget);
+      expect(find.text('AWAITING RECEIPT'), findsNothing);
       expect(find.text('Receive'), findsOneWidget);
       expect(find.text('HIRE-IN'), findsOneWidget);
-      expect(find.text('ACTIVE HIRE-IN'), findsOneWidget);
-      expect(find.text('Return'), findsOneWidget);
+      expect(find.text('ACTIVE HIRE-IN'), findsNothing);
+      expect(find.text('PAYABLE'), findsOneWidget);
+      // Tap-to-Expand is enabled by default -> starts collapsed
+      expect(find.text('Breakdown'), findsNWidgets(2));
+      expect(find.text('Hire Subtotal:'), findsNothing);
+      expect(find.textContaining('Ph#'), findsNothing);
+      expect(find.textContaining('3 days', findRichText: true), findsOneWidget);
+
+      // Tapping PO Hire-In card expands breakdown, tapping again collapses it
+      await tester.tap(find.text('Crest Equipment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hire Subtotal:'), findsOneWidget);
+      expect(find.text('Tap to hide'), findsOneWidget);
+
+      await tester.tap(find.text('Crest Equipment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hire Subtotal:'), findsNothing);
+      expect(find.text('Breakdown'), findsNWidgets(2));
+
+      // pendingPo has phone -> Call option appears without number
+      await tester.tap(find.byIcon(Icons.more_vert).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Call'), findsOneWidget);
+      expect(find.textContaining('5550200001'), findsNothing);
+    });
+
+    testWidgets('Disabling expandOrderCardBreakdown shows full breakdown immediately on both A/R and A/P cards', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final customSettings = AppSettingsNotifier();
+      await tester.runAsync(() => customSettings.setExpandOrderCardBreakdown(false));
+
+      final customerSale = RentalGroup(
+        orderId: 50,
+        items: [
+          {
+            'id': 30,
+            'orderId': 50,
+            'itemId': 13,
+            'itemName': 'Steel Prop',
+            'contractor': 'Delta Builders',
+            'proformaNumber': 'ORD-2026-50',
+            'qty': 2,
+            'rentalRate': 250.0,
+            'orderOrderType': 'sale',
+            'orderType': 'sale',
+            'checkoutDate': '2026-04-01',
+            'returned': 0,
+            'isSettled': 0,
+            'isCancelled': 0,
+            'advanceDeposit': 0.0,
+            'discount': 0.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'penaltyFee': 0.0,
+          },
+        ],
+      );
+
+      final vendorPo = <String, dynamic>{
+        'id': 203,
+        'poNumber': 'PO-2026-203',
+        'billNumber': 'BILL-203',
+        'supplierName': 'Beacon Materials',
+        'phone': '',
+        'phone2': '',
+        'orderType': 'purchase',
+        'isReceived': 1,
+        'isCancelled': 0,
+        'orderDate': '2026-04-01',
+        'receivedDate': '2026-04-02',
+        'subtotal': 1000.0,
+        'taxAmount': 0.0,
+        'grandTotal': 1000.0,
+        'amountPaid': 0.0,
+        'roundOff': 0.0,
+        'itemsSummary': 'Planks|10|100.0|1000.0|0.0|0.0||0|3|10|0||day',
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: customSettings,
+            child: Scaffold(
+              body: ListView(
+                children: [
+                  UniversalCustomerOrderCard(group: customerSale),
+                  UniversalVendorOrderCard(po: vendorPo),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(customSettings.expandOrderCardBreakdown, isFalse);
+      expect(find.text('Breakdown'), findsNothing);
+      expect(find.text('Tap to hide'), findsNothing);
+      expect(find.text('Order Total:'), findsOneWidget);
+      expect(find.text('Total Billed:'), findsOneWidget);
+    });
+
+    testWidgets('SettingsScreen displays Tap-to-Expand Card Breakdown enabled by default and allows toggling', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final customSettings = AppSettingsNotifier();
+      expect(customSettings.expandOrderCardBreakdown, isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: customSettings,
+            child: const SettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final toggleFinder = find.widgetWithText(SwitchListTile, 'Tap-to-Expand Card Breakdown');
+      expect(toggleFinder, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(toggleFinder).value, isTrue);
+
+      await tester.runAsync(() async {
+        await tester.tap(toggleFinder);
+      });
+      await tester.pumpAndSettle();
+
+      expect(customSettings.expandOrderCardBreakdown, isFalse);
+      expect(tester.widget<SwitchListTile>(toggleFinder).value, isFalse);
     });
   });
 }

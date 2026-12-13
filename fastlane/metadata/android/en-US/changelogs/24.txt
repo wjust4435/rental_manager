@@ -1,0 +1,5 @@
+v2.10.1 (build 24):
+- Added Tap-to-Expand Breakdown on order and PO cards (enabled by default, toggleable in Settings)
+- Moved customer & vendor Call action into the card menu with multi-number picker
+- Updated order cards with dot separators, SALE/RENT/PURCHASE/HIRE-IN tags, and duration days on returned orders
+- Expanded Demo Business dataset with Direct Sales, Vendor Hire-Ins, Day-0 rentals, bank/UPI details, and bad debt recovery

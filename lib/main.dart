@@ -34,7 +34,7 @@ import 'package:image/image.dart' as img;
 import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.10.0';
+const String kAppVersion = '2.10.1';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -157,6 +157,7 @@ class AppSettingsNotifier extends ChangeNotifier {
   bool   _notifySummary      = false;
   String _appIcon            = 'icon2';
   bool   _allowFinalInvoiceEditing = true;
+  bool   _expandOrderCardBreakdown = true;
   String _customerPrefix     = 'C';
   int    _customerSequence   = 1;
   String _supplierPrefix     = 'S';
@@ -188,6 +189,7 @@ class AppSettingsNotifier extends ChangeNotifier {
   bool   get notifyPendingPayments => _notifyPendingPayments;
   bool   get notifySummary       => _notifySummary;
   bool   get allowFinalInvoiceEditing => _allowFinalInvoiceEditing;
+  bool   get expandOrderCardBreakdown => _expandOrderCardBreakdown;
   String get customerPrefix      => _customerPrefix;
   int    get customerSequence    => _customerSequence;
   String get supplierPrefix      => _supplierPrefix;
@@ -245,6 +247,7 @@ class AppSettingsNotifier extends ChangeNotifier {
         _appIcon = savedIcon == 'default' ? 'icon2' : savedIcon;
       }
       if (!_dirtyKeys.contains('allowFinalInvoiceEditing'))  _allowFinalInvoiceEditing  = p.getBool('allowFinalInvoiceEditing')    ?? true;
+      if (!_dirtyKeys.contains('expandOrderCardBreakdown'))  _expandOrderCardBreakdown  = p.getBool('expandOrderCardBreakdown')    ?? true;
       if (!_dirtyKeys.contains('customerPrefix'))            _customerPrefix            = p.getString('customerPrefix')            ?? 'C';
       if (!_dirtyKeys.contains('customerSequence'))          _customerSequence          = p.getInt('customerSequence')             ?? 1;
       if (!_dirtyKeys.contains('supplierPrefix'))            _supplierPrefix            = p.getString('supplierPrefix')            ?? 'S';
@@ -283,6 +286,7 @@ class AppSettingsNotifier extends ChangeNotifier {
         await p.setBool('notifySummary',         _notifySummary);
         await p.setString('appIcon',             _appIcon);
         await p.setBool('allowFinalInvoiceEditing', _allowFinalInvoiceEditing);
+        await p.setBool('expandOrderCardBreakdown', _expandOrderCardBreakdown);
         await p.setString('customerPrefix',      _customerPrefix);
         await p.setInt('customerSequence',       _customerSequence);
         await p.setString('supplierPrefix',      _supplierPrefix);
@@ -335,6 +339,7 @@ class AppSettingsNotifier extends ChangeNotifier {
   Future<void> setNotifySummary(bool v)         => _updateField('notifySummary', () => _notifySummary = v);
   Future<void> setAppIcon(String v)             => _updateField('appIcon', () => _appIcon = v);
   Future<void> setAllowFinalInvoiceEditing(bool v) => _updateField('allowFinalInvoiceEditing', () => _allowFinalInvoiceEditing = v);
+  Future<void> setExpandOrderCardBreakdown(bool v) => _updateField('expandOrderCardBreakdown', () => _expandOrderCardBreakdown = v);
   Future<void> setCustomerPrefix(String v)      => _updateField('customerPrefix', () => _customerPrefix = v);
   Future<void> setCustomerSequence(int v)       => _updateField('customerSequence', () => _customerSequence = v);
   Future<void> setSupplierPrefix(String v)      => _updateField('supplierPrefix', () => _supplierPrefix = v);
@@ -7853,7 +7858,7 @@ class _MainShellState extends State<MainShell> {
 // =============================
 
 // ========Universal Customer Order Card (A/R)========
-class UniversalCustomerOrderCard extends StatelessWidget {
+class UniversalCustomerOrderCard extends StatefulWidget {
   final RentalGroup group;
   final List<Map<String, dynamic>>? paymentLogs;
   final int attachmentCount;
@@ -7866,10 +7871,30 @@ class UniversalCustomerOrderCard extends StatelessWidget {
   });
 
   @override
+  State<UniversalCustomerOrderCard> createState() => _UniversalCustomerOrderCardState();
+}
+
+class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard> {
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
+    final group = widget.group;
+    final paymentLogs = widget.paymentLogs;
+    final attachmentCount = widget.attachmentCount;
+    final showCustomerName = widget.showCustomerName;
+    final onEdit = widget.onEdit;
+    final onReturn = widget.onReturn;
+    final onPdf = widget.onPdf;
+    final onProforma = widget.onProforma;
+    final onCancel = widget.onCancel;
+    final onViewPayments = widget.onViewPayments;
+    final onReload = widget.onReload;
+
     final settings = AppProvider.of(context);
     final compact = settings.isCompact;
     final cs = Theme.of(context).colorScheme;
+    final canExpand = settings.expandOrderCardBreakdown;
     final divider = Divider(height: compact ? 10.0 : 16.0);
     final DateTime? checkoutDt = DateTime.tryParse(group.checkoutDate);
     final nowDt = DateTime.now();
@@ -7881,18 +7906,30 @@ class UniversalCustomerOrderCard extends StatelessWidget {
     final bool hasAnyReturned = group.items.any((r) => r['returned'] == 1);
     final bool isActiveCard = !group.isFullyReturned && !group.isCancelled;
     final bool isDayZero = !isSale && isActiveCard && !hasAnyReturned && !pureToday.isAfter(pureCheckout);
+    String? latestReturnDate;
+    if (group.isFullyReturned) {
+      for (final r in group.items) {
+        final rd = (r['returnDate'] as String? ?? '').trim();
+        if (rd.isNotEmpty && (latestReturnDate == null || rd.compareTo(latestReturnDate) > 0)) {
+          latestReturnDate = rd;
+        }
+      }
+    }
     final dayCount = isSale
         ? 0
         : (isDayZero
             ? 0
-            : RentalUtils.calculateChargeDays(group.checkoutDate, null, group.isFullyReturned ? 1 : 0));
+            : RentalUtils.calculateChargeDays(group.checkoutDate, latestReturnDate, group.isFullyReturned ? 1 : 0));
     final isOverdue = group.isOverdueGroup(settings.overdueDays);
     final isDueToday = group.isDueToday;
+    final bool hasPhone = group.phone.trim().isNotEmpty || group.phone2.trim().isNotEmpty;
 
     return Card(
       margin: EdgeInsets.only(bottom: compact ? 8 : 10),
       clipBehavior: Clip.antiAlias,
-      child: Container(
+      child: InkWell(
+        onTap: canExpand ? () => setState(() => _expanded = !_expanded) : null,
+        child: Container(
         decoration: isOverdue
             ? const BoxDecoration(border: Border(left: BorderSide(color: Colors.orange, width: 4)))
             : (isDueToday ? const BoxDecoration(border: Border(left: BorderSide(color: Colors.amber, width: 4))) : null),
@@ -7901,32 +7938,71 @@ class UniversalCustomerOrderCard extends StatelessWidget {
           Row(children: [
             if (isOverdue) Padding(padding: EdgeInsets.only(right: compact ? 4 : 6), child: Icon(Icons.warning_amber_rounded, color: Colors.orange, size: compact ? 16 : 18)),
             Expanded(child: showCustomerName
-                ? Text.rich(TextSpan(children: [
-              TextSpan(text: group.contractor, style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700)),
-              if (group.phone.isNotEmpty) TextSpan(text: '  | Ph# ${group.phone}${group.phone2.isNotEmpty ? ' / ${group.phone2}' : ''}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
-            ]), overflow: TextOverflow.ellipsis)
-                : Text(group.orderId != null ? (group.invoiceNumber.isNotEmpty ? '${group.invoiceNumber}${group.proformaNumber.isNotEmpty ? " ref ${group.proformaNumber}" : ""}${group.customerRefNo.isNotEmpty ? " • PO: ${group.customerRefNo}" : ""}' : (group.proformaNumber.isNotEmpty ? '${group.proformaNumber}${group.customerRefNo.isNotEmpty ? " • PO: ${group.customerRefNo}" : ""}' : 'ORD-${group.orderId}')) : (isSale ? (group.isFullyReturned ? 'Direct Sale' : 'Sales Order') : (group.isFullyReturned ? 'Settled Rental' : 'Active Rental')), style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700))),
-            if (isSale) AppUI.tag('SALE', Colors.teal, margin: const EdgeInsets.only(left: 6)),
+                ? Text(
+                    group.contractor,
+                    style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700),
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : (group.orderId != null
+                    ? Text.rich(
+                        TextSpan(
+                          style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700),
+                          children: [
+                            TextSpan(
+                              text: group.invoiceNumber.isNotEmpty
+                                  ? group.invoiceNumber
+                                  : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}'),
+                            ),
+                            if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty)
+                              TextSpan(
+                                text: ' ref ${group.proformaNumber}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w400,
+                                  fontStyle: FontStyle.italic,
+                                  fontSize: 11.5,
+                                  color: Theme.of(context).textTheme.bodySmall?.color,
+                                ),
+                              ),
+                            if (group.customerRefNo.isNotEmpty)
+                              TextSpan(
+                                text: '  •  PO: ${group.customerRefNo}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w400,
+                                  fontStyle: FontStyle.italic,
+                                  fontSize: 11.5,
+                                  color: Theme.of(context).textTheme.bodySmall?.color,
+                                ),
+                              ),
+                          ],
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : Text(
+                        isSale
+                            ? (group.isFullyReturned ? 'Direct Sale' : 'Sales Order')
+                            : (group.isFullyReturned ? 'Settled Rental' : 'Active Rental'),
+                        style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700),
+                        overflow: TextOverflow.ellipsis,
+                      ))),
+            AppUI.tag(isSale ? 'SALE' : 'RENT', isSale ? Colors.teal : Colors.blue, margin: const EdgeInsets.only(left: 6)),
             if (group.isCancelled) AppUI.tag('CANCELLED', Colors.redAccent, margin: const EdgeInsets.only(left: 6))
             else if (group.badDebt > 0) AppUI.tag('BAD DEBT', Colors.redAccent, margin: const EdgeInsets.only(left: 6))
-            else if (isSale && isActiveCard)
-              AppUI.tag(
-                isOverdue ? 'DELIVERY OVERDUE' : (isDueToday ? 'DELIVERY TODAY' : 'PENDING DELIVERY'),
-                isOverdue ? Colors.orange : (isDueToday ? Colors.amber : Colors.blue),
-                margin: const EdgeInsets.only(left: 6),
-              )
-            else if (isDueToday) AppUI.tag('DUE TODAY', Colors.amber, margin: const EdgeInsets.only(left: 6))
+            else if (isSale && isActiveCard) ...[
+              if (isOverdue) AppUI.tag('DELIVERY OVERDUE', Colors.orange, margin: const EdgeInsets.only(left: 6))
+              else if (isDueToday) AppUI.tag('DELIVERY TODAY', Colors.amber, margin: const EdgeInsets.only(left: 6)),
+            ] else if (isDueToday) AppUI.tag('DUE TODAY', Colors.amber, margin: const EdgeInsets.only(left: 6))
             else if (group.isFullyReturned && group.isSettled) AppUI.tag('PAID', Colors.greenAccent, margin: const EdgeInsets.only(left: 6))
             else if (group.isFullyReturned) AppUI.tag(group.balance < 0 ? 'REFUND DUE' : 'RECEIVABLE', group.balance < 0 ? Colors.orange : Colors.green, margin: const EdgeInsets.only(left: 6)),
             SizedBox(width: 32, child: PopupMenuButton<String>(
               tooltip: 'Options',
               onSelected: (val) async {
-                if (val == 'edit') { onEdit?.call(); }
-                if (val == 'ledger') { onViewPayments?.call(); }
-                if (val == 'cancel') { onCancel?.call(); }
-                if (val == 'pdf' && group.orderId != null) { onPdf?.call(); }
-                if (val == 'proforma' && group.orderId != null) { onProforma?.call(); }
-                if (val == 'attachments' && group.orderId != null) {
+                if (val == 'call') { await AppUI.callParty(context, phone1: group.phone, phone2: group.phone2, partyName: group.contractor); }
+                else if (val == 'edit') { onEdit?.call(); }
+                else if (val == 'ledger') { onViewPayments?.call(); }
+                else if (val == 'cancel') { onCancel?.call(); }
+                else if (val == 'pdf' && group.orderId != null) { onPdf?.call(); }
+                else if (val == 'proforma' && group.orderId != null) { onProforma?.call(); }
+                else if (val == 'attachments' && group.orderId != null) {
                   final docLabel = group.invoiceNumber.isNotEmpty
                       ? group.invoiceNumber
                       : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}');
@@ -7935,6 +8011,7 @@ class UniversalCustomerOrderCard extends StatelessWidget {
                 }
               },
               itemBuilder: (_) => [
+                if (hasPhone) const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.phone_outlined, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call', style: TextStyle(color: Colors.green))])),
                 if (onEdit != null && !group.isCancelled) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
                 if (isActiveCard && onViewPayments != null) AppUI.ledgerMenuItem(context),
                 if (group.orderId != null) PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
@@ -7948,26 +8025,30 @@ class UniversalCustomerOrderCard extends StatelessWidget {
           if (showCustomerName || group.address.isNotEmpty) Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
             if (showCustomerName && group.orderId != null) ...[
               TextSpan(text: group.invoiceNumber.isNotEmpty ? group.invoiceNumber : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}'), style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
-              if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty) TextSpan(text: ' ref ${group.proformaNumber}', style: const TextStyle(fontStyle: FontStyle.italic, fontSize: 11.5)),
-              if (group.customerRefNo.isNotEmpty) TextSpan(text: '  •  PO: ${group.customerRefNo}', style: const TextStyle(fontStyle: FontStyle.italic, fontSize: 11.5)),
-              if (group.address.isNotEmpty) const TextSpan(text: '  |  '),
+              if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty) TextSpan(text: ' ref ${group.proformaNumber}', style: const TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5)),
+              if (group.customerRefNo.isNotEmpty) TextSpan(text: '  •  PO: ${group.customerRefNo}', style: const TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5)),
+              if (group.address.isNotEmpty) const TextSpan(text: '  •  '),
             ],
             if (group.address.isNotEmpty) TextSpan(text: 'Site: ${group.address}'),
           ]))),
           Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: compact ? 13 : 13.5), children: [
             TextSpan(text: isSale ? (group.isFullyReturned ? 'Sale Date: ${DatabaseHelper.formatDateString(group.checkoutDate)}' : 'Order Date: ${DatabaseHelper.formatDateString(group.checkoutDate)}') : 'Checkout: ${DatabaseHelper.formatDateString(group.checkoutDate)}'),
-            if (!group.isFullyReturned && !group.isCancelled) ...[
-              if (!isSale) ...[
-                const TextSpan(text: '  |  '),
-                TextSpan(text: '$dayCount days', style: kTabularStyle.copyWith(fontWeight: FontWeight.w700, color: isOverdue ? Colors.orange : Colors.blue)),
-              ],
-              if (group.expectedReturnDate.isNotEmpty) ...[
-                const TextSpan(text: '  •  '),
-                TextSpan(
-                  text: '${isSale ? 'Delivery' : 'Due'}: ${DatabaseHelper.formatDateString(group.expectedReturnDate)}',
-                  style: TextStyle(fontWeight: FontWeight.w600, color: isOverdue ? Colors.orange : (isDueToday ? Colors.amber : Theme.of(context).textTheme.bodySmall?.color)),
+            if (!isSale && !group.isCancelled) ...[
+              const TextSpan(text: '  •  '),
+              TextSpan(
+                text: '$dayCount days',
+                style: kTabularStyle.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: (!group.isFullyReturned && isOverdue) ? Colors.orange : Colors.blue,
                 ),
-              ],
+              ),
+            ],
+            if (!group.isFullyReturned && !group.isCancelled && group.expectedReturnDate.isNotEmpty) ...[
+              const TextSpan(text: '  •  '),
+              TextSpan(
+                text: '${isSale ? 'Delivery' : 'Due'}: ${DatabaseHelper.formatDateString(group.expectedReturnDate)}',
+                style: TextStyle(fontWeight: FontWeight.w600, color: isOverdue ? Colors.orange : (isDueToday ? Colors.amber : Theme.of(context).textTheme.bodySmall?.color)),
+              ),
             ] else if (group.isFullyReturned && !group.isCancelled && group.dueDate.isNotEmpty) ...[
               const TextSpan(text: '  •  '),
               () {
@@ -8020,8 +8101,6 @@ class UniversalCustomerOrderCard extends StatelessWidget {
               doneDateText: isRet ? DatabaseHelper.formatDateString(r['returnDate'] as String?) : null,
             );
           }),
-          if (group.notes.isNotEmpty) Padding(padding: EdgeInsets.only(top: compact ? 2 : 4), child: Text('Note: ${group.notes}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12))),
-          SizedBox(height: compact ? 6 : 8),
           Builder(
               builder: (context) {
                 final fin = group.calculateFinancialBreakdown();
@@ -8061,9 +8140,38 @@ class UniversalCustomerOrderCard extends StatelessWidget {
                   }
                 }
 
-                return AppUI.finSummaryBox(
+                final String summaryText;
+                if (!group.isFullyReturned && !group.isCancelled) {
+                  final basePart = isDayZero
+                      ? 'Day 0 (${formatMoney(0)})'
+                      : '${isSale ? 'Order Total' : 'Est. Total'}: ${formatMoney(displayGrandTotal)}${taxAmount > 0 ? ' (Tax: ${formatMoney(taxAmount)})' : ''}';
+                  final advPart = group.advance > 0
+                      ? ' • ${isSale ? 'Paid' : 'Adv'}: ${formatMoney(group.advance)}'
+                      : (group.advance < 0 ? ' • Refund: ${formatMoney(group.advance.abs())}' : '');
+                  summaryText = '$basePart$advPart';
+                } else if (group.isCancelled) {
+                  summaryText = 'Voided / Cancelled${totalRefunds > 0 ? ' • Refund: ${formatMoney(totalRefunds)}' : (advancePaid > 0 ? ' • Adv: ${formatMoney(advancePaid)}' : '')}';
+                } else {
+                  final paidTotal = advancePaid + laterPayments;
+                  final parts = <String>[
+                    '${isSale ? 'Subtotal' : 'Billed'}: ${formatMoney(lineCostOnly)}',
+                    if (penalty > 0) 'Pen: +${formatMoney(penalty)}',
+                    if (taxAmount > 0) 'Tax: +${formatMoney(taxAmount)}',
+                    if (group.discount > 0) 'Disc: -${formatMoney(group.discount)}',
+                    if (group.badDebt > 0) 'W/O: -${formatMoney(group.badDebt)}',
+                    if (paidTotal > 0) 'Paid: ${formatMoney(paidTotal)}',
+                  ];
+                  summaryText = parts.join(' • ');
+                }
+
+                return AppUI.orderBreakdownSection(
                   context,
-                  children: [
+                  expandable: canExpand,
+                  isExpanded: _expanded,
+                  summaryText: summaryText,
+                  notes: group.notes,
+                  hasNoteHint: group.notes.isNotEmpty,
+                  breakdownChildren: [
                     if (!group.isFullyReturned && !group.isCancelled) ...[
                       AppUI.finRow(isSale ? 'Order Total:' : 'Estimated Total:', formatMoney(displayGrandTotal), bold: true),
                       if (taxAmount > 0) AppUI.finRow(isSale ? 'Includes Tax:' : 'Includes Est. Tax:', formatMoney(taxAmount), color: Theme.of(context).textTheme.bodySmall?.color),
@@ -8116,7 +8224,7 @@ class UniversalCustomerOrderCard extends StatelessWidget {
                     icon: isSale ? Icons.local_shipping_outlined : Icons.check_circle_outline,
                     label: isSale ? 'Deliver' : 'Return',
                     color: isSale ? Colors.teal : Colors.blue,
-                    onPressed: onReturn!,
+                    onPressed: onReturn,
                   ),
                 ] else if (!isActiveCard && onViewPayments != null) ...[
                   const SizedBox(width: 10),
@@ -8125,7 +8233,7 @@ class UniversalCustomerOrderCard extends StatelessWidget {
                     icon: Icons.account_balance_wallet_outlined,
                     label: 'View Ledger',
                     color: cs.primary,
-                    onPressed: onViewPayments!,
+                    onPressed: onViewPayments,
                   ),
                 ],
               ],
@@ -8133,12 +8241,13 @@ class UniversalCustomerOrderCard extends StatelessWidget {
           }),
         ]),
       ),
+      ),
     );
   }
 }
 
 // ========Universal Vendor Order Card (A/P)========
-class UniversalVendorOrderCard extends StatelessWidget {
+class UniversalVendorOrderCard extends StatefulWidget {
   final Map<String, dynamic> po;
   final List<Map<String, dynamic>>? paymentLogs;
   final int attachmentCount;
@@ -8155,10 +8264,24 @@ class UniversalVendorOrderCard extends StatelessWidget {
   });
 
   @override
+  State<UniversalVendorOrderCard> createState() => _UniversalVendorOrderCardState();
+}
+
+class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
+    final po = widget.po;
+    final paymentLogs = widget.paymentLogs;
+    final attachmentCount = widget.attachmentCount;
+    final onReload = widget.onReload;
+    final onViewPayments = widget.onViewPayments;
+
     final settings = AppProvider.of(context);
     final compact = settings.isCompact;
     final cs = Theme.of(context).colorScheme;
+    final canExpand = settings.expandOrderCardBreakdown;
     final divider = Divider(height: compact ? 10.0 : 16.0);
 
     final isReceived = (po['isReceived'] as int? ?? 1) == 1;
@@ -8298,7 +8421,9 @@ class UniversalVendorOrderCard extends StatelessWidget {
     return Card(
       margin: EdgeInsets.only(bottom: compact ? 8 : 10),
       clipBehavior: Clip.antiAlias,
-      child: Container(
+      child: InkWell(
+        onTap: canExpand ? () => setState(() => _expanded = !_expanded) : null,
+        child: Container(
         decoration: isCancelled
             ? BoxDecoration(border: Border(left: BorderSide(color: Colors.redAccent.withValues(alpha: 0.5), width: 4)))
             : (isOverdueDelivery
@@ -8311,30 +8436,26 @@ class UniversalVendorOrderCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (isOverdueDelivery) Padding(padding: EdgeInsets.only(right: compact ? 4 : 6, top: 2), child: Icon(Icons.warning_amber_rounded, color: Colors.orange, size: compact ? 16 : 18)),
-                Expanded(child: Text.rich(TextSpan(children: [
-                  TextSpan(text: supplierName, style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700)),
-                  if (phone.isNotEmpty) TextSpan(text: '  | Ph# $phone${phone2.isNotEmpty ? ' / $phone2' : ''}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
-                ]), overflow: TextOverflow.ellipsis)),
-                if (isVendorRental) AppUI.tag('HIRE-IN', Colors.purple, margin: const EdgeInsets.only(left: 6)),
+                if (isOverdueDelivery) Padding(padding: EdgeInsets.only(right: compact ? 4 : 6), child: Icon(Icons.warning_amber_rounded, color: Colors.orange, size: compact ? 16 : 18)),
+                Expanded(child: Text(supplierName, style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis)),
+                AppUI.tag(isVendorRental ? 'HIRE-IN' : 'PURCHASE', isVendorRental ? Colors.purple : Colors.amber, margin: const EdgeInsets.only(left: 6)),
                 if (isCancelled) AppUI.tag('CANCELLED', Colors.redAccent, margin: const EdgeInsets.only(left: 6))
-                else if (!isReceived) AppUI.tag(
-                  isVendorRental
-                      ? (isOverdueDelivery ? 'RETURN OVERDUE' : (isDueToday ? 'RETURN TODAY' : 'ACTIVE HIRE-IN'))
-                      : (isOverdueDelivery ? 'DELIVERY OVERDUE' : (isDueToday ? 'DUE TODAY' : 'AWAITING RECEIPT')),
-                  isOverdueDelivery ? Colors.orange : (isVendorRental ? Colors.purple : Colors.amber),
-                  margin: const EdgeInsets.only(left: 6),
-                )
-                else if (isSettled) AppUI.tag('PAID', Colors.greenAccent, margin: const EdgeInsets.only(left: 6))
+                else if (!isReceived) ...[
+                  if (isOverdueDelivery)
+                    AppUI.tag(isVendorRental ? 'RETURN OVERDUE' : 'DELIVERY OVERDUE', Colors.orange, margin: const EdgeInsets.only(left: 6))
+                  else if (isDueToday)
+                    AppUI.tag(isVendorRental ? 'RETURN TODAY' : 'DUE TODAY', Colors.amber, margin: const EdgeInsets.only(left: 6)),
+                ] else if (isSettled) AppUI.tag('PAID', Colors.greenAccent, margin: const EdgeInsets.only(left: 6))
                 else AppUI.tag(balance < 0 ? 'REFUND DUE' : 'PAYABLE', balance < 0 ? Colors.green : Colors.redAccent, margin: const EdgeInsets.only(left: 6)),
                 SizedBox(
                   width: 32,
                   child: PopupMenuButton<String>(
                     tooltip: 'Options',
                     onSelected: (val) async {
-                      if (val == 'edit') {
+                      if (val == 'call') {
+                        await AppUI.callParty(context, phone1: phone, phone2: phone2, partyName: supplierName);
+                      } else if (val == 'edit') {
                         await TransactionDialogs.editPO(context, po, () => onReload?.call());
                       } else if (val == 'ledger') {
                         onViewPayments?.call();
@@ -8376,6 +8497,8 @@ class UniversalVendorOrderCard extends StatelessWidget {
                       }
                     },
                     itemBuilder: (_) => [
+                      if (phone.trim().isNotEmpty || phone2.trim().isNotEmpty)
+                        const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.phone_outlined, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call', style: TextStyle(color: Colors.green))])),
                       if (!isCancelled) PopupMenuItem(value: 'edit', child: Row(children: [const Icon(Icons.edit_outlined, size: 18), const SizedBox(width: 8), Text(isVendorRental ? 'Edit Hire-In' : 'Edit PO')])),
                       if (!isReceived && !isCancelled && onViewPayments != null) AppUI.ledgerMenuItem(context),
                       PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text(isVendorRental ? (isReceived ? 'Rental Bill PDF' : 'Hire-In PDF') : (isReceived ? 'Vendor Bill PDF' : 'PO PDF'), style: TextStyle(color: cs.primary))])),
@@ -8389,13 +8512,19 @@ class UniversalVendorOrderCard extends StatelessWidget {
             ),
             Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
               TextSpan(text: poNum, style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
-              if (billNum.isNotEmpty) TextSpan(text: ' ref $billNum', style: const TextStyle(fontStyle: FontStyle.italic, fontSize: 11.5)),
+              if (billNum.isNotEmpty) TextSpan(text: ' ref $billNum', style: const TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5)),
             ]))),
             Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
               TextSpan(text: isVendorRental ? 'Hire Start: $date' : 'Date: $date'),
-              if (isVendorRental && !isReceived && !isCancelled) ...[
-                const TextSpan(text: '  |  '),
-                TextSpan(text: '${eff.dayCount} days', style: kTabularStyle.copyWith(fontWeight: FontWeight.w700, color: isOverdueDelivery ? Colors.orange : Colors.purple)),
+              if (isVendorRental && !isCancelled) ...[
+                const TextSpan(text: '  •  '),
+                TextSpan(
+                  text: '${eff.dayCount} days',
+                  style: kTabularStyle.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: (!isReceived && isOverdueDelivery) ? Colors.orange : Colors.purple,
+                  ),
+                ),
               ],
               if (!isReceived && expectedDeliveryDate.isNotEmpty) ...[
                 const TextSpan(text: '  •  '),
@@ -8422,30 +8551,60 @@ class UniversalVendorOrderCard extends StatelessWidget {
             ]), overflow: TextOverflow.ellipsis)),
             divider,
             if (itemWidgets.isNotEmpty) ...itemWidgets,
-            if (notes.isNotEmpty) Padding(padding: EdgeInsets.only(top: compact ? 2 : 4), child: Text('Note: $notes', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12))),
-            SizedBox(height: compact ? 6 : 8),
-            AppUI.finSummaryBox(
-              context,
-              children: [
-                if (isVendorRental && !isReceived && !isCancelled) ...[
-                  AppUI.finRow('Estimated Hire:', formatMoney(eff.grandTotal), bold: true),
-                  if (taxAmount > 0) AppUI.finRow('Includes Est. Tax:', formatMoney(taxAmount), color: Theme.of(context).textTheme.bodySmall?.color),
-                  if (initialAdvance > 0) AppUI.finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
-                  if (laterPaid > 0) AppUI.finRow('Payment(s):', '- ${formatMoney(laterPaid)}'),
-                  if (totalRefunds > 0) AppUI.finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}', color: Colors.orange),
-                ] else ...[
-                  AppUI.finRow(isVendorRental ? 'Hire Subtotal:' : 'Total Billed:', formatMoney(subtotal), strike: isCancelled),
-                  if (penalty > 0) AppUI.finRow('Penalty:', '+ ${formatMoney(penalty)}', color: Colors.redAccent),
-                  if (taxAmount > 0) AppUI.finRow('Total Tax:', '+ ${formatMoney(taxAmount)}'),
-                  if (discount > 0) AppUI.finRow('Deduction / Discount:', '- ${formatMoney(discount)}'),
-                  if (roundOff < -0.005) AppUI.finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}', color: Colors.orange),
-                  if (roundOff > 0.005) AppUI.finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}', color: Colors.teal),
-                  if (initialAdvance > 0) AppUI.finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
-                  if (laterPaid > 0) AppUI.finRow('Payment(s):', '- ${formatMoney(laterPaid)}'),
-                  if (totalRefunds > 0) AppUI.finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}', color: Colors.orange),
+            Builder(builder: (context) {
+              final String summaryText;
+              if (isVendorRental && !isReceived && !isCancelled) {
+                final basePart = eff.isDayZero
+                    ? 'Day 0 (${formatMoney(0)})'
+                    : 'Est. Hire: ${formatMoney(eff.grandTotal)}${taxAmount > 0 ? ' (Tax: ${formatMoney(taxAmount)})' : ''}';
+                final paidTotal = initialAdvance + laterPaid;
+                final advPart = paidTotal > 0
+                    ? ' • Adv: ${formatMoney(paidTotal)}'
+                    : (totalRefunds > 0 ? ' • Refund: ${formatMoney(totalRefunds)}' : '');
+                summaryText = '$basePart$advPart';
+              } else if (isCancelled) {
+                final paidTotal = initialAdvance + laterPaid;
+                summaryText = 'Voided / Cancelled${totalRefunds > 0 ? ' • Refund: ${formatMoney(totalRefunds)}' : (paidTotal > 0 ? ' • Paid: ${formatMoney(paidTotal)}' : '')}';
+              } else {
+                final paidTotal = initialAdvance + laterPaid;
+                final parts = <String>[
+                  '${isVendorRental ? 'Hire' : 'Billed'}: ${formatMoney(subtotal)}',
+                  if (penalty > 0) 'Pen: +${formatMoney(penalty)}',
+                  if (taxAmount > 0) 'Tax: +${formatMoney(taxAmount)}',
+                  if (discount > 0) 'Disc: -${formatMoney(discount)}',
+                  if (paidTotal > 0) 'Paid: ${formatMoney(paidTotal)}',
+                ];
+                summaryText = parts.join(' • ');
+              }
+
+              return AppUI.orderBreakdownSection(
+                context,
+                expandable: canExpand,
+                isExpanded: _expanded,
+                summaryText: summaryText,
+                notes: notes,
+                hasNoteHint: notes.isNotEmpty,
+                breakdownChildren: [
+                  if (isVendorRental && !isReceived && !isCancelled) ...[
+                    AppUI.finRow('Estimated Hire:', formatMoney(eff.grandTotal), bold: true),
+                    if (taxAmount > 0) AppUI.finRow('Includes Est. Tax:', formatMoney(taxAmount), color: Theme.of(context).textTheme.bodySmall?.color),
+                    if (initialAdvance > 0) AppUI.finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
+                    if (laterPaid > 0) AppUI.finRow('Payment(s):', '- ${formatMoney(laterPaid)}'),
+                    if (totalRefunds > 0) AppUI.finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}', color: Colors.orange),
+                  ] else ...[
+                    AppUI.finRow(isVendorRental ? 'Hire Subtotal:' : 'Total Billed:', formatMoney(subtotal), strike: isCancelled),
+                    if (penalty > 0) AppUI.finRow('Penalty:', '+ ${formatMoney(penalty)}', color: Colors.redAccent),
+                    if (taxAmount > 0) AppUI.finRow('Total Tax:', '+ ${formatMoney(taxAmount)}'),
+                    if (discount > 0) AppUI.finRow('Deduction / Discount:', '- ${formatMoney(discount)}'),
+                    if (roundOff < -0.005) AppUI.finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}', color: Colors.orange),
+                    if (roundOff > 0.005) AppUI.finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}', color: Colors.teal),
+                    if (initialAdvance > 0) AppUI.finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
+                    if (laterPaid > 0) AppUI.finRow('Payment(s):', '- ${formatMoney(laterPaid)}'),
+                    if (totalRefunds > 0) AppUI.finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}', color: Colors.orange),
+                  ],
                 ],
-              ],
-            ),
+              );
+            }),
             SizedBox(height: compact ? 6 : 8),
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -8484,13 +8643,14 @@ class UniversalVendorOrderCard extends StatelessWidget {
                     icon: Icons.account_balance_wallet_outlined,
                     label: 'View Ledger',
                     color: cs.primary,
-                    onPressed: onViewPayments!,
+                    onPressed: onViewPayments,
                   ),
                 ],
               ],
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -11486,6 +11646,45 @@ class AppUI {
     );
   }
 
+  static Future<void> callParty(
+    BuildContext context, {
+    required String phone1,
+    String phone2 = '',
+    String? partyName,
+  }) async {
+    final p1 = phone1.trim();
+    final p2 = phone2.trim();
+    if (p1.isEmpty && p2.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No phone numbers saved.')));
+      }
+      return;
+    }
+    Future<void> dial(String num) async {
+      final cleaned = num.replaceAll(RegExp(r'[^0-9+]'), '');
+      if (cleaned.isEmpty) return;
+      final u = Uri.parse('tel:$cleaned');
+      if (await canLaunchUrl(u)) {
+        await launchUrl(u);
+      }
+    }
+    if (p1.isNotEmpty && p2.isNotEmpty && p1 != p2) {
+      if (!context.mounted) return;
+      final cleanName = partyName?.trim() ?? '';
+      await showSelectionDialog<String>(
+        context,
+        title: cleanName.isNotEmpty ? 'Call $cleanName' : 'Call',
+        options: [
+          (value: p1, title: p1, subtitle: 'Primary', icon: Icons.phone, iconColor: Colors.green),
+          (value: p2, title: p2, subtitle: 'Alternate', icon: Icons.phone, iconColor: Colors.green),
+        ],
+        onSelected: dial,
+      );
+    } else {
+      await dial(p1.isNotEmpty ? p1 : p2);
+    }
+  }
+
   static Future<String?> showPromptDialog(
     BuildContext ctx, {
     required String title,
@@ -11606,6 +11805,91 @@ class AppUI {
         border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    );
+  }
+
+  static Widget orderBreakdownSection(
+    BuildContext context, {
+    required bool expandable,
+    required bool isExpanded,
+    required String summaryText,
+    required List<Widget> breakdownChildren,
+    String notes = '',
+    bool hasNoteHint = false,
+  }) {
+    final compact = AppProvider.of(context).isCompact;
+    final cs = Theme.of(context).colorScheme;
+    final bodySmallColor = Theme.of(context).textTheme.bodySmall?.color;
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeInOut,
+      alignment: Alignment.topCenter,
+      child: (!expandable || isExpanded)
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (notes.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(top: compact ? 2 : 4),
+                    child: Text('Note: $notes', style: TextStyle(color: bodySmallColor, fontSize: 12)),
+                  ),
+                SizedBox(height: compact ? 6 : 8),
+                finSummaryBox(
+                  context,
+                  children: [
+                    if (expandable) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'BREAKDOWN',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.4,
+                                color: cs.primary,
+                              ),
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Tap to hide',
+                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: cs.primary),
+                                ),
+                                Icon(Icons.keyboard_arrow_up, size: 15, color: cs.primary),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 6, color: cs.outlineVariant.withValues(alpha: 0.5)),
+                    ],
+                    ...breakdownChildren,
+                  ],
+                ),
+              ],
+            )
+          : Padding(
+              padding: EdgeInsets.only(top: compact ? 5 : 7),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '$summaryText${hasNoteHint ? ' • Note' : ''}',
+                      style: kTabularStyle.copyWith(fontSize: 11.5, color: bodySmallColor),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text('Breakdown', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: cs.primary)),
+                  Icon(Icons.keyboard_arrow_down, size: 16, color: cs.primary),
+                ],
+              ),
+            ),
     );
   }
 
@@ -15012,32 +15296,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
 
-  Future<void> _makePhoneCall(String p1, String p2) async {
-    if (p1.isEmpty && p2.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No phone numbers saved.')));
-      return;
-    }
-    Future<void> dial(String num) async {
-      final u = Uri.parse('tel:${num.replaceAll(RegExp(r'[^0-9+]'), '')}');
-      if (await canLaunchUrl(u)) {
-        await launchUrl(u);
-      }
-    }
-    if (p1.isNotEmpty && p2.isNotEmpty) {
-      if (!mounted) return;
-      AppUI.showSelectionDialog<String>(
-        context,
-        title: 'Call',
-        options: [
-          (value: p1, title: p1, subtitle: null, icon: Icons.phone, iconColor: Colors.green),
-          (value: p2, title: p2, subtitle: null, icon: Icons.phone, iconColor: Colors.green),
-        ],
-        onSelected: dial,
-      );
-    } else {
-      dial(p1.isNotEmpty ? p1 : p2);
-    }
-  }
+  Future<void> _makePhoneCall(String p1, String p2) => AppUI.callParty(context, phone1: p1, phone2: p2);
 
   Future<void> _showPartyDialog({Map<String, dynamic>? existing}) async {
     final changed = await AppUI.showPartyFormDialog(
@@ -19478,6 +19737,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _tile(compact: compact, i: tm == ThemeMode.light ? Icons.light_mode : tm == ThemeMode.dark ? Icons.dark_mode : Icons.brightness_auto, t: 'Theme', s: tm == ThemeMode.light ? 'Light' : tm == ThemeMode.dark ? 'Dark' : 'System', onTap: () => themeModeNotifier.setMode(tm == ThemeMode.system ? ThemeMode.light : tm == ThemeMode.light ? ThemeMode.dark : ThemeMode.system)),
             _tile(compact: compact, i: Icons.app_shortcut, t: 'App Icon', s: 'Change home screen icon', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Choose App Icon', currentValue: s.appIcon, options: const [(value: 'icon1', title: 'Icon Variant 1', subtitle: null, icon: null, iconColor: null), (value: 'icon2', title: 'Icon Variant 2 (Default)', subtitle: null, icon: null, iconColor: null), (value: 'icon3', title: 'Icon Variant 3', subtitle: null, icon: null, iconColor: null)], onSelected: _changeAppIcon)),
             _tile(compact: compact, i: Icons.density_medium, t: 'UI Density', s: s.isCompact ? 'Compact (Default)' : 'Comfortable', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'UI Density', currentValue: s.cardDensity, options: const [(value: 'compact', title: 'Compact (Default)', subtitle: 'High-density layout for menus, dashboard & cards', icon: null, iconColor: null), (value: 'comfortable', title: 'Comfortable', subtitle: 'Relaxed padding & taller controls', icon: null, iconColor: null)], onSelected: s.setCardDensity)),
+            _swt(compact: compact, i: Icons.unfold_more_outlined, t: 'Tap-to-Expand Card Breakdown', s: 'Tap order & PO cards to expand or collapse financial details', v: s.expandOrderCardBreakdown, onChange: s.setExpandOrderCardBreakdown),
             _tile(compact: compact, i: Icons.text_fields, t: 'Font Size', s: s.fontSize == 'small' ? 'Small (90%)' : s.fontSize == 'large' ? 'Large (115%)' : 'Medium (100% Default)', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Font Size', currentValue: s.fontSize, options: const [(value: 'small', title: 'Small', subtitle: '90%', icon: null, iconColor: null), (value: 'medium', title: 'Medium (Default)', subtitle: '100%', icon: null, iconColor: null), (value: 'large', title: 'Large', subtitle: '115%', icon: null, iconColor: null)], onSelected: s.setFontSize)),
             _tile(compact: compact, i: Icons.font_download_outlined, t: 'Font Style', s: _fontSubtitle(s), onTap: () => AppUI.showSelectionDialog<String>(context, title: 'App & PDF Font Style', currentValue: s.fontFamily, options: const [(value: 'IBMPlexSansCondensed', title: 'Aptos Narrow (Default)', subtitle: 'Condensed high-density typography', icon: null, iconColor: null), (value: 'Roboto', title: 'Roboto', subtitle: 'Standard Material typography', icon: null, iconColor: null)], onSelected: s.setFontFamily)),
             const Divider(height: 1),

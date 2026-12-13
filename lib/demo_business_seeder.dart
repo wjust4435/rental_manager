@@ -223,19 +223,19 @@ class DemoBusinessSeeder {
       });
 
       final parties = [
-        (1, 'C0001', 'Alpha Demo Builders', '5550100001', '011-0000-0101', 'billing@alpha-demo.example.com', 'Block A, Sample North Zone, Demo City - 000011', 'Intra-state GST client (CGST+SGST)', dateOnlyAt(-240), 0, 'Customer', '07DEMO0001A1Z1', 30),
-        (2, 'C0002', 'Beta Sample Civil Co.', '5550100002', '5550100022', 'accounts@beta-demo.example.com', 'Plot 2, Sample East Park, Region UP - 000022', 'Inter-state GST client (IGST)', dateOnlyAt(-210), 0, 'Customer', '09DEMO0002A1Z2', 15),
-        (3, 'C0003', 'Gamma Demo Infra Ltd', '5550100003', '', 'finance@gamma-demo.example.com', 'Zone 3, Sample Tech Park, Region UP - 000023', 'Multiple open invoices (Bulk Settle test)', dateOnlyAt(-180), 0, 'Customer', '09DEMO0003A1Z3', 30),
-        (4, 'C0004', 'Delta Sample Contractors', '5550100004', '', 'delta-site@example.com', 'Sector 4, Sample South Yard, Demo City', 'Unregistered B2C contractor', dateOnlyAt(-160), 0, 'Customer', '', null),
-        (5, 'C0005', 'Epsilon Demo Works', '5550100005', '', 'epsilon-ops@example.com', 'Bay 5, Sample West Hub, Region HR', 'Has damage penalty & refund cases', dateOnlyAt(-130), 0, 'Customer', '', 0),
-        (6, 'C0006', 'Zeta Sample Sites (Test Risk)', '5550100006', '', '', 'Lot 6, Sample Outer Zone, Demo City', 'Flagged risk account (bad debt test)', dateOnlyAt(-150), 1, 'Customer', '', 7),
-        (7, 'C0007', 'Eta Demo Projects', '5550100007', '', 'ap@eta-demo.example.com', 'Tower 7, Sample Harbor Park, Region MH', 'Inter-state MH GST client', dateOnlyAt(-95), 0, 'Customer', '27DEMO0007A1Z7', 60),
-        (8, 'C0008', 'Theta Sample Group', '5550100008', '', 'ops@theta-demo.example.com', 'Unit 8, Sample Metro Park, Demo City', 'New customer (0 orders yet)', dateOnlyAt(-5), 0, 'Customer', '07DEMO0008A1Z8', 15),
-        (9, 'S0001', 'Atlas Demo Supply Co.', '5550100009', '011-0000-0109', 'sales@atlas-demo.example.com', 'Depot 9, Sample Supply Zone, Demo City', 'Primary intra-state scaffolding vendor', dateOnlyAt(-260), 0, 'Supplier', '07DEMO0009A1Z9', 30),
-        (10, 'S0002', 'Beacon Sample Materials', '5550100010', '', 'dispatch@beacon-demo.example.com', 'Yard 10, Sample Steel Estate, Region UP', 'Inter-state timber & planks supplier', dateOnlyAt(-220), 0, 'Supplier', '09DEMO0010A1Z0', 15),
-        (11, 'S0003', 'Crest Sample Equipment', '5550100011', '', 'support@crest-demo.example.com', 'Block 11, Sample Heavy Park, Region MH', 'Concrete mixers & heavy equipment', dateOnlyAt(-190), 0, 'Supplier', '27DEMO0011A1Z1', 45),
-        (12, 'S0004', 'Dusk Sample Trading (Test)', '5550100012', '', '', 'Shed 12, Sample Freight Road, Demo City', 'Blacklisted for defective stock delivery', dateOnlyAt(-140), 1, 'Supplier', '', null),
-        (13, 'S0005', 'Summit Demo Hardware', '5550100013', '', 'orders@summit-demo.example.com', 'Lane 13, Sample Trade Market, Demo City', 'New supplier (0 POs yet)', dateOnlyAt(-7), 0, 'Supplier', '07DEMO0013A1Z3', 30),
+        (1, 'C0001', 'Alpha Demo Builders', '5550100001', '011-0000-0101', 'billing@alpha-demo.example.com', 'Block A, Sample North Zone, Demo City - 000011', 'Intra-state GST client (CGST+SGST)', dateOnlyAt(-240), 0, 'Customer', '07DEMO0001A1Z1', 30, 'Sample Commercial Bank', 'ALPHA DEMO BUILDERS PVT LTD', '110022003301', 'SCBL0001101', 'North Zone Branch', 'alpha.builders@example', 'Alpha Demo Builders', 'https://example.com/pay/alpha'),
+        (2, 'C0002', 'Beta Sample Civil Co.', '5550100002', '5550100022', 'accounts@beta-demo.example.com', 'Plot 2, Sample East Park, Region UP - 000022', 'Inter-state GST client (IGST)', dateOnlyAt(-210), 0, 'Customer', '09DEMO0002A1Z2', 15, '', '', '', '', '', '', '', ''),
+        (3, 'C0003', 'Gamma Demo Infra Ltd', '5550100003', '', 'finance@gamma-demo.example.com', 'Zone 3, Sample Tech Park, Region UP - 000023', 'Multiple open invoices (Bulk Settle test)', dateOnlyAt(-180), 0, 'Customer', '09DEMO0003A1Z3', 30, '', '', '', '', '', '', '', ''),
+        (4, 'C0004', 'Delta Sample Contractors', '5550100004', '', 'delta-site@example.com', 'Sector 4, Sample South Yard, Demo City', 'Unregistered B2C contractor', dateOnlyAt(-160), 0, 'Customer', '', null, '', '', '', '', '', '', '', ''),
+        (5, 'C0005', 'Epsilon Demo Works', '5550100005', '', 'epsilon-ops@example.com', 'Bay 5, Sample West Hub, Region HR', 'Has damage penalty & refund cases', dateOnlyAt(-130), 0, 'Customer', '', 0, '', '', '', '', '', '', '', ''),
+        (6, 'C0006', 'Zeta Sample Sites (Test Risk)', '5550100006', '', '', 'Lot 6, Sample Outer Zone, Demo City', 'Flagged risk account (bad debt test)', dateOnlyAt(-150), 1, 'Customer', '', 7, '', '', '', '', '', '', '', ''),
+        (7, 'C0007', 'Eta Demo Projects', '5550100007', '', 'ap@eta-demo.example.com', 'Tower 7, Sample Harbor Park, Region MH', 'Inter-state MH GST client', dateOnlyAt(-95), 0, 'Customer', '27DEMO0007A1Z7', 60, '', '', '', '', '', '', '', ''),
+        (8, 'C0008', 'Theta Sample Group', '5550100008', '', 'ops@theta-demo.example.com', 'Unit 8, Sample Metro Park, Demo City', 'New customer (0 orders yet)', dateOnlyAt(-5), 0, 'Customer', '07DEMO0008A1Z8', 15, '', '', '', '', '', '', '', ''),
+        (9, 'S0001', 'Atlas Demo Supply Co.', '5550100009', '011-0000-0109', 'sales@atlas-demo.example.com', 'Depot 9, Sample Supply Zone, Demo City', 'Primary intra-state scaffolding vendor', dateOnlyAt(-260), 0, 'Supplier', '07DEMO0009A1Z9', 30, 'Sample Industrial Bank', 'ATLAS DEMO SUPPLY CO', '220033004409', 'SIBL0002209', 'Supply Zone Branch', 'atlas.supply@example', 'Atlas Demo Supply Co.', 'https://example.com/pay/atlas'),
+        (10, 'S0002', 'Beacon Sample Materials', '5550100010', '', 'dispatch@beacon-demo.example.com', 'Yard 10, Sample Steel Estate, Region UP', 'Inter-state timber & planks supplier', dateOnlyAt(-220), 0, 'Supplier', '09DEMO0010A1Z0', 15, '', '', '', '', '', '', '', ''),
+        (11, 'S0003', 'Crest Sample Equipment', '5550100011', '', 'support@crest-demo.example.com', 'Block 11, Sample Heavy Park, Region MH', 'Concrete mixers & heavy equipment', dateOnlyAt(-190), 0, 'Supplier', '27DEMO0011A1Z1', 45, 'Demo National Bank', 'CREST SAMPLE EQUIPMENT', '330044005511', 'DNBL0003311', 'Heavy Park Branch', 'crest.equip@example', 'Crest Sample Equipment', ''),
+        (12, 'S0004', 'Dusk Sample Trading (Test)', '5550100012', '', '', 'Shed 12, Sample Freight Road, Demo City', 'Blacklisted for defective stock delivery', dateOnlyAt(-140), 1, 'Supplier', '', null, '', '', '', '', '', '', '', ''),
+        (13, 'S0005', 'Summit Demo Hardware', '5550100013', '', 'orders@summit-demo.example.com', 'Lane 13, Sample Trade Market, Demo City', 'New supplier (0 POs yet)', dateOnlyAt(-7), 0, 'Supplier', '07DEMO0013A1Z3', 30, '', '', '', '', '', '', '', ''),
       ];
       for (final p in parties) {
         await txn.insert('customers', {
@@ -252,16 +252,24 @@ class DemoBusinessSeeder {
           'partyType': p.$11,
           'taxRegNo': p.$12,
           'paymentTermDays': p.$13,
+          'bankName': p.$14,
+          'bankAccountName': p.$15,
+          'bankAccountNo': p.$16,
+          'bankCode': p.$17,
+          'bankExtra': p.$18,
+          'upiId': p.$19,
+          'upiName': p.$20,
+          'paymentLink': p.$21,
         });
       }
 
       final items = [
-        (1, 'Balli (Eucalyptus Props)', 'Scaffolding', 60, 25, 2, '10ft-12ft standard props (2 units lost on site)', 110.0, monthsAgoDateOnly(18), 24, 9, 12.0, '4403', 'day', 10.0),
-        (2, 'H-Frame Scaffolding', 'Scaffolding', 40, 20, 0, 'Heavy duty 2m x 1.2m frame with cross brace', 1850.0, monthsAgoDateOnly(8), 36, 9, 18.0, '730840', 'day', 25.0),
-        (3, 'MS Planks (Fatta)', 'Scaffolding', 100, 20, 0, '8ft galvanized walkway planks', 420.0, monthsAgoDateOnly(10), 36, 10, 5.0, '7308', 'day', 15.0),
-        (4, 'Concrete Mixer (10/7 CFT)', 'Machinery', 3, 3, 0, 'All 3 units currently deployed (0 available)', 48000.0, monthsAgoDateOnly(2), 60, 11, 28.0, '8474', 'day', 600.0),
-        (5, 'Godown Space - Bay A', 'Storage & Space', 4, 1, 0, 'Covered storage bay billed monthly', 120000.0, monthsAgoDateOnly(12), 120, 10, 18.0, '997212', 'month', 10000.0),
-        (6, 'Tarpaulin Safety Net', 'Safety Gear', 50, 10, 0, '0% exempt safety netting roll', 250.0, monthsAgoDateOnly(4), 24, 9, 0.0, '6306', 'day', 8.0),
+        (1, 'Balli (Eucalyptus Props)', 'Scaffolding', 65, 30, 2, '10ft-12ft standard props (2 units lost on site)', 110.0, monthsAgoDateOnly(18), 24, 9, 12.0, '4403', 'day', 10.0, 150.0),
+        (2, 'H-Frame Scaffolding', 'Scaffolding', 40, 20, 0, 'Heavy duty 2m x 1.2m frame with cross brace', 1850.0, monthsAgoDateOnly(8), 36, 9, 18.0, '730840', 'day', 25.0, 2200.0),
+        (3, 'MS Planks (Fatta)', 'Scaffolding', 100, 20, 0, '8ft galvanized walkway planks', 420.0, monthsAgoDateOnly(10), 36, 10, 5.0, '7308', 'day', 15.0, 550.0),
+        (4, 'Concrete Mixer (10/7 CFT)', 'Machinery', 3, 3, 0, 'All 3 units currently deployed (0 available)', 48000.0, monthsAgoDateOnly(2), 60, 11, 28.0, '8474', 'day', 600.0, 58000.0),
+        (5, 'Godown Space - Bay A', 'Storage & Space', 4, 1, 0, 'Covered storage bay billed monthly', 120000.0, monthsAgoDateOnly(12), 120, 10, 18.0, '997212', 'month', 10000.0, null),
+        (6, 'Tarpaulin Safety Net', 'Safety Gear', 50, 15, 0, '0% exempt safety netting roll', 250.0, monthsAgoDateOnly(4), 24, 9, 0.0, '6306', 'day', 8.0, 320.0),
       ];
       for (final it in items) {
         await txn.insert('items', {
@@ -280,6 +288,7 @@ class DemoBusinessSeeder {
           'taxCode': it.$13,
           'billingUnit': it.$14,
           'defaultRentalRate': it.$15,
+          'defaultSalePrice': it.$16,
         });
       }
 
@@ -293,6 +302,7 @@ class DemoBusinessSeeder {
         required String createdDate,
         required String proformaNumber,
         String invoiceNumber = '',
+        String customerRefNo = '',
         int? paymentTermDays,
         String dueDate = '',
         String voidedAt = '',
@@ -300,6 +310,7 @@ class DemoBusinessSeeder {
         double taxRate = 18.0,
         String taxMode = 'exclusive',
         String taxRegNo = '07DEMO0000A1Z0',
+        String orderType = 'rental',
       }) async {
         await txn.insert('orders', {
           'id': orderId,
@@ -308,6 +319,7 @@ class DemoBusinessSeeder {
           'createdDate': createdDate,
           'proformaNumber': proformaNumber,
           'invoiceNumber': invoiceNumber,
+          'customerRefNo': customerRefNo,
           'paymentTermDays': paymentTermDays,
           'dueDate': dueDate,
           'voidedAt': voidedAt,
@@ -315,6 +327,7 @@ class DemoBusinessSeeder {
           'taxRate': taxRate,
           'taxMode': taxMode,
           'taxRegNo': taxRegNo,
+          'orderType': orderType,
         });
       }
 
@@ -349,6 +362,7 @@ class DemoBusinessSeeder {
         required String taxCode,
         required String billingUnit,
         String expectedReturnDate = '',
+        String orderType = 'rental',
       }) async {
         await txn.insert('rentals', {
           'id': nextRentalId++,
@@ -382,6 +396,7 @@ class DemoBusinessSeeder {
           'taxCode': taxCode,
           'billingUnit': billingUnit,
           'expectedReturnDate': expectedReturnDate,
+          'orderType': orderType,
         });
       }
 
@@ -394,6 +409,7 @@ class DemoBusinessSeeder {
         String referenceNo = '',
         double discount = 0.0,
         double roundOff = 0.0,
+        int isRecovery = 0,
       }) async {
         await txn.insert('payment_logs', {
           'id': nextPayLogId++,
@@ -407,11 +423,12 @@ class DemoBusinessSeeder {
           'referenceNo': referenceNo,
           'discount': discount,
           'roundOff': roundOff,
+          'isRecovery': isRecovery,
         });
       }
 
       // 1. Active Future Due (+5d) - Alpha Demo, mixed monthly + daily
-      await addOrder(orderId: 1, customerId: 1, customerName: 'Alpha Demo Builders', createdDate: isoAt(-3), proformaNumber: 'ORD-$currFy-1');
+      await addOrder(orderId: 1, customerId: 1, customerName: 'Alpha Demo Builders', createdDate: isoAt(-3), proformaNumber: 'ORD-$currFy-1', customerRefNo: 'PO-ALPHA-77');
       await addRental(itemId: 5, orderId: 1, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', phone2: '011-0000-0101', address: 'Sample Site Block B', advanceDeposit: 5000.0, qty: 1, checkoutDate: isoAt(-3), rentalRate: 10000.0, paymentMethod: 'UPI', taxRate: 18.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '997212', billingUnit: 'month', expectedReturnDate: isoAt(5), notes: 'Monthly bay + daily props');
       await addRental(itemId: 1, orderId: 1, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', phone2: '011-0000-0101', address: 'Sample Site Block B', qty: 15, checkoutDate: isoAt(-3), rentalRate: 10.0, taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', expectedReturnDate: isoAt(5));
       await addPayLog(orderId: 1, amount: 5000.0, method: 'UPI', paidAt: isoAt(-3));
@@ -521,16 +538,19 @@ class DemoBusinessSeeder {
       await addRental(itemId: 1, orderId: 16, customerId: 5, contractor: 'Epsilon Demo Works', phone: '5550100005', address: 'Sample West Hub', advanceDeposit: 1500.0, qty: 10, checkoutDate: isoAt(-11), rentalRate: 10.0, returned: 1, returnDate: isoAt(-8), isSettled: 0, paymentMethod: 'UPI', penaltyFee: 300.0, damagedQty: 2, invoiceNumber: 'INV-$currFy-8', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', notes: '2 units damaged + \u20B9300 penalty, excess deposit refund due');
       await addPayLog(orderId: 16, amount: 1500.0, method: 'UPI', paidAt: isoAt(-11));
 
-      // 17. Zeta Sample Sites (Test Risk): Full Bad Debt Write-off (Settled)
+      // 17. Zeta Sample Sites (Test Risk): Bad Debt Write-off + Partial Recovery (Settled)
       final o17Out = isoAt(-96);
       final o17Ret = isoAt(-85);
       final o17Rent = _calculateLineRent(qty: 12, rate: 10.0, checkoutStr: o17Out, returnStr: o17Ret, returned: 1, billingUnit: 'day', anchorNow: today);
       final o17Total = _round2(_lineGrand(gross: o17Rent, taxRate: 12.0, taxMode: 'exclusive'));
       const o17Paid = 400.0;
-      final o17BadDebt = _round2(o17Total - o17Paid);
+      const o17Recovered = 150.0;
+      final o17AdvTotal = _round2(o17Paid + o17Recovered);
+      final o17BadDebt = _round2(o17Total - o17AdvTotal);
       await addOrder(orderId: 17, customerId: 6, customerName: 'Zeta Sample Sites (Test Risk)', createdDate: o17Out, proformaNumber: 'ORD-$currFy-16', invoiceNumber: 'INV-$currFy-9', paymentTermDays: 7, dueDate: dueIsoFromBase(o17Ret, 7));
-      await addRental(itemId: 1, orderId: 17, customerId: 6, contractor: 'Zeta Sample Sites (Test Risk)', phone: '5550100006', address: 'Sample Outer Yard', advanceDeposit: o17Paid, badDebt: o17BadDebt, qty: 12, checkoutDate: o17Out, rentalRate: 10.0, returned: 1, returnDate: o17Ret, isSettled: 1, paymentMethod: 'Cash', invoiceNumber: 'INV-$currFy-9', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', notes: 'Blacklisted account - written off');
+      await addRental(itemId: 1, orderId: 17, customerId: 6, contractor: 'Zeta Sample Sites (Test Risk)', phone: '5550100006', address: 'Sample Outer Yard', advanceDeposit: o17AdvTotal, badDebt: o17BadDebt, qty: 12, checkoutDate: o17Out, rentalRate: 10.0, returned: 1, returnDate: o17Ret, isSettled: 1, paymentMethod: 'Cash', invoiceNumber: 'INV-$currFy-9', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', notes: 'Blacklisted account - written off with \u20B9150 recovered');
       await addPayLog(orderId: 17, amount: o17Paid, method: 'Cash', paidAt: o17Out);
+      await addPayLog(orderId: 17, amount: o17Recovered, method: 'Cash', paidAt: isoAt(-15), referenceNo: 'REC-ZETA-01', isRecovery: 1);
 
       // 18. Eta Demo Projects: Voided / Cancelled Invoice with Unrefunded Advance -> Refund Pending
       await addOrder(orderId: 18, customerId: 7, customerName: 'Eta Demo Projects', createdDate: isoAt(-5), proformaNumber: 'ORD-$currFy-17', invoiceNumber: 'INV-$currFy-10', voidedAt: isoAt(-3));
@@ -550,7 +570,30 @@ class DemoBusinessSeeder {
       await addRental(itemId: 4, orderId: 20, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', address: 'Sample North South Site', advanceDeposit: 1000.0, qty: 1, checkoutDate: o20Out, rentalRate: 600.0, returned: 1, returnDate: o20Ret, isSettled: 0, penaltyFee: 200.0, paymentMethod: 'Bank', invoiceNumber: 'INV-$currFy-12', taxRate: 28.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '8474', billingUnit: 'day', notes: 'This Month return with late wash penalty (NET 30)');
       await addPayLog(orderId: 20, amount: 1000.0, method: 'Bank', paidAt: o20Out);
 
-      // Purchase Orders & Vendor Bills (14 POs)
+      // 21. Pending Delivery Direct Sale - Beta Sample Civil Co. (5x Balli reserved)
+      await addOrder(orderId: 21, customerId: 2, customerName: 'Beta Sample Civil Co.', createdDate: isoAt(-1), proformaNumber: 'ORD-$currFy-20', customerRefNo: 'PO-BETA-88', orderType: 'sale');
+      await addRental(itemId: 1, orderId: 21, customerId: 2, contractor: 'Beta Sample Civil Co.', phone: '5550100002', phone2: '5550100022', address: 'Plot 2, Sample East Park', advanceDeposit: 300.0, qty: 5, checkoutDate: isoAt(-1), rentalRate: 150.0, paymentMethod: 'UPI', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', expectedReturnDate: isoAt(2), orderType: 'sale', notes: 'Direct sale awaiting dispatch');
+      await addPayLog(orderId: 21, amount: 300.0, method: 'UPI', paidAt: isoAt(-1));
+
+      // 22. Delivered Direct Sale Settled (This Month) - Alpha Demo Builders
+      final o22Dt = thisMonthIso(2, hour: 14, minute: 0);
+      await addOrder(orderId: 22, customerId: 1, customerName: 'Alpha Demo Builders', createdDate: o22Dt, proformaNumber: 'ORD-$currFy-21', invoiceNumber: 'INV-$currFy-13', customerRefNo: 'SITE-SALE-09', paymentTermDays: 30, dueDate: dueIsoFromBase(o22Dt, 30), orderType: 'sale');
+      await addRental(itemId: 3, orderId: 22, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', phone2: '011-0000-0101', address: 'Sample North Block B', advanceDeposit: 5600.0, discount: 175.0, qty: 10, checkoutDate: o22Dt, rentalRate: 550.0, returned: 1, returnDate: o22Dt, isSettled: 1, paymentMethod: 'Bank', invoiceNumber: 'INV-$currFy-13', taxRate: 5.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '7308', billingUnit: 'day', orderType: 'sale', notes: 'Delivered direct sale settled with trade discount');
+      await addPayLog(orderId: 22, amount: 2000.0, method: 'UPI', paidAt: o22Dt);
+      await addPayLog(orderId: 22, amount: 3600.0, method: 'Bank', paidAt: thisMonthIso(1, hour: 15, minute: 0), referenceNo: 'UTR-SALE-13');
+
+      // 23. Delivered Direct Sale Open Receivable - Eta Demo Projects
+      final o23Dt = isoAt(-8);
+      await addOrder(orderId: 23, customerId: 7, customerName: 'Eta Demo Projects', createdDate: o23Dt, proformaNumber: 'ORD-$currFy-22', invoiceNumber: 'INV-$currFy-14', customerRefNo: 'ETA-PO-402', paymentTermDays: 60, dueDate: dueIsoFromBase(o23Dt, 60), orderType: 'sale');
+      await addRental(itemId: 2, orderId: 23, customerId: 7, contractor: 'Eta Demo Projects', phone: '5550100007', address: 'Sample Harbor Tower', advanceDeposit: 4000.0, qty: 4, checkoutDate: o23Dt, rentalRate: 2200.0, returned: 1, returnDate: o23Dt, isSettled: 0, paymentMethod: 'Bank', invoiceNumber: 'INV-$currFy-14', taxRate: 18.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '730840', billingUnit: 'day', orderType: 'sale', notes: 'Delivered direct sale - balance payable (NET 60)');
+      await addPayLog(orderId: 23, amount: 4000.0, method: 'Bank', paidAt: o23Dt, referenceNo: 'NEFT-ETA-14');
+
+      // 24. Active Day-0 Rental - Epsilon Demo Works
+      await addOrder(orderId: 24, customerId: 5, customerName: 'Epsilon Demo Works', createdDate: isoAt(0), proformaNumber: 'ORD-$currFy-23');
+      await addRental(itemId: 6, orderId: 24, customerId: 5, contractor: 'Epsilon Demo Works', phone: '5550100005', address: 'Sample West Hub Bay 2', advanceDeposit: 200.0, qty: 5, checkoutDate: isoAt(0), rentalRate: 8.0, paymentMethod: 'Cash', taxRate: 0.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day', expectedReturnDate: isoAt(6), notes: 'Same-day dispatch (Day-0 zero-charge preview)');
+      await addPayLog(orderId: 24, amount: 200.0, method: 'Cash', paidAt: isoAt(0));
+
+      // Purchase Orders, Vendor Hire-Ins & Vendor Bills (17 POs)
       int nextPoItemId = 1;
       int nextVPayId = 1;
 
@@ -576,6 +619,7 @@ class DemoBusinessSeeder {
         int isCancelled = 0,
         String taxType = 'gst',
         String taxMode = 'exclusive',
+        String orderType = 'purchase',
       }) async {
         await txn.insert('purchase_orders', {
           'id': id,
@@ -599,6 +643,7 @@ class DemoBusinessSeeder {
           'isCancelled': isCancelled,
           'taxType': taxType,
           'taxMode': taxMode,
+          'orderType': orderType,
         });
       }
 
@@ -614,6 +659,7 @@ class DemoBusinessSeeder {
         required double taxAmount,
         required String taxCode,
         String receivedDate = '',
+        String billingUnit = 'day',
       }) async {
         await txn.insert('purchase_order_items', {
           'id': nextPoItemId++,
@@ -628,6 +674,7 @@ class DemoBusinessSeeder {
           'taxAmount': taxAmount,
           'taxCode': taxCode,
           'receivedDate': receivedDate,
+          'billingUnit': billingUnit,
         });
       }
 
@@ -723,6 +770,22 @@ class DemoBusinessSeeder {
       await addPOItem(poId: 14, itemId: 2, qty: 1, receivedQty: 0, unitCost: 1850.0, lineTotal: 1850.0, taxRate: 18.0, taxAmount: 333.0, taxCode: '730840');
       await addVPayLog(poId: 14, amount: 350.0, method: 'UPI', paidAt: isoAt(-6));
 
+      // PO 15: Active Vendor Hire-In OVERDUE (-2d) - Crest Sample Equipment
+      await addPO(id: 15, supplierId: 11, poNumber: 'PO-$currFy-15', orderDate: isoAt(-6), expectedDeliveryDate: isoAt(-2), isReceived: 0, subtotal: 1200.0, taxAmount: 336.0, grandTotal: 1536.0, amountPaid: 2000.0, notes: 'Hired-in concrete mixer overdue for vendor return', orderType: 'rental');
+      await addPOItem(poId: 15, itemId: 4, qty: 1, receivedQty: 0, unitCost: 1200.0, lineTotal: 1200.0, taxRate: 28.0, taxAmount: 336.0, taxCode: '8474', billingUnit: 'day');
+      await addVPayLog(poId: 15, amount: 2000.0, method: 'Bank', paidAt: isoAt(-6));
+
+      // PO 16: Active Vendor Hire-In Future (+4d, Advance Credit) - Atlas Demo Supply Co.
+      await addPO(id: 16, supplierId: 9, poNumber: 'PO-$currFy-16', orderDate: isoAt(-4), expectedDeliveryDate: isoAt(4), isReceived: 0, subtotal: 120.0, taxAmount: 14.4, grandTotal: 134.4, amountPaid: 1000.0, notes: 'Sub-hired Balli props (advance covers accrued hire)', orderType: 'rental');
+      await addPOItem(poId: 16, itemId: 1, qty: 20, receivedQty: 0, unitCost: 6.0, lineTotal: 120.0, taxRate: 12.0, taxAmount: 14.4, taxCode: '4403', billingUnit: 'day');
+      await addVPayLog(poId: 16, amount: 1000.0, method: 'UPI', paidAt: isoAt(-4));
+
+      // PO 17: Returned Vendor Hire-In Bill (4 days, Penalty + Discount) - Crest Sample Equipment
+      await addPO(id: 17, supplierId: 11, poNumber: 'PO-$currFy-17', billNumber: 'RENT-CSE-101', orderDate: isoAt(-14), receivedDate: isoAt(-10), paymentTermDays: 45, dueDate: dueIsoFromBase(isoAt(-10), 45), isReceived: 1, subtotal: 3200.0, taxAmount: 576.0, penaltyFee: 200.0, discount: 100.0, grandTotal: 3876.0, amountPaid: 1500.0, notes: 'Returned vendor hire-in bill (4 days + late fee less credit)', orderType: 'rental');
+      await addPOItem(poId: 17, itemId: 2, qty: 40, receivedQty: 40, unitCost: 20.0, lineTotal: 3200.0, taxRate: 18.0, taxAmount: 576.0, taxCode: '730840', receivedDate: isoAt(-10), billingUnit: 'day');
+      await addVPayLog(poId: 17, amount: 1000.0, method: 'Bank', paidAt: isoAt(-14));
+      await addVPayLog(poId: 17, amount: 500.0, method: 'UPI', paidAt: isoAt(-10));
+
       // Maintenance Logs
       await txn.insert('maintenance_logs', {'id': 1, 'itemId': 4, 'description': 'Drum bearing replacement & engine oil service', 'cost': 1850.0, 'logDate': isoAt(-17)});
       await txn.insert('maintenance_logs', {'id': 2, 'itemId': 2, 'description': 'Cross-brace welding & anti-rust primer', 'cost': 920.0, 'logDate': isoAt(-7)});
@@ -783,9 +846,9 @@ class DemoBusinessSeeder {
       final seqs = [
         ('ORD-$prevFy', 1),
         ('INV-$prevFy', 1),
-        ('ORD-$currFy', 19),
-        ('INV-$currFy', 12),
-        ('PO-$currFy', 14),
+        ('ORD-$currFy', 23),
+        ('INV-$currFy', 14),
+        ('PO-$currFy', 17),
         ('PAY-$currFy', 1),
         ('VPAY-$currFy', 1),
       ];
