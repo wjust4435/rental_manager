@@ -1,22 +1,20 @@
-Official release for version v2.9.0. Licensed under GNU GPL v3.
+Official release for version v2.10.0. Licensed under GNU GPL v3.
 
 ---
 
-**What's Changed Summary (v2.8.12 → v2.9.0)**
+**What's Changed Summary (v2.9.0 → v2.10.0)**
 
 ✨ Added:
-- **Per-Party Payment Terms & Due Dates (DB v50):** Configure default `Payment Terms` (`Off`, `Due on Receipt`, `NET 7/15/30/45/60`, or `Custom` days) on customers/suppliers, auto-stamp `dueDate` on Final Invoices & received Vendor Bills, edit terms in Order/PO dialogs, and print `Payment Terms` & `Due Date` on A4/57mm PDFs
-- **5-Bucket Due-Date Aging Report:** Upgraded A/R & A/P Aging Summary to `Current (Not Due)`, `1-30`, `31-60`, `61-90`, and `90+` days anchored to due dates, with `Due:` indicators on cards and due-date filtering for Pending Payment notifications
-- **Symmetric Payment Tolerance (`±` Round-Off, DB v51):** Added dedicated `roundOff` tracking across invoices, POs, payment logs, and P&L (`Payment Round-Off (Net)`), supporting both underpayment and overpayment tolerance auto-clear without altering discounts or tax
-- **Overpayment Refund-Due Guardrails:** Single and Bulk FIFO settlements exceeding tolerance now keep the order/bill open as `Refund Due` with live warning banners
-- **Duration-Aware Order Totals Card:** Live rental totals now compute daily vs. monthly charges across the Expected Return period (or clean daily/monthly open-ended breakdown) using unified `AppUI.buildOrderTotalsCard` theme tokens
+- **Customer Direct Sales with Delivery Workflow (A/R, DB v52):** Create Sales Orders (`ORD-...`) via the unified `Order Mode Picker` with optional Delivery Dates, reserving stock (`Out`) until marked **Deliver** (Full or Partial) to issue the Final Sales Invoice (`INV-...`), deduct owned stock, and accrue revenue & output tax
+- **Rent from Supplier / Hire-In Orders (A/P, DB v52):** Rent equipment from vendors with daily or monthly billing units, Day-0 zero-charge protection with advance credit tracking, dynamic multi-day accrual, overdue return alerts, and `Return` finalization into Vendor Rental Bills
+- **Dual Inventory Pricing (`defaultSalePrice`):** Store both `Rental Rate` and `Default Sale Price` side-by-side in Add/Edit Inventory dialogs for automatic prefill on Rental vs. Sale orders
+- **Pending Sales Visibility:** Added `Pending Delivery` filter in Active Orders, `SALE PENDING` badges in Inventory's `Out / Reserved` bottom sheet, and Sales Order PDFs in Document Center (`PROFORMAS` tab)
 
 🔧 Modified:
-- **App & Schema Version:** Updated app version to `2.9.0` (build `22`) and SQLite schema to `v51`
-- **Settings & Share Polish:** Renamed `Underpayment Tolerance` to `Payment Tolerance (Round-Off)`, `Overdue Threshold` to `Open Rental Alert`, connected `Round Cash` to nearest-whole rounding when tolerance ≥ 0.50, and updated `Tell a Friend` link to `https://rental-manager-ab0a02.gitlab.io/`
-- **High-DPI In-App PDF Preview:** Unified all 5 PDF preview flows into `AppUI.openPdfDocument` (`360` DPI for 57mm thermal, `260` DPI for A4) for crisp in-app rendering
-- **Android Backup & Git Hygiene:** Disabled Android cloud/USB auto-backup (`allowBackup="false"`, `fullBackupContent="false"`), hardened `android/.gitignore`, and synchronized `RELEASE_NOTES.md` + unified APK filenames across GitHub & GitLab CI
+- **App & Schema Version:** Updated app version to `2.10.0` (build `23`) and SQLite schema to `v52`
+- **Compact Inventory Cards:** Replaced multi-pill clutter with a single category tag, tabular stock line (`Free • Out • Total • Lost`), and inline pricing/tax summary
+- **Order & PO Keyboard Layout:** Extracted shared `AppUI.buildOrderEditorBody` with unified scrolling and pinned totals/save footer to eliminate small-screen keyboard overflow
+- **A/R ↔ A/P Class & Architecture Naming:** Standardized screen and card class names (`ActiveCustomerRentalsTab`, `CustomerHistoryTab`, `NewCustomerOrderScreen`, `NewVendorOrderScreen`, `UniversalCustomerOrderCard`, `UniversalVendorOrderCard`) across code and docs
 
 🗑️ Removed:
-- Tracked machine-local Gradle/IDE files (`android/app/local.properties`, `android/app/.gradle/config.properties`, `android/build/reports/problems/problems-report.html`) from repository history
-- Redundant `"Which APK should I download?"` markdown table and auto-generated commit dump from GitHub Releases
+- Cluttered multi-pill stat badges on Inventory cards and immediate auto-finalization on Direct Sales creation

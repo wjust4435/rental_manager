@@ -9,8 +9,8 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `2.9.0`
-- **Database Schema:** `v51`
+- **App Version:** `2.10.0`
+- **Database Schema:** `v52`
 - **Platform:** Android (Flutter)
 - **Showcase Website:** [rental-manager-ab0a02.gitlab.io](https://rental-manager-ab0a02.gitlab.io/) *(Mirror: [GitHub Pages](https://wjust4435.github.io/rental_manager/))*
 
@@ -42,31 +42,35 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ## Key Features
 
 ### 📊 Dashboard
-Real-time metrics (total items, active rental items & invoice counts, returned items, customers), **Receivables (A/R)** & **Payables (A/P)** summary cards, customizable Quick Actions (up to 6 shortcuts including `New Rental` and `New PO`), order-grouped overdue rental alerts, and Top 5 customers by revenue.
+Real-time metrics (total items, active rental items & invoice counts, returned items, customers), **Receivables (A/R)** & **Payables (A/P)** summary cards, customizable Quick Actions (up to 6 shortcuts including `New Rental` / `New Order` and `New PO`), order-grouped overdue rental & pending-delivery alerts, overdue PO delivery alerts, and Top 5 customers by revenue.
 
 ### 🏢 Multi-Business Management
 Account switcher, separate databases per business, verified business logo, per-business **Country / Region**, **Currency Symbol**, tax configuration (GST/VAT/Sales Tax/Consumption Tax), global **Bank Account Details** (IFSC / Routing / Sort Code / BSB / IBAN / SWIFT), conditional **UPI QR** (India) or **Payment Link QR** (Global), fiscal year setup.
 
 ### 📦 Inventory
-Item tracking with categories, supplier linking, item-wise default tax rates, HSN/tax codes, daily/monthly billing units, availability checks, depreciation tracking, maintenance logs, search & filter.
+Compact high-density item cards with category tags, clickable `Out` stock summary (`Out / Reserved` bottom sheet showing active renters and `SALE PENDING` orders), dual **Rental Rate** & **Default Sale Price** fields, supplier linking, item-wise default tax rates, HSN/tax codes, daily/monthly billing units, depreciation tracking, maintenance logs, search & filter.
 
 ### 👥 Parties (Customers & Suppliers)
 Unified Customers & Suppliers directory, auto-generated Customer IDs (`C0001`, etc.) & Supplier IDs (`S0001`, etc.) with customizable prefixes/sequences, per-party default **Payment Terms** (`Off`, `Due on Receipt`, `NET 7/15/30/45/60`, `Custom`), per-party bank account & UPI/payment link details, KYC/document attachments, blacklist flags (preserving audit history without destructive deletion), lifetime statistics, risk alerts (bad debt warnings), direct phone dialing.
 
-### 🛒 Rental Orders
-Multi-item orders, auto-generated locked Order/Proforma/Invoice numbers with optional Customer PO/Ref #, expected return dates, live duration-aware order totals breakdown, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, settlement discounts, order attachments, order cancellation, automatic inventory restoration.
+### 🛒 Customer Orders (Rentals & Direct Sales — A/R)
+Unified **Order Mode Picker** for **Rental Orders** and **Direct Sales**:
+- **Rental Orders:** Multi-item orders, auto-generated locked Order/Proforma/Invoice numbers with optional Customer PO/Ref #, expected return dates, live duration-aware order totals breakdown, walk-in or saved customers, daily or monthly calendar-anniversary proration, item-wise tax slabs, full/partial returns, damaged/lost tracking, penalty fees, settlement discounts, attachments, order cancellation, automatic inventory restoration.
+- **Direct Sales (Pending Delivery → Deliver):** Sales Orders (`ORD-...`) reserve inventory (`Out`) without deducting owned stock or accruing revenue/tax until delivered, with optional Delivery Date tracking, Full/Partial Delivery (`INV-...`), and full/post-delivery cancellation support.
 
 ### 💰 Payments & Ledgers
 **Outstanding Tab:** Unified A/R & A/P ledger with filters (All/Amount Due/Refund Due), smart invoice/PO search, unified single & **Bulk Settle (FIFO)** lump-sum payment/refund recording, symmetric **Payment Tolerance (Round-Off)** auto-clear (`±` tracked separately from discounts/tax), excess overpayment `Refund Due` tracking, flat/% settlement discounts, **payment proof attachments**, bad debt write-offs.  
 **History Tab:** Complete immutable transaction log for both customers and vendors with entry/batch reversal support, batch payment & reference tags (`PAY`/`VPAY`), settlement discount & round-off breakdowns, payment proof attachments (view & add), payment method tracking, timestamp display, search & filter.
 
-### 📋 POs & Bills
-Supplier Purchase Orders & Vendor Bills, auto-generated locked PO numbers, pending PO vs received Vendor Bill workflow, expected delivery & overdue tracking, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct` with automatic Input Tax Credit reversal on rejected goods), vendor payment logs, inventory integration, PO cancellation, attachments.
+### 📋 POs, Vendor Rentals & Bills (A/P)
+Unified **Order Mode Picker** for **Purchase Orders (Buy)** and **Rent from Supplier (Hire-In)**:
+- **Purchase Orders & Vendor Bills:** Auto-generated locked PO numbers, pending PO vs received Vendor Bill workflow, expected delivery & overdue tracking, full and 3-field partial receiving (`Accepted`, `Damaged/Rej`, `Deduct` with automatic Input Tax Credit reversal on rejected goods), vendor payment logs, inventory integration, PO cancellation, attachments.
+- **Vendor Rentals (Hire-In):** Hire equipment from suppliers with daily/monthly billing units, Day-0 zero-charge protection with advance credit tracking, live multi-day accrual, expected return alerts, and `Return` finalization into Vendor Rental Bills.
 
 ### 📈 Financial Reports
-- **P&L Statement:** Gross revenue, penalties, discounts, payment round-off (net), bad debt, expenses, net profit
+- **P&L Statement:** Gross revenue (accrued on delivery/return), penalties, discounts, payment round-off (net), bad debt, expenses, net profit
 - **A/R & A/P Aging Summary:** Due-date-aware Receivables and Payables by 5 aging buckets (`Current (Not Due)`, `1-30`, `31-60`, `61-90`, `90+` days)
-- **Tax Liability:** Fiscal year output tax vs received Vendor Bill Input Tax Credit (ITC), slab-wise breakdown
+- **Tax Liability:** Fiscal year output tax (excluding undelivered sales) vs received Vendor Bill Input Tax Credit (ITC), slab-wise breakdown
 - **Asset Valuation & ROI:** Fleet capital cost, book value, accumulated depreciation (SLM/WDV), and equipment ROI %
 
 ### 💸 Expense & Revenue Tracking
@@ -76,7 +80,7 @@ Operating expenses & non-operational income with categories, payment methods, ve
 Write-off tracking, recovery workflow with payment proof attachments and accurate partial-recovery balance tracking, dedicated losses screen, customer lifetime stats integration.
 
 ### 📄 Document Center & Professional Invoicing
-Unified **Document Center** (`Sales Docs (A/R)` & `Purchase Docs (A/P)`) for Proformas, Final Invoices, Purchase Orders, and Vendor Bills with 1-tap high-DPI PDF preview, share, and attachments.  
+Unified **Document Center** (`Sales Docs (A/R)` & `Purchase Docs (A/P)`) for Proformas / Sales Orders, Final Invoices, Purchase Orders, and Vendor Bills with 1-tap high-DPI PDF preview, share, and attachments.  
 **PDF Features:** A4/57mm thermal formats, tax modes (Exclusive/Inclusive), item-wise tax slabs (CGST/SGST/GST/VAT), payment terms & due dates, business branding & optional logo, UPI/Payment QR codes, itemized breakdowns & settlement discounts/round-off, preview/share/print.
 
 ### 🔔 Smart Notifications

@@ -1,0 +1,5 @@
+v2.10.0 (build 23):
+- Added Customer Direct Sales (Sales Order -> Pending Delivery -> Deliver -> Final Sales Invoice) with stock reservation and optional Delivery Date
+- Added Rent from Supplier (Hire-In) orders with Day-0 and daily/monthly accrual, Return flow, and Hire-In PDFs
+- Added dual Rental + Sale pricing in Inventory and compact cards with clickable Out/Reserved holders
+- Fixed keyboard overflow on Order & PO screens and updated schema to DB v52
