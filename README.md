@@ -112,6 +112,7 @@ Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 
 | Charts            | `fl_chart`                     |
 | Preferences       | `shared_preferences`           |
 | Device Actions    | `url_launcher`                 |
+| Release Notes     | `flutter_markdown_plus`        |
 
 ---
 
@@ -143,4 +144,7 @@ flutter run
 ```bash
 flutter build apk --release --split-per-abi
 # Output: build/app/outputs/flutter-apk/
+
+# F-Droid / Store-managed build (disables manual GitHub/GitLab update checker)
+flutter build apk --release --dart-define=FLAVOR=fdroid
 ```

@@ -31,10 +31,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'demo_business_seeder.dart';
 
 // ========Rental Manager App========
 const String kAppVersion = '2.10.1';
+const String kBuildFlavor = String.fromEnvironment('FLAVOR', defaultValue: 'github');
+bool get kIsFdroidBuild => kBuildFlavor.toLowerCase() == 'fdroid';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
 
 void main() {
@@ -736,6 +739,9 @@ class AppUpdateService {
   }
 
   static Future<AppUpdateCheckResult> checkForUpdates() async {
+    if (kIsFdroidBuild) {
+      return const AppUpdateCheckResult(error: 'Updates are managed through F-Droid in this build.');
+    }
     final errors = <String>[];
     final results = await Future.wait([
       _checkGitHub(errors: errors),
@@ -11619,6 +11625,138 @@ class AppUI {
     );
   }
 
+  static Widget markdownBody(
+    BuildContext context,
+    String data, {
+    bool selectable = false,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final compact = AppProvider.of(context).isCompact;
+    final baseSize = compact ? 12.5 : 13.5;
+    final baseStyle = (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      fontSize: baseSize,
+      height: 1.4,
+      color: cs.onSurface,
+    );
+    final sheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
+      p: baseStyle,
+      strong: baseStyle.copyWith(fontWeight: FontWeight.w700),
+      em: baseStyle.copyWith(fontStyle: FontStyle.italic),
+      h1: baseStyle.copyWith(fontSize: baseSize + 4, fontWeight: FontWeight.w700),
+      h2: baseStyle.copyWith(fontSize: baseSize + 3, fontWeight: FontWeight.w700, color: cs.primary),
+      h3: baseStyle.copyWith(fontSize: baseSize + 1.5, fontWeight: FontWeight.w700),
+      h4: baseStyle.copyWith(fontSize: baseSize + 0.5, fontWeight: FontWeight.w700),
+      listBullet: baseStyle.copyWith(fontWeight: FontWeight.w700, color: cs.primary),
+      listIndent: 16.0,
+      blockSpacing: compact ? 6.0 : 8.0,
+      code: baseStyle.copyWith(
+        fontFamily: 'monospace',
+        fontSize: baseSize - 1,
+        backgroundColor: cs.surfaceContainerHighest,
+        color: cs.onSurface,
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      blockquoteDecoration: BoxDecoration(
+        color: cs.primaryContainer.withValues(alpha: 0.25),
+        border: Border(left: BorderSide(color: cs.primary, width: 3)),
+        borderRadius: const BorderRadius.horizontal(right: Radius.circular(6)),
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(top: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.6))),
+      ),
+      tableBorder: TableBorder.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+      a: baseStyle.copyWith(
+        color: cs.primary,
+        decoration: TextDecoration.underline,
+      ),
+    );
+    return MarkdownBody(
+      data: data,
+      selectable: selectable,
+      shrinkWrap: true,
+      styleSheet: sheet,
+      onTapLink: (_, href, __) {
+        if (href == null || href.isEmpty) return;
+        final uri = Uri.tryParse(href);
+        if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+          launchUrl(uri, mode: LaunchMode.externalApplication);
+        }
+      },
+    );
+  }
+
+  static Future<void> showUpdateAvailableDialog(
+    BuildContext context,
+    AppUpdateRelease latest, {
+    bool? isFdroid,
+  }) {
+    final fdroid = isFdroid ?? kIsFdroidBuild;
+    final preferredApk = fdroid ? null : AppUpdateService.pickPreferredApk(latest.apkAssets);
+    return showInfoDialog(
+      context,
+      title: 'Update Available: v${latest.version}',
+      icon: Icons.system_update_alt_rounded,
+      closeLabel: 'Later',
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Installed: v$kAppVersion  ->  New: v${latest.version}',
+                style: kTabularStyle.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Source: ${latest.source}',
+                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
+              ),
+              if (preferredApk != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Recommended package: ${preferredApk.name}',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ],
+              if (latest.notes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text('Release Notes:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 6),
+                markdownBody(context, latest.notes, selectable: true),
+              ],
+            ],
+          ),
+        ),
+      ),
+      extraActions: [
+        if (!fdroid)
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              await launchUrl(Uri.parse(latest.releaseUrl), mode: LaunchMode.externalApplication);
+            },
+            child: const Text('View Release'),
+          ),
+        if (preferredApk != null)
+          ElevatedButton.icon(
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: const Text('Download APK'),
+            onPressed: () async {
+              Navigator.pop(context);
+              await launchUrl(Uri.parse(preferredApk.url), mode: LaunchMode.externalApplication);
+            },
+          ),
+      ],
+    );
+  }
+
   static Future<void> showSelectionDialog<T>(
     BuildContext ctx, {
     required String title,
@@ -12137,7 +12275,7 @@ class AppUI {
                   ),
                   child: ListTile(
                     leading: const CircleAvatar(backgroundColor: Colors.purple, child: Icon(Icons.assignment_return_outlined, color: Colors.white, size: 20)),
-                    title: const Text('Rent from Supplier (Hire-In)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    title: const Text('Rent from Vendor (Hire-In)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                     subtitle: const Text('Sub-rent equipment temporarily (tracks return)', style: TextStyle(fontSize: 11.5)),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
@@ -19447,7 +19585,8 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
 
 // ========Settings Screen========
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final bool? isFdroid;
+  const SettingsScreen({super.key, this.isFdroid});
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -19586,15 +19725,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ).then((_) => AppUI.disposeAfterDialog([ctrl]));
   }
 
+  bool get _isFdroid => widget.isFdroid ?? kIsFdroidBuild;
+
   void _showPrivacyDialog() => AppUI.showInfoDialog(
     context,
     title: 'Privacy & Terms',
-    content: const SingleChildScrollView(
+    content: SingleChildScrollView(
       child: Text(
         'Offline-First & Data Handling:\n'
         '• All business records (inventory, orders, ledgers, attachments) are stored locally in SQLite on your device.\n'
         '• No cloud sync, analytics, ads, or background network activity.\n'
-        '• Internet permission is used ONLY when you manually tap "Check for Updates", making a read-only request to public GitHub/GitLab release APIs (no business data is sent).\n\n'
+        '• ${_isFdroid ? 'This F-Droid build disables in-app update checks; updates are managed directly by F-Droid.' : 'Internet permission is used ONLY when you manually tap "Check for Updates", making a read-only request to public GitHub/GitLab release APIs (no business data is sent).'}\n\n'
         'Terms & Disclaimer:\n'
         '• Open-source under GNU GPL v3.0-or-later, provided "AS IS" without warranty.\n'
         '• You are responsible for safeguarding local .zip backups and verifying tax rates/compliance with a qualified accountant/CPA.',
@@ -19644,52 +19785,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
         return;
       }
-      final preferredApk = AppUpdateService.pickPreferredApk(latest.apkAssets);
-      AppUI.showInfoDialog(
-        context,
-        title: 'Update Available: v${latest.version}',
-        icon: Icons.system_update_alt_rounded,
-        closeLabel: 'Later',
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Installed: v$kAppVersion  ->  New: v${latest.version}', style: kTabularStyle.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 4),
-              Text('Source: ${latest.source}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
-              if (preferredApk != null) ...[
-                const SizedBox(height: 8),
-                Text('Recommended package: ${preferredApk.name}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-              ],
-              if (latest.notes.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                const Text('Release Notes:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(height: 4),
-                Text(latest.notes, style: const TextStyle(fontSize: 12.5)),
-              ],
-            ],
-          ),
-        ),
-        extraActions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              await launchUrl(Uri.parse(latest.releaseUrl), mode: LaunchMode.externalApplication);
-            },
-            child: const Text('View Release'),
-          ),
-          if (preferredApk != null)
-            ElevatedButton.icon(
-              icon: const Icon(Icons.download_rounded, size: 18),
-              label: const Text('Download APK'),
-              onPressed: () async {
-                Navigator.pop(context);
-                await launchUrl(Uri.parse(preferredApk.url), mode: LaunchMode.externalApplication);
-              },
-            ),
-        ],
-      );
+      await AppUI.showUpdateAvailableDialog(context, latest);
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
     }
@@ -19798,17 +19894,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
             _hdr('ABOUT', compact),
             ListTile(leading: Icon(Icons.construction, color: Theme.of(context).colorScheme.primary), title: const Text('Rental Manager', style: TextStyle(fontWeight: FontWeight.bold)), subtitle: const Text('Version $kAppVersion  |  Database v${DatabaseHelper._dbVersion}')),
-            _tile(
-              compact: compact,
-              i: Icons.system_update_alt_rounded,
-              t: 'Check for Updates',
-              s: _checkingUpdate ? 'Checking GitHub & GitLab...' : 'Check GitHub & GitLab for new releases',
-              trail: _checkingUpdate
-                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.chevron_right, size: 20),
-              onTap: _checkingUpdate ? null : _checkForUpdates,
-            ),
-            _tile(compact: compact, i: Icons.privacy_tip_outlined, t: 'Privacy & Terms', s: 'Offline-first policy, update notice & terms', onTap: _showPrivacyDialog),
+            if (!_isFdroid)
+              _tile(
+                compact: compact,
+                i: Icons.system_update_alt_rounded,
+                t: 'Check for Updates',
+                s: _checkingUpdate ? 'Checking GitHub & GitLab...' : 'Check GitHub & GitLab for new releases',
+                trail: _checkingUpdate
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.chevron_right, size: 20),
+                onTap: _checkingUpdate ? null : _checkForUpdates,
+              ),
+            _tile(compact: compact, i: Icons.privacy_tip_outlined, t: 'Privacy & Terms', s: _isFdroid ? 'Offline-first policy & terms' : 'Offline-first policy, update notice & terms', onTap: _showPrivacyDialog),
             _tile(compact: compact, i: Icons.share, t: 'Tell a Friend', s: 'Share the app with others', onTap: () => Share.share('Check out Rental Manager, a great offline tool for tracking inventory and invoices: https://rental-manager-ab0a02.gitlab.io/')),
           ],
         ),

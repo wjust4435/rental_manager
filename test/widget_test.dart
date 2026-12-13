@@ -424,7 +424,7 @@ void main() {
 
       expect(find.text('New Vendor Order'), findsOneWidget);
       expect(find.text('Purchase Order (Buy)'), findsOneWidget);
-      expect(find.text('Rent from Supplier (Hire-In)'), findsOneWidget);
+      expect(find.text('Rent from Vendor (Hire-In)'), findsOneWidget);
     });
   });
 
@@ -735,6 +735,80 @@ void main() {
 
       expect(customSettings.expandOrderCardBreakdown, isFalse);
       expect(tester.widget<SwitchListTile>(toggleFinder).value, isFalse);
+    });
+
+    testWidgets('AppUI.showUpdateAvailableDialog renders Markdown release notes cleanly', (WidgetTester tester) async {
+      const mockRelease = AppUpdateRelease(
+        version: '2.10.2',
+        source: 'GitHub',
+        releaseUrl: 'https://github.com/wjust4435/rental_manager/releases/tag/v2.10.2',
+        notes: '''Official release for version v2.10.2. Licensed under GNU GPL v3.
+
+---
+
+**What's Changed Summary (v2.10.1 → v2.10.2)**
+
+✨ Added:
+- **Rich Markdown Notes:** Formatted headings, `inline code`, and [release links](https://example.com)
+
+> Tip: Always keep local backups safe.
+''',
+        apkAssets: [
+          (name: 'Rental_Manager_v2.10.2_arm64-v8a_Modern-Phones.apk', url: 'https://example.com/app.apk'),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () => AppUI.showUpdateAvailableDialog(context, mockRelease),
+                  child: const Text('Show Update'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Show Update'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Update Available: v2.10.2'), findsOneWidget);
+      expect(find.text('Release Notes:'), findsOneWidget);
+      // Markdown strips ** markers and renders clean text
+      expect(find.textContaining('**'), findsNothing);
+      expect(find.textContaining('Rich Markdown Notes:', findRichText: true), findsOneWidget);
+      expect(find.textContaining('inline code', findRichText: true), findsOneWidget);
+      expect(find.text('Download APK'), findsOneWidget);
+      expect(find.text('View Release'), findsOneWidget);
+    });
+
+    testWidgets('SettingsScreen hides Check for Updates on F-Droid builds', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: const SettingsScreen(isFdroid: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Privacy & Terms'),
+        300.0,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Check for Updates'), findsNothing);
+      expect(find.text('Offline-first policy & terms'), findsOneWidget);
     });
   });
 }
