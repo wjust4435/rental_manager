@@ -1,0 +1,6 @@
+v2.11.0 (build 25):
+- Migrated SQLite engine to typed Drift ORM (v53) with modular DAOs and services
+- Added grouped Bulk Payment history cards (Tap-to-Expand aware) & fixed batch date/time
+- Added 3-field A/R return deductions & searchable normalized inventory categories
+- Moved Customer PO inline & consolidated Ledger PDF, Call, Docs, Profile & Attach into menu
+- Added in-app SHA-256 APK updater (GitHub/GitLab) with F-Droid flavor separation

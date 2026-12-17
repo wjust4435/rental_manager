@@ -1,0 +1,426 @@
+//---------------------------------------------------------------------
+// Rental Manager — Drift Schema Tables (v53 Parity)
+// Copyright (C) 2026 wjust4435
+// License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+//---------------------------------------------------------------------
+
+import 'package:drift/drift.dart';
+
+/// Inventory assets & stock catalog.
+class Items extends Table {
+  @override
+  String get tableName => 'items';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get name => text()();
+  TextColumn get category =>
+      text().nullable().withDefault(const Constant('General'))();
+  IntColumn get total => integer().withDefault(const Constant(0))();
+  IntColumn get rented =>
+      integer().nullable().withDefault(const Constant(0))();
+  IntColumn get lostQty =>
+      integer().named('lostQty').nullable().withDefault(const Constant(0))();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
+  RealColumn get purchasePrice =>
+      real().named('purchasePrice').nullable().withDefault(const Constant(0.0))();
+  TextColumn get purchaseDate =>
+      text().named('purchaseDate').nullable().withDefault(const Constant(''))();
+  IntColumn get expectedLifeMonths =>
+      integer().named('expectedLifeMonths').nullable().withDefault(const Constant(0))();
+  IntColumn get supplierId => integer().named('supplierId').nullable()();
+  RealColumn get defaultTaxRate => real().named('defaultTaxRate').nullable()();
+  TextColumn get taxCode =>
+      text().named('taxCode').nullable().withDefault(const Constant(''))();
+  TextColumn get billingUnit =>
+      text().named('billingUnit').nullable().withDefault(const Constant('day'))();
+  RealColumn get defaultRentalRate =>
+      real().named('defaultRentalRate').nullable()();
+  RealColumn get defaultSalePrice =>
+      real().named('defaultSalePrice').nullable()();
+}
+
+/// Customer rental & direct sale order line items.
+class Rentals extends Table {
+  @override
+  String get tableName => 'rentals';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get itemId => integer().named('itemId').nullable()();
+  IntColumn get orderId => integer().named('orderId').nullable()();
+  IntColumn get customerId => integer().named('customerId').nullable()();
+  TextColumn get contractor => text().nullable()();
+  TextColumn get phone => text().nullable()();
+  TextColumn get phone2 => text().nullable().withDefault(const Constant(''))();
+  TextColumn get address => text().nullable()();
+  RealColumn get advanceDeposit =>
+      real().named('advanceDeposit').nullable().withDefault(const Constant(0.0))();
+  RealColumn get discount =>
+      real().nullable().withDefault(const Constant(0.0))();
+  RealColumn get roundOff =>
+      real().named('roundOff').nullable().withDefault(const Constant(0.0))();
+  RealColumn get badDebt =>
+      real().named('badDebt').nullable().withDefault(const Constant(0.0))();
+  IntColumn get qty => integer().nullable()();
+  TextColumn get checkoutDate => text().named('checkoutDate').nullable()();
+  RealColumn get rentalRate =>
+      real().named('rentalRate').nullable().withDefault(const Constant(0.0))();
+  IntColumn get returned =>
+      integer().nullable().withDefault(const Constant(0))();
+  TextColumn get returnDate => text().named('returnDate').nullable()();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
+  IntColumn get isSettled =>
+      integer().named('isSettled').nullable().withDefault(const Constant(0))();
+  TextColumn get paymentMethod =>
+      text().named('paymentMethod').nullable().withDefault(const Constant(''))();
+  RealColumn get penaltyFee =>
+      real().named('penaltyFee').nullable().withDefault(const Constant(0.0))();
+  IntColumn get damagedQty =>
+      integer().named('damagedQty').nullable().withDefault(const Constant(0))();
+  RealColumn get deduction =>
+      real().nullable().withDefault(const Constant(0.0))();
+  IntColumn get isCancelled =>
+      integer().named('isCancelled').nullable().withDefault(const Constant(0))();
+  TextColumn get invoiceNumber =>
+      text().named('invoiceNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get voidedAt =>
+      text().named('voidedAt').nullable().withDefault(const Constant(''))();
+  RealColumn get taxRate => real().named('taxRate').nullable()();
+  TextColumn get taxType =>
+      text().named('taxType').nullable().withDefault(const Constant(''))();
+  TextColumn get taxMode =>
+      text().named('taxMode').nullable().withDefault(const Constant(''))();
+  TextColumn get taxCode =>
+      text().named('taxCode').nullable().withDefault(const Constant(''))();
+  TextColumn get billingUnit =>
+      text().named('billingUnit').nullable().withDefault(const Constant('day'))();
+  TextColumn get expectedReturnDate =>
+      text().named('expectedReturnDate').nullable().withDefault(const Constant(''))();
+  TextColumn get orderType =>
+      text().named('orderType').nullable().withDefault(const Constant('rental'))();
+}
+
+/// Unified Customers & Suppliers directory.
+class Customers extends Table {
+  @override
+  String get tableName => 'customers';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get customerNumber =>
+      text().named('customerNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get name => text().nullable()();
+  TextColumn get phone => text().nullable()();
+  TextColumn get phone2 => text().nullable().withDefault(const Constant(''))();
+  TextColumn get email => text().nullable().withDefault(const Constant(''))();
+  TextColumn get address => text().nullable()();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
+  TextColumn get joinedDate =>
+      text().named('joinedDate').nullable().withDefault(const Constant(''))();
+  IntColumn get isBlacklisted =>
+      integer().named('isBlacklisted').nullable().withDefault(const Constant(0))();
+  TextColumn get partyType =>
+      text().named('partyType').nullable().withDefault(const Constant('Customer'))();
+  TextColumn get taxRegNo =>
+      text().named('taxRegNo').nullable().withDefault(const Constant(''))();
+  TextColumn get bankName =>
+      text().named('bankName').nullable().withDefault(const Constant(''))();
+  TextColumn get bankAccountName =>
+      text().named('bankAccountName').nullable().withDefault(const Constant(''))();
+  TextColumn get bankAccountNo =>
+      text().named('bankAccountNo').nullable().withDefault(const Constant(''))();
+  TextColumn get bankCode =>
+      text().named('bankCode').nullable().withDefault(const Constant(''))();
+  TextColumn get bankExtra =>
+      text().named('bankExtra').nullable().withDefault(const Constant(''))();
+  TextColumn get upiId =>
+      text().named('upiId').nullable().withDefault(const Constant(''))();
+  TextColumn get upiName =>
+      text().named('upiName').nullable().withDefault(const Constant(''))();
+  TextColumn get paymentLink =>
+      text().named('paymentLink').nullable().withDefault(const Constant(''))();
+  IntColumn get paymentTermDays =>
+      integer().named('paymentTermDays').nullable()();
+}
+
+/// Customer order headers (Proforma / Final Invoice & frozen tax snapshot).
+class Orders extends Table {
+  @override
+  String get tableName => 'orders';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get customerId => integer().named('customerId').nullable()();
+  TextColumn get customerName => text().named('customerName').nullable()();
+  TextColumn get createdDate => text().named('createdDate').nullable()();
+  TextColumn get proformaNumber =>
+      text().named('proformaNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get invoiceNumber =>
+      text().named('invoiceNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get customerRefNo =>
+      text().named('customerRefNo').nullable().withDefault(const Constant(''))();
+  TextColumn get voidedAt =>
+      text().named('voidedAt').nullable().withDefault(const Constant(''))();
+  TextColumn get taxType =>
+      text().named('taxType').nullable().withDefault(const Constant('none'))();
+  RealColumn get taxRate =>
+      real().named('taxRate').nullable().withDefault(const Constant(0.0))();
+  TextColumn get taxMode =>
+      text().named('taxMode').nullable().withDefault(const Constant('exclusive'))();
+  TextColumn get taxRegNo =>
+      text().named('taxRegNo').nullable().withDefault(const Constant(''))();
+  IntColumn get paymentTermDays =>
+      integer().named('paymentTermDays').nullable()();
+  TextColumn get dueDate =>
+      text().named('dueDate').nullable().withDefault(const Constant(''))();
+  TextColumn get orderType =>
+      text().named('orderType').nullable().withDefault(const Constant('rental'))();
+}
+
+/// Customer (A/R) payment & bad-debt recovery logs.
+class PaymentLogs extends Table {
+  @override
+  String get tableName => 'payment_logs';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get orderId => integer().named('orderId').nullable()();
+  IntColumn get fallbackRentalId =>
+      integer().named('fallbackRentalId').nullable()();
+  RealColumn get amount => real()();
+  TextColumn get method => text().nullable().withDefault(const Constant(''))();
+  TextColumn get paidAt =>
+      text().named('paidAt').nullable().withDefault(const Constant(''))();
+  IntColumn get isCleared =>
+      integer().named('isCleared').nullable().withDefault(const Constant(0))();
+  TextColumn get batchId =>
+      text().named('batchId').nullable().withDefault(const Constant(''))();
+  TextColumn get referenceNo =>
+      text().named('referenceNo').nullable().withDefault(const Constant(''))();
+  RealColumn get discount =>
+      real().nullable().withDefault(const Constant(0.0))();
+  RealColumn get roundOff =>
+      real().named('roundOff').nullable().withDefault(const Constant(0.0))();
+  IntColumn get isRecovery =>
+      integer().named('isRecovery').nullable().withDefault(const Constant(0))();
+}
+
+/// Vendor (A/P) payment logs linked to purchase_orders.
+class VendorPaymentLogs extends Table {
+  @override
+  String get tableName => 'vendor_payment_logs';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get poId => integer().named('poId')();
+  RealColumn get amount => real()();
+  TextColumn get method => text()();
+  TextColumn get paidAt => text().named('paidAt')();
+  TextColumn get batchId =>
+      text().named('batchId').nullable().withDefault(const Constant(''))();
+  TextColumn get referenceNo =>
+      text().named('referenceNo').nullable().withDefault(const Constant(''))();
+  RealColumn get discount =>
+      real().nullable().withDefault(const Constant(0.0))();
+  RealColumn get roundOff =>
+      real().named('roundOff').nullable().withDefault(const Constant(0.0))();
+}
+
+/// Company profile, tax config, currency & payment details (singleton id = 1).
+class BusinessInfos extends Table {
+  @override
+  String get tableName => 'business_info';
+
+  @override
+  Set<Column> get primaryKey => {id};
+
+  IntColumn get id => integer()();
+  TextColumn get name => text().nullable().withDefault(const Constant(''))();
+  TextColumn get phone => text().nullable().withDefault(const Constant(''))();
+  TextColumn get phone2 => text().nullable().withDefault(const Constant(''))();
+  TextColumn get email => text().nullable().withDefault(const Constant(''))();
+  TextColumn get address => text().nullable().withDefault(const Constant(''))();
+  TextColumn get upiId =>
+      text().named('upiId').nullable().withDefault(const Constant(''))();
+  TextColumn get upiName =>
+      text().named('upiName').nullable().withDefault(const Constant(''))();
+  TextColumn get taxProfile =>
+      text().named('taxProfile').nullable().withDefault(const Constant('No Tax'))();
+  TextColumn get taxType =>
+      text().named('taxType').nullable().withDefault(const Constant('none'))();
+  RealColumn get taxRate =>
+      real().named('taxRate').nullable().withDefault(const Constant(0.0))();
+  TextColumn get taxMode =>
+      text().named('taxMode').nullable().withDefault(const Constant('exclusive'))();
+  TextColumn get taxRegNo =>
+      text().named('taxRegNo').nullable().withDefault(const Constant(''))();
+  IntColumn get fyStartMonth =>
+      integer().named('fyStartMonth').nullable().withDefault(const Constant(4))();
+  TextColumn get logoPath =>
+      text().named('logoPath').nullable().withDefault(const Constant(''))();
+  TextColumn get countryCode =>
+      text().named('countryCode').nullable().withDefault(const Constant('IN'))();
+  TextColumn get currencySymbol =>
+      text().named('currencySymbol').nullable().withDefault(const Constant('\u20B9'))();
+  TextColumn get bankName =>
+      text().named('bankName').nullable().withDefault(const Constant(''))();
+  TextColumn get bankAccountName =>
+      text().named('bankAccountName').nullable().withDefault(const Constant(''))();
+  TextColumn get bankAccountNo =>
+      text().named('bankAccountNo').nullable().withDefault(const Constant(''))();
+  TextColumn get bankCode =>
+      text().named('bankCode').nullable().withDefault(const Constant(''))();
+  TextColumn get bankExtra =>
+      text().named('bankExtra').nullable().withDefault(const Constant(''))();
+  TextColumn get paymentLink =>
+      text().named('paymentLink').nullable().withDefault(const Constant(''))();
+}
+
+/// Auto-increment document numbering sequences (INV, PRO, PO, BILL, CUST, VEND).
+class Sequences extends Table {
+  @override
+  String get tableName => 'sequences';
+
+  @override
+  Set<Column> get primaryKey => {seqKey};
+
+  TextColumn get seqKey => text().named('seqKey')();
+  IntColumn get seqValue => integer().named('seqValue').nullable()();
+}
+
+/// General expense & non-operational revenue ledger.
+class Expenses extends Table {
+  @override
+  String get tableName => 'expenses';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get date => text()();
+  TextColumn get category => text()();
+  RealColumn get amount => real()();
+  TextColumn get paymentMethod => text().named('paymentMethod').nullable()();
+  TextColumn get vendor => text().nullable()();
+  TextColumn get receiptPath => text().named('receiptPath').nullable()();
+  TextColumn get notes => text().nullable()();
+  TextColumn get type =>
+      text().nullable().withDefault(const Constant('Expense'))();
+}
+
+/// Legacy suppliers table (kept for migration compatibility).
+class Suppliers extends Table {
+  @override
+  String get tableName => 'suppliers';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get vendorNumber =>
+      text().named('vendorNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get name => text()();
+  TextColumn get phone => text().nullable()();
+  TextColumn get email => text().nullable()();
+  TextColumn get address => text().nullable()();
+  TextColumn get taxRegNo => text().named('taxRegNo').nullable()();
+  TextColumn get notes => text().nullable()();
+  TextColumn get joinedDate => text().named('joinedDate').nullable()();
+}
+
+/// Vendor Purchase Orders, Vendor Bills, and Hire-In (Vendor Rental) orders.
+class PurchaseOrders extends Table {
+  @override
+  String get tableName => 'purchase_orders';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get supplierId => integer().named('supplierId').nullable()();
+  TextColumn get poNumber => text().named('poNumber').nullable()();
+  TextColumn get billNumber =>
+      text().named('billNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get orderDate => text().named('orderDate').nullable()();
+  TextColumn get receivedDate =>
+      text().named('receivedDate').nullable().withDefault(const Constant(''))();
+  TextColumn get expectedDeliveryDate =>
+      text().named('expectedDeliveryDate').nullable().withDefault(const Constant(''))();
+  IntColumn get isReceived =>
+      integer().named('isReceived').nullable().withDefault(const Constant(1))();
+  RealColumn get subtotal =>
+      real().nullable().withDefault(const Constant(0.0))();
+  RealColumn get taxAmount =>
+      real().named('taxAmount').nullable().withDefault(const Constant(0.0))();
+  RealColumn get discount =>
+      real().nullable().withDefault(const Constant(0.0))();
+  RealColumn get penaltyFee =>
+      real().named('penaltyFee').nullable().withDefault(const Constant(0.0))();
+  RealColumn get grandTotal =>
+      real().named('grandTotal').nullable().withDefault(const Constant(0.0))();
+  RealColumn get roundOff =>
+      real().named('roundOff').nullable().withDefault(const Constant(0.0))();
+  RealColumn get amountPaid =>
+      real().named('amountPaid').nullable().withDefault(const Constant(0.0))();
+  TextColumn get notes => text().nullable()();
+  IntColumn get isCancelled =>
+      integer().named('isCancelled').nullable().withDefault(const Constant(0))();
+  TextColumn get taxType =>
+      text().named('taxType').nullable().withDefault(const Constant('none'))();
+  TextColumn get taxMode =>
+      text().named('taxMode').nullable().withDefault(const Constant('exclusive'))();
+  IntColumn get paymentTermDays =>
+      integer().named('paymentTermDays').nullable()();
+  TextColumn get dueDate =>
+      text().named('dueDate').nullable().withDefault(const Constant(''))();
+  TextColumn get orderType =>
+      text().named('orderType').nullable().withDefault(const Constant('purchase'))();
+}
+
+/// Line items belonging to purchase_orders.
+class PurchaseOrderItems extends Table {
+  @override
+  String get tableName => 'purchase_order_items';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get poId => integer().named('poId').nullable()();
+  IntColumn get itemId => integer().named('itemId').nullable()();
+  IntColumn get qty => integer().nullable()();
+  IntColumn get receivedQty =>
+      integer().named('receivedQty').nullable().withDefault(const Constant(0))();
+  IntColumn get damagedQty =>
+      integer().named('damagedQty').nullable().withDefault(const Constant(0))();
+  RealColumn get unitCost => real().named('unitCost').nullable()();
+  RealColumn get lineTotal => real().named('lineTotal').nullable()();
+  RealColumn get taxRate =>
+      real().named('taxRate').nullable().withDefault(const Constant(0.0))();
+  RealColumn get taxAmount =>
+      real().named('taxAmount').nullable().withDefault(const Constant(0.0))();
+  TextColumn get taxCode =>
+      text().named('taxCode').nullable().withDefault(const Constant(''))();
+  TextColumn get receivedDate =>
+      text().named('receivedDate').nullable().withDefault(const Constant(''))();
+  TextColumn get billingUnit =>
+      text().named('billingUnit').nullable().withDefault(const Constant('day'))();
+}
+
+/// SHA-256 verified file attachments linked to orders, POs, parties, items, expenses.
+class Attachments extends Table {
+  @override
+  String get tableName => 'attachments';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get entityType => text().named('entityType')();
+  IntColumn get entityId => integer().named('entityId')();
+  TextColumn get attachmentUuid => text().named('attachmentUuid')();
+  TextColumn get storedRelPath => text().named('storedRelPath')();
+  TextColumn get originalName => text().named('originalName')();
+  TextColumn get mimeType =>
+      text().named('mimeType').nullable().withDefault(const Constant(''))();
+  IntColumn get byteSize =>
+      integer().named('byteSize').nullable().withDefault(const Constant(0))();
+  TextColumn get sha256 =>
+      text().nullable().withDefault(const Constant(''))();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
+  TextColumn get createdAt => text().named('createdAt')();
+}
+
+/// Asset repairs & OPEX maintenance history linked to items.
+class MaintenanceLogs extends Table {
+  @override
+  String get tableName => 'maintenance_logs';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get itemId => integer()
+      .named('itemId')
+      .references(Items, #id, onDelete: KeyAction.cascade)();
+  TextColumn get description => text()();
+  RealColumn get cost => real()();
+  TextColumn get logDate => text().named('logDate')();
+}

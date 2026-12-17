@@ -1,4 +1,5 @@
-﻿import java.util.Properties
+﻿import java.util.Base64
+import java.util.Properties
 import java.io.FileInputStream
 
 plugins {
@@ -94,4 +95,30 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+}
+
+// Include REQUEST_INSTALL_PACKAGES only for non-F-Droid builds (--dart-define=FLAVOR=fdroid omits it)
+val dartDefinesRaw = project.findProperty("dart-defines")?.toString() ?: ""
+val decodedDartDefines = dartDefinesRaw.split(",")
+    .filter { it.isNotBlank() }
+    .mapNotNull { encoded ->
+        runCatching {
+            String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)
+        }.getOrNull()
+    }
+val isFdroidFlavor = decodedDartDefines.any { it.equals("FLAVOR=fdroid", ignoreCase = true) } ||
+    project.findProperty("fdroid")?.toString()?.toBoolean() == true
+
+androidComponents {
+    onVariants { variant ->
+        if (!isFdroidFlavor) {
+            variant.sources.manifests.addStaticManifestFile("src/updater/AndroidManifest.xml")
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.endsWith("MainManifest") || name.endsWith("Manifest")) {
+        inputs.property("isFdroidFlavor", isFdroidFlavor)
+    }
 }

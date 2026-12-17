@@ -1,7 +1,7 @@
 name: rental_manager
 description: Offline rental and inventory manager for any item type
 publish_to: none
-version: 2.10.1+24
+version: 2.11.0+25
 
 # ---------------------------------------------------------------------------
 # License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
@@ -17,7 +17,6 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   intl: ^0.20.2
-  sqflite: ^2.3.3
   path_provider: ^2.1.4
   file_picker: ^8.1.2
   pdf: ^3.11.1
@@ -31,15 +30,28 @@ dependencies:
   crypto: ^3.0.6
   image: ^4.8.0
   flutter_markdown_plus: ^1.1.0
+  drift: 2.34.0
+  sqlite3: ^3.5.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  drift_dev: 2.34.0
+  build_runner: ^2.15.1
 
 dependency_overrides:
   # pdf 3.12.0 caps archive <4.1.0 (4.0.9), while image >=4.11.0 calls ZLibDecoder.decodeLazy (missing in archive 4.0.9)
   image: 4.8.0
+
+# F-Droid offline build configuration (SQLite 3.55.0 public-domain amalgamation is bundled in third_party/sqlite/):
+# Because Windows host tests (`flutter test`) require MSVC when compiling C hooks on host,
+# F-Droid builds can uncomment the block below in prebuild (or enable globally when a host C compiler is present):
+# hooks:
+#   user_defines:
+#     sqlite3:
+#       source: source
+#       path: third_party/sqlite/sqlite3.c
 
 flutter:
   uses-material-design: true

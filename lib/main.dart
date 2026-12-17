@@ -1,4 +1,4 @@
-﻿//---------------------------------------------------------------------
+//---------------------------------------------------------------------
 // Rental Manager
 // Copyright (C) 2026 wjust4435
 // License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
@@ -11,14 +11,12 @@
 // ========Imports========
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,14 +26,18 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
-import 'package:image/image.dart' as img;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'demo_business_seeder.dart';
+import 'database/database_helper.dart';
+
+export 'database/app_database.dart';
+export 'database/database_helper.dart';
+export 'services/backup_service.dart';
+export 'services/pdf_service.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '2.10.1';
+const String kAppVersion = '2.11.0';
 const String kBuildFlavor = String.fromEnvironment('FLAVOR', defaultValue: 'github');
 bool get kIsFdroidBuild => kBuildFlavor.toLowerCase() == 'fdroid';
 const TextStyle kTabularStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
@@ -539,18 +541,28 @@ class AppFontManager {
 }
 
 // ========Update Checker (GitHub & GitLab)========
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+  @override
+  void add(Digest data) => value = data;
+  @override
+  void close() {}
+}
+
 class AppUpdateRelease {
   final String version;
   final String source;
   final String releaseUrl;
   final String notes;
   final List<({String name, String url})> apkAssets;
+  final Map<String, String> assetSha256s;
   const AppUpdateRelease({
     required this.version,
     required this.source,
     required this.releaseUrl,
     required this.notes,
     required this.apkAssets,
+    this.assetSha256s = const {},
   });
 }
 
@@ -624,12 +636,20 @@ class AppUpdateService {
       final tag = rel['tag_name'].toString();
       final assetsRaw = rel['assets'] as List<dynamic>? ?? const [];
       final apks = <({String name, String url})>[];
+      final shaMap = <String, String>{};
       for (final a in assetsRaw) {
         if (a is Map<String, dynamic>) {
           final name = a['name']?.toString() ?? '';
           final url = a['browser_download_url']?.toString() ?? '';
           if (name.toLowerCase().endsWith('.apk') && url.isNotEmpty) {
             apks.add((name: name, url: url));
+            final digest = a['digest']?.toString() ?? '';
+            if (digest.toLowerCase().startsWith('sha256:')) {
+              final hex = digest.substring(7).trim().toLowerCase();
+              if (RegExp(r'^[a-f0-9]{64}$').hasMatch(hex)) {
+                shaMap[name] = hex;
+              }
+            }
           }
         }
       }
@@ -639,6 +659,7 @@ class AppUpdateService {
         releaseUrl: rel['html_url']?.toString() ?? githubReleasesWeb,
         notes: (rel['body']?.toString() ?? '').trim(),
         apkAssets: apks,
+        assetSha256s: shaMap,
       );
     }
     final tagsRes = await _fetchJson(githubTagsApi);
@@ -712,8 +733,37 @@ class AppUpdateService {
     return null;
   }
 
-  static ({String name, String url})? pickPreferredApk(List<({String name, String url})> apks) {
+  static const _updaterChannel = MethodChannel('com.wjust4435.rental_manager/updater');
+  static List<String> _cachedSupportedAbis = const [];
+
+  static Future<List<String>> getSupportedAbis() async {
+    if (!Platform.isAndroid) return const [];
+    if (_cachedSupportedAbis.isNotEmpty) return _cachedSupportedAbis;
+    try {
+      final abis = await _updaterChannel.invokeMethod<List<dynamic>>('getSupportedAbis');
+      _cachedSupportedAbis = abis?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ?? const [];
+      return _cachedSupportedAbis;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static ({String name, String url})? pickPreferredApk(
+    List<({String name, String url})> apks, {
+    List<String>? supportedAbis,
+  }) {
     if (apks.isEmpty) return null;
+    final abis = (supportedAbis != null && supportedAbis.isNotEmpty)
+        ? supportedAbis
+        : _cachedSupportedAbis;
+    for (final abi in abis) {
+      final target = abi.trim().toLowerCase();
+      if (target.isEmpty) continue;
+      for (final a in apks) {
+        final haystack = '${a.name} ${a.url}'.toLowerCase();
+        if (haystack.contains(target)) return a;
+      }
+    }
     final ver = Platform.version.toLowerCase();
     String preferredAbi = '';
     if (ver.contains('arm64')) {
@@ -738,16 +788,172 @@ class AppUpdateService {
     return apks.first;
   }
 
+  static String? resolveExpectedSha256(AppUpdateRelease release, String fileName) {
+    final direct = release.assetSha256s[fileName];
+    if (direct != null && direct.isNotEmpty) return direct;
+    if (release.notes.isEmpty) return null;
+    final hex64RegExp = RegExp(r'\b[a-fA-F0-9]{64}\b');
+    final lowerName = fileName.toLowerCase();
+    for (final line in release.notes.split('\n')) {
+      final lineLower = line.toLowerCase();
+      if (lineLower.contains(lowerName)) {
+        final match = hex64RegExp.firstMatch(line);
+        if (match != null) return match.group(0)?.toLowerCase();
+      }
+    }
+    for (final line in release.notes.split('\n')) {
+      final lineLower = line.toLowerCase();
+      if (lineLower.contains('sha256') || lineLower.contains('sha-256')) {
+        final match = hex64RegExp.firstMatch(line);
+        if (match != null) return match.group(0)?.toLowerCase();
+      }
+    }
+    return null;
+  }
+
+  static String sanitizeApkFileName(String rawName) {
+    final base = rawName.split(RegExp(r'[/\\]')).last.replaceAll('..', '');
+    final cleaned = base.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    if (cleaned.isEmpty) return 'rental_manager_update.apk';
+    return cleaned.toLowerCase().endsWith('.apk') ? cleaned : '$cleaned.apk';
+  }
+
+  static Future<void> downloadAndInstallApk({
+    required String url,
+    required String fileName,
+    required String? expectedSha256,
+    required void Function(int received, int total, double speedMBs, double progress) onProgress,
+    required void Function(String status) onStatus,
+    required bool Function() isCancelled,
+  }) async {
+    if (kIsFdroidBuild) {
+      throw UnsupportedError('Self-updating is disabled in F-Droid builds. Please update via F-Droid.');
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme.toLowerCase() != 'https') {
+      throw Exception('Update download must use a valid HTTPS URL.');
+    }
+
+    final safeName = sanitizeApkFileName(fileName);
+    final tempDir = await getTemporaryDirectory();
+    final updatesDir = Directory('${tempDir.path}${Platform.pathSeparator}updates');
+    if (!await updatesDir.exists()) {
+      await updatesDir.create(recursive: true);
+    } else {
+      await for (final entity in updatesDir.list()) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.apk')) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    }
+    final saveFile = File('${updatesDir.path}${Platform.pathSeparator}$safeName');
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    IOSink? sink;
+    final digestSink = _DigestSink();
+    final hasher = sha256.startChunkedConversion(digestSink);
+    List<int>? firstBytes;
+
+    try {
+      onStatus('Connecting to server...');
+      final request = await client.getUrl(uri);
+      request.headers.set(HttpHeaders.userAgentHeader, 'RentalManager/$kAppVersion');
+      request.followRedirects = true;
+      final response = await request.close().timeout(const Duration(seconds: 25));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Server returned HTTP ${response.statusCode}');
+      }
+
+      final contentLength = response.contentLength;
+      onStatus('Downloading update package...');
+      sink = saveFile.openWrite();
+      int received = 0;
+      final stopwatch = Stopwatch()..start();
+
+      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+        if (isCancelled()) {
+          throw Exception('Download cancelled by user.');
+        }
+        if (firstBytes == null && chunk.isNotEmpty) {
+          firstBytes = chunk.take(4).toList();
+        } else if (firstBytes != null && firstBytes.length < 4 && chunk.isNotEmpty) {
+          firstBytes.addAll(chunk.take(4 - firstBytes.length));
+        }
+        sink.add(chunk);
+        hasher.add(chunk);
+        received += chunk.length;
+        final elapsedSec = stopwatch.elapsedMilliseconds / 1000.0;
+        final speedMBs = elapsedSec > 0 ? (received / (1024 * 1024)) / elapsedSec : 0.0;
+        final progress = contentLength > 0 ? (received / contentLength).clamp(0.0, 1.0) : 0.0;
+        onProgress(received, contentLength, speedMBs, progress);
+      }
+
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      hasher.close();
+
+      if (isCancelled()) {
+        throw Exception('Download cancelled by user.');
+      }
+      if (received <= 0 ||
+          firstBytes == null ||
+          firstBytes.length < 4 ||
+          firstBytes[0] != 0x50 ||
+          firstBytes[1] != 0x4B ||
+          firstBytes[2] != 0x03 ||
+          firstBytes[3] != 0x04) {
+        throw Exception('Downloaded file is not a valid APK package.');
+      }
+
+      if (expectedSha256 != null && expectedSha256.trim().isNotEmpty) {
+        onStatus('Verifying SHA-256 checksum...');
+        final computedHash = digestSink.value?.toString().toLowerCase() ?? '';
+        final cleanExpected = expectedSha256.trim().toLowerCase();
+        if (computedHash != cleanExpected) {
+          throw Exception('SHA-256 verification failed!\nExpected: $cleanExpected\nComputed: $computedHash');
+        }
+      }
+
+      onStatus('Opening Android package installer...');
+      if (!Platform.isAndroid) {
+        throw UnsupportedError('Automatic APK installation is only supported on Android devices.');
+      }
+
+      final installed = await _updaterChannel.invokeMethod<bool>('installApk', {
+        'filePath': saveFile.path,
+      });
+      if (installed != true) {
+        throw Exception('Failed to launch Android package installer.');
+      }
+    } catch (e) {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await saveFile.exists()) await saveFile.delete();
+      } catch (_) {}
+      rethrow;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   static Future<AppUpdateCheckResult> checkForUpdates() async {
     if (kIsFdroidBuild) {
-      return const AppUpdateCheckResult(error: 'Updates are managed through F-Droid in this build.');
+      return const AppUpdateCheckResult(
+        error: 'This F-Droid build disables in-app updates. Please update Rental Manager from the F-Droid app.',
+      );
     }
     final errors = <String>[];
     final results = await Future.wait([
       _checkGitHub(errors: errors),
       _checkGitLab(errors: errors),
+      getSupportedAbis(),
     ]);
-    final candidates = results.whereType<AppUpdateRelease>().toList();
+    final candidates = results.take(2).whereType<AppUpdateRelease>().toList();
     if (candidates.isEmpty) {
       if (errors.isNotEmpty) {
         return AppUpdateCheckResult(error: 'Update check failed (${errors.join(' · ')}).');
@@ -838,17 +1044,9 @@ class NotificationService {
   }
 
   static Future<void> _checkOverdue(int days) async {
-    final db = await DatabaseHelper.getDatabase();
-    final cutoff = DatabaseHelper.isoDate(DateTime.now().subtract(Duration(days: days)));
-    final rentalRows = await db.rawQuery(
-      "SELECT COUNT(*) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0 AND ((COALESCE(expectedReturnDate, '') != '' AND date(expectedReturnDate) < date('now', 'localtime')) OR (COALESCE(expectedReturnDate, '') = '' AND checkoutDate <= ?))",
-      [cutoff],
-    );
-    final poRows = await db.rawQuery(
-      "SELECT COUNT(*) as c FROM purchase_orders WHERE COALESCE(isReceived, 0) = 0 AND COALESCE(isCancelled, 0) = 0 AND COALESCE(expectedDeliveryDate, '') != '' AND date(expectedDeliveryDate) < date('now', 'localtime')",
-    );
-    final rentalCount = rentalRows.first['c'] as int? ?? 0;
-    final poCount = poRows.first['c'] as int? ?? 0;
+    final counts = await DatabaseHelper.getOverdueNotificationCounts(days);
+    final rentalCount = counts.rentalCount;
+    final poCount = counts.poCount;
     if (rentalCount == 0 && poCount == 0) return;
 
     final String title;
@@ -950,5710 +1148,7 @@ class NotificationService {
 // =============================
 // II. BUSINESS LOGIC LAYER (DATA + MODELS + UTILS)
 // =============================
-
-// ========Database Helper========
-class DatabaseHelper {
-  static const int _dbVersion = 52;
-  static Database? _db;
-  static Future<Database>? _dbFuture;
-  static String _activeDbFile = 'rental_manager_v1.db';
-
-  static double poBalance(Map<String, dynamic> po) {
-    final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-    if (isCancelled) {
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      return -ap;
-    }
-    final eff = effectivePOFinancials(po);
-    return eff.balance;
-  }
-
-  static List<Map<String, dynamic>> parsePoItemsSummary(Map<String, dynamic> po) {
-    final isReceived = (po['isReceived'] as int? ?? 1) == 1;
-    final itemsSummary = po['itemsSummary'] as String? ?? '';
-    final List<Map<String, dynamic>> parsedItems = [];
-    if (itemsSummary.isEmpty) return parsedItems;
-    for (final line in itemsSummary.split('^')) {
-      final parts = line.split('|');
-      if (parts.length < 4) continue;
-      final qty = int.tryParse(parts[1]) ?? 0;
-      final recQty = parts.length >= 8 ? (int.tryParse(parts[7]) ?? (isReceived ? qty : 0)) : (isReceived ? qty : 0);
-      parsedItems.add({
-        'id': parts.length >= 9 ? (int.tryParse(parts[8]) ?? 0) : 0,
-        'itemId': parts.length >= 10 ? (int.tryParse(parts[9]) ?? 0) : 0,
-        'itemName': parts[0],
-        'qty': qty,
-        'receivedQty': recQty,
-        'damagedQty': parts.length >= 11 ? (int.tryParse(parts[10]) ?? 0) : 0,
-        'unitCost': double.tryParse(parts[2]) ?? 0.0,
-        'lineTotal': double.tryParse(parts[3]) ?? 0.0,
-        'taxRate': parts.length >= 5 ? (double.tryParse(parts[4]) ?? 0.0) : 0.0,
-        'taxAmount': parts.length >= 6 ? (double.tryParse(parts[5]) ?? 0.0) : 0.0,
-        'taxCode': parts.length >= 7 ? parts[6] : '',
-        'receivedDate': parts.length >= 12 ? parts[11].trim() : '',
-        'billingUnit': parts.length >= 13 && parts[12].trim() == 'month' ? 'month' : 'day',
-      });
-    }
-    parsedItems.sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
-    return parsedItems;
-  }
-
-  static ({
-    bool isRental,
-    bool isDayZero,
-    int dayCount,
-    double subtotal,
-    double taxAmount,
-    double grandTotal,
-    double balance,
-  }) effectivePOFinancials(Map<String, dynamic> po, {List<Map<String, dynamic>>? explicitItems}) {
-    final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-    final isReceived = (po['isReceived'] as int? ?? 1) == 1;
-    final isRental = (po['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
-    final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-    final ro = isCancelled ? 0.0 : ((po['roundOff'] as num?)?.toDouble() ?? 0.0);
-
-    if (isCancelled) {
-      return (
-        isRental: isRental,
-        isDayZero: false,
-        dayCount: 0,
-        subtotal: 0.0,
-        taxAmount: 0.0,
-        grandTotal: 0.0,
-        balance: -ap,
-      );
-    }
-
-    if (!isRental || isReceived) {
-      final sub = (po['subtotal'] as num?)?.toDouble() ?? 0.0;
-      final tax = (po['taxAmount'] as num?)?.toDouble() ?? 0.0;
-      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      return (
-        isRental: isRental,
-        isDayZero: false,
-        dayCount: isRental
-            ? RentalUtils.calculateChargeDays(po['orderDate'] as String?, po['receivedDate'] as String?, 1)
-            : 0,
-        subtotal: sub,
-        taxAmount: tax,
-        grandTotal: gt,
-        balance: (gt + ro) - ap,
-      );
-    }
-
-    final orderDateStr = po['orderDate'] as String? ?? '';
-    final orderDt = DateTime.tryParse(orderDateStr);
-    final nowDt = DateTime.now();
-    final pureToday = DateTime(nowDt.year, nowDt.month, nowDt.day);
-    final pureOrder = orderDt != null ? DateTime(orderDt.year, orderDt.month, orderDt.day) : pureToday;
-    final isDayZero = !pureToday.isAfter(pureOrder);
-    final dayCount = isDayZero ? 0 : RentalUtils.calculateChargeDays(orderDateStr, null, 0);
-
-    final items = explicitItems ?? parsePoItemsSummary(po);
-    if (items.isEmpty) {
-      final sub = (po['subtotal'] as num?)?.toDouble() ?? 0.0;
-      final tax = (po['taxAmount'] as num?)?.toDouble() ?? 0.0;
-      final gt = (po['grandTotal'] as num?)?.toDouble() ?? 0.0;
-      return (
-        isRental: true,
-        isDayZero: isDayZero,
-        dayCount: dayCount,
-        subtotal: isDayZero ? 0.0 : sub,
-        taxAmount: isDayZero ? 0.0 : tax,
-        grandTotal: isDayZero ? 0.0 : gt,
-        balance: ((isDayZero ? 0.0 : gt) + ro) - ap,
-      );
-    }
-
-    if (isDayZero) {
-      return (
-        isRental: true,
-        isDayZero: true,
-        dayCount: 0,
-        subtotal: 0.0,
-        taxAmount: 0.0,
-        grandTotal: 0.0,
-        balance: ro - ap,
-      );
-    }
-
-    final taxMode = (po['taxMode'] as String? ?? 'exclusive').toLowerCase();
-    final discount = (po['discount'] as num?)?.toDouble() ?? 0.0;
-    final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-    double sub = 0.0;
-    double tax = 0.0;
-    double preDiscGrand = 0.0;
-
-    for (final it in items) {
-      final qty = (it['qty'] as num?)?.toInt() ?? 0;
-      final rate = (it['unitCost'] as num?)?.toDouble() ?? 0.0;
-      final unit = ((it['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
-      final tRate = (it['taxRate'] as num?)?.toDouble() ?? 0.0;
-      final lineRaw = RentalUtils.calculateLineRent({
-        'qty': qty,
-        'rentalRate': rate,
-        'billingUnit': unit,
-        'checkoutDate': orderDateStr,
-        'returnDate': null,
-        'returned': 0,
-      });
-      if (tRate <= 0) {
-        sub += lineRaw;
-        preDiscGrand += lineRaw;
-      } else if (taxMode == 'inclusive') {
-        final base = lineRaw / (1.0 + tRate / 100.0);
-        sub += base;
-        tax += (lineRaw - base);
-        preDiscGrand += lineRaw;
-      } else {
-        final t = lineRaw * (tRate / 100.0);
-        sub += lineRaw;
-        tax += t;
-        preDiscGrand += lineRaw + t;
-      }
-    }
-
-    final gt = (preDiscGrand + penalty - discount).clamp(0.0, double.infinity);
-    return (
-      isRental: true,
-      isDayZero: false,
-      dayCount: dayCount,
-      subtotal: sub,
-      taxAmount: tax,
-      grandTotal: gt,
-      balance: (gt + ro) - ap,
-    );
-  }
-
-  // Financial Reversal Logic for Procurement & Vendor Rentals
-  static Future<void> cancelPurchaseOrder(int poId) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      final po = (await txn.query('purchase_orders', where: 'id = ?', whereArgs: [poId])).firstOrNull;
-      if (po != null && (po['isCancelled'] as int? ?? 0) == 0) {
-        final isVendorRental = (po['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
-        final isReceived = (po['isReceived'] as int? ?? 1) == 1;
-        if (!isVendorRental) {
-          final items = await txn.query('purchase_order_items', where: 'poId = ?', whereArgs: [poId]);
-          for (var item in items) {
-            final qty = item['qty'] as int? ?? 0;
-            final rec = item['receivedQty'] as int? ?? 0;
-            final dmg = item['damagedQty'] as int? ?? 0;
-            final effectiveReceived = (isReceived && rec == 0 && dmg == 0) ? qty : rec;
-            if (effectiveReceived > 0) {
-              final itemRow = (await txn.rawQuery(
-                'SELECT total, rented, COALESCE(lostQty, 0) as lostQty, name FROM items WHERE id = ?',
-                [item['itemId']],
-              )).firstOrNull;
-              if (itemRow != null) {
-                final total = itemRow['total'] as int? ?? 0;
-                final rented = itemRow['rented'] as int? ?? 0;
-                final lostQty = itemRow['lostQty'] as int? ?? 0;
-                final itemName = itemRow['name'] as String? ?? 'Item #${item['itemId']}';
-                if (total - effectiveReceived < rented + lostQty) {
-                  throw Exception(
-                    'Cannot cancel PO: reversing $effectiveReceived unit(s) of "$itemName" would drop serviceable stock below $rented currently rented unit(s).',
-                  );
-                }
-              }
-              await txn.rawUpdate('UPDATE items SET total = MAX(0, total - ?) WHERE id = ?', [effectiveReceived, item['itemId']]);
-            }
-          }
-        }
-        await txn.update('purchase_orders', {'isCancelled': 1}, where: 'id = ?', whereArgs: [poId]);
-      }
-    });
-  }
-
-  static Future<void> _ensureVendorPaymentLogsTableExists(dynamic db) async {
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS vendor_payment_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        poId INTEGER NOT NULL,
-        amount REAL NOT NULL,
-        method TEXT NOT NULL,
-        paidAt TEXT NOT NULL,
-        batchId TEXT DEFAULT '',
-        referenceNo TEXT DEFAULT '',
-        discount REAL DEFAULT 0,
-        roundOff REAL DEFAULT 0
-      )
-    ''');
-  }
-
-  static Future<List<Map<String, dynamic>>> getVendorPaymentHistory({String? poNumber, int? poId}) async {
-    final db = await getDatabase();
-    await _ensureVendorPaymentLogsTableExists(db);
-
-    String where = '';
-    List<dynamic> args = [];
-    if (poNumber != null && poNumber.isNotEmpty) {
-      where = 'WHERE po.poNumber = ?';
-      args.add(poNumber);
-    } else if (poId != null) {
-      where = 'WHERE po.id = ?';
-      args.add(poId);
-    }
-
-    return await db.rawQuery('''
-          SELECT v.*, po.poNumber, COALESCE(po.billNumber, '') as billNumber, po.isCancelled, c.name as supplierName,
-                 (SELECT MIN(id) FROM vendor_payment_logs v2 WHERE v2.poId = v.poId) AS firstLogId
-          FROM vendor_payment_logs v
-          JOIN purchase_orders po ON v.poId = po.id
-          LEFT JOIN customers c ON po.supplierId = c.id
-          $where
-          ORDER BY v.paidAt DESC, v.id DESC
-        ''', args);
-  }
-
-  static Future<String> getActiveDbFile() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
-  }
-
-  static Future<void> loadOrResetDemoBusiness({bool reset = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    await closeDatabase();
-    final dir = await getApplicationDocumentsDirectory();
-    final demoFile = File('${dir.path}/${DemoBusinessSeeder.dbFileName}');
-    final mediaDir = await getBusinessMediaDir(DemoBusinessSeeder.dbFileName);
-
-    if (reset) {
-      for (final suffix in ['', '-wal', '-shm', '-journal']) {
-        final f = File('${demoFile.path}$suffix');
-        if (await f.exists()) {
-          try { await f.delete(); } catch (_) {}
-        }
-      }
-      if (await mediaDir.exists()) {
-        try { await mediaDir.delete(recursive: true); } catch (_) {}
-      }
-    }
-
-    _activeDbFile = DemoBusinessSeeder.dbFileName;
-    await prefs.setString('active_db_file', DemoBusinessSeeder.dbFileName);
-    await prefs.setString('display_name_${DemoBusinessSeeder.dbFileName}', DemoBusinessSeeder.displayName);
-
-    final db = await getDatabase();
-    final itemCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM items')) ?? 0;
-    final partyCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM customers')) ?? 0;
-    final bizRows = await db.query('business_info', columns: ['name'], where: 'id = 1');
-    final bizName = bizRows.isNotEmpty ? (bizRows.first['name'] as String? ?? '').trim() : '';
-
-    if (reset || (itemCount == 0 && partyCount == 0 && bizName.isEmpty)) {
-      await DemoBusinessSeeder.seedDatabase(db, mediaDir);
-    }
-    await getBusinessInfo();
-  }
-
-  static Future<bool> deleteBusinessAccount(String dbFileName) async {
-    if (dbFileName == DemoBusinessSeeder.dbFileName) return false;
-    final prefs = await SharedPreferences.getInstance();
-    final currentActive = prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
-    if (dbFileName == currentActive) return false;
-
-    final accounts = (prefs.getStringList('registered_accounts') ?? ['rental_manager_v1.db'])
-        .where((f) => f != DemoBusinessSeeder.dbFileName)
-        .toList();
-    if (accounts.isEmpty) accounts.add('rental_manager_v1.db');
-    if (accounts.length <= 1) return false;
-
-    final docs = await getApplicationDocumentsDirectory();
-    for (final suffix in ['', '-wal', '-shm', '-journal']) {
-      final f = File('${docs.path}/$dbFileName$suffix');
-      if (await f.exists()) {
-        try { await f.delete(); } catch (_) {}
-      }
-    }
-    final mediaDir = Directory('${docs.path}/media/${_dbMediaKey(dbFileName)}');
-    if (await mediaDir.exists()) {
-      try { await mediaDir.delete(recursive: true); } catch (_) {}
-    }
-
-    accounts.remove(dbFileName);
-    await prefs.setStringList('registered_accounts', accounts);
-    await prefs.remove('display_name_$dbFileName');
-    return true;
-  }
-
-  static Future<void> closeDatabase() async {
-    _cachedBizInfo = null;
-    final pending = _dbFuture;
-    _dbFuture = null;
-    if (pending != null) {
-      try {
-        final opened = await pending;
-        if (opened.isOpen) await opened.close();
-      } catch (_) {}
-    }
-    if (_db != null && _db!.isOpen) {
-      await _db!.close();
-    }
-    _db = null;
-  }
-
-  static Future<Database> getDatabase() {
-    if (_db != null && _db!.isOpen) return Future.value(_db!);
-    return _dbFuture ??= _openDatabaseInternal().catchError((Object e) {
-      _dbFuture = null;
-      throw e;
-    });
-  }
-
-  static Future<Database> _openDatabaseInternal() async {
-    final prefs = await SharedPreferences.getInstance();
-    _activeDbFile = prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
-    final dir = await getApplicationDocumentsDirectory();
-    final path = '${dir.path}/$_activeDbFile';
-    final db = await openDatabase(
-      path,
-      version: _dbVersion,
-      onCreate: (db, v) async {
-        await db.execute(
-            "CREATE TABLE items(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT DEFAULT 'General', total INTEGER NOT NULL DEFAULT 0, rented INTEGER DEFAULT 0, lostQty INTEGER DEFAULT 0, notes TEXT DEFAULT '', purchasePrice REAL DEFAULT 0, purchaseDate TEXT DEFAULT '', expectedLifeMonths INTEGER DEFAULT 0, supplierId INTEGER DEFAULT NULL, defaultTaxRate REAL DEFAULT NULL, taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day', defaultRentalRate REAL DEFAULT NULL, defaultSalePrice REAL DEFAULT NULL)"
-        );
-        await db.execute(
-            "CREATE TABLE rentals(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER, orderId INTEGER, customerId INTEGER, contractor TEXT, phone TEXT, phone2 TEXT DEFAULT '', address TEXT, advanceDeposit REAL DEFAULT 0, discount REAL DEFAULT 0, roundOff REAL DEFAULT 0, badDebt REAL DEFAULT 0, qty INTEGER, checkoutDate TEXT, rentalRate REAL DEFAULT 0, returned INTEGER DEFAULT 0, returnDate TEXT, notes TEXT DEFAULT '', isSettled INTEGER DEFAULT 0, paymentMethod TEXT DEFAULT '', penaltyFee REAL DEFAULT 0, damagedQty INTEGER DEFAULT 0, isCancelled INTEGER DEFAULT 0, invoiceNumber TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxRate REAL DEFAULT NULL, taxType TEXT DEFAULT '', taxMode TEXT DEFAULT '', taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day', expectedReturnDate TEXT DEFAULT '', orderType TEXT DEFAULT 'rental')"
-        );
-        await db.execute(
-            "CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, customerNumber TEXT DEFAULT '', name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT, notes TEXT DEFAULT '', joinedDate TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0, partyType TEXT DEFAULT 'Customer', taxRegNo TEXT DEFAULT '', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', paymentLink TEXT DEFAULT '', paymentTermDays INTEGER DEFAULT NULL)"
-        );
-        await db.execute(
-            "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, customerId INTEGER, customerName TEXT, createdDate TEXT, proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '', customerRefNo TEXT DEFAULT '', voidedAt TEXT DEFAULT '', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '', paymentTermDays INTEGER DEFAULT NULL, dueDate TEXT DEFAULT '', orderType TEXT DEFAULT 'rental')"
-        );
-        await db.execute(
-            "CREATE TABLE payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, orderId INTEGER, fallbackRentalId INTEGER, amount REAL NOT NULL, method TEXT DEFAULT '', paidAt TEXT DEFAULT '', isCleared INTEGER DEFAULT 0, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0, roundOff REAL DEFAULT 0, isRecovery INTEGER DEFAULT 0)"
-        );
-        await db.execute(
-            "CREATE TABLE vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0, roundOff REAL DEFAULT 0)"
-        );
-        await db.execute(
-            "CREATE TABLE business_info(id INTEGER PRIMARY KEY, name TEXT DEFAULT '', phone TEXT DEFAULT '', phone2 TEXT DEFAULT '', email TEXT DEFAULT '', address TEXT DEFAULT '', upiId TEXT DEFAULT '', upiName TEXT DEFAULT '', taxProfile TEXT DEFAULT 'No Tax', taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '', fyStartMonth INTEGER DEFAULT 4, logoPath TEXT DEFAULT '', countryCode TEXT DEFAULT 'IN', currencySymbol TEXT DEFAULT '\\u20B9', bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '', bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '', bankExtra TEXT DEFAULT '', paymentLink TEXT DEFAULT '')"
-        );
-        await db.execute(
-            "CREATE TABLE sequences(seqKey TEXT PRIMARY KEY, seqValue INTEGER)"
-        );
-        await db.execute(
-            "CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, paymentMethod TEXT, vendor TEXT, receiptPath TEXT, notes TEXT)"
-        );
-        await db.execute(
-            "CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, vendorNumber TEXT DEFAULT '', name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)"
-        );
-        await db.execute(
-            "CREATE TABLE purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, roundOff REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive', paymentTermDays INTEGER DEFAULT NULL, dueDate TEXT DEFAULT '', orderType TEXT DEFAULT 'purchase')"
-        );
-        await db.execute(
-            "CREATE TABLE purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '', receivedDate TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day')"
-        );
-        await db.execute(
-            "CREATE TABLE attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)"
-        );
-
-        await db.insert('business_info', {
-          'id': 1, 'name': '', 'phone': '', 'phone2': '', 'email': '', 'address': '', 'upiId': '', 'upiName': '',
-          'taxProfile': 'No Tax', 'taxType': 'none', 'taxRate': 0.0, 'taxMode': 'exclusive', 'taxRegNo': '', 'fyStartMonth': 4, 'logoPath': '',
-          'countryCode': 'IN', 'currencySymbol': '\u20B9', 'bankName': '', 'bankAccountName': '', 'bankAccountNo': '', 'bankCode': '', 'bankExtra': '', 'paymentLink': '',
-        });
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_items_name ON items(name)");
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_rentals_checkout ON rentals(checkoutDate)");
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_rentals_returned ON rentals(returned)");
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_order ON payment_logs(orderId)");
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_fallback ON payment_logs(fallbackRentalId)");
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entityType, entityId)");
-      },
-      onUpgrade: (db, oldV, newV) async {
-        if (oldV < 29) {
-          try {
-            await db.execute("CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)");
-            await db.execute("ALTER TABLE items ADD COLUMN supplierId INTEGER DEFAULT NULL");
-          } catch (e, st) { debugPrint('Migration v29 error: $e\n$st'); }
-        }
-
-        if (oldV < 30) {
-          try {
-            await db.execute("CREATE TABLE purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, orderDate TEXT, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT)");
-            await db.execute("CREATE TABLE purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, unitCost REAL, lineTotal REAL)");
-          } catch (e, st) { debugPrint('Migration v30 error: $e\n$st'); }
-        }
-
-        if (oldV < 31) {
-          try {
-            await db.execute("ALTER TABLE purchase_orders ADD COLUMN billNumber TEXT DEFAULT ''");
-          } catch (e, st) { debugPrint('Migration v31 error: $e\n$st'); }
-        }
-
-        if (oldV < 32) {
-          try {
-            // FINANCIAL SYNC: Ensure existing databases have the cancellation flag for POs
-            await db.execute("ALTER TABLE purchase_orders ADD COLUMN isCancelled INTEGER DEFAULT 0");
-          } catch (e, st) { debugPrint('Migration v32 error: $e\n$st'); }
-        }
-
-        if (oldV < 33) {
-          try {
-            // HEALING MIGRATION: Restore any missing schemas deleted between v23-v28 in v2.8.1
-            // 1. Ensure all auxiliary tables exist safely
-            await db.execute("CREATE TABLE IF NOT EXISTS sequences(seqKey TEXT PRIMARY KEY, seqValue INTEGER)");
-            await db.execute("CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, paymentMethod TEXT, vendor TEXT, receiptPath TEXT, notes TEXT)");
-            await db.execute("CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)");
-            await db.execute("CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0)");
-            await db.execute("CREATE TABLE IF NOT EXISTS purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, unitCost REAL, lineTotal REAL)");
-            await db.execute("CREATE TABLE IF NOT EXISTS vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL)");
-            await db.execute("CREATE TABLE IF NOT EXISTS maintenance_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER NOT NULL, description TEXT NOT NULL, cost REAL NOT NULL, logDate TEXT NOT NULL, FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE)");
-
-            // 2. Universalized abstract to safely patch missing columns
-            Future<void> safeAddColumn(String table, String definition) async {
-              try {
-                await db.execute("ALTER TABLE $table ADD COLUMN $definition");
-              } catch (_) {
-                // Ignore duplicate column errors if the user already has it
-              }
-            }
-
-            // 3. Apply schema patches for data integrity
-            await safeAddColumn("items", "supplierId INTEGER DEFAULT NULL");
-            await safeAddColumn("purchase_orders", "billNumber TEXT DEFAULT ''");
-            await safeAddColumn("purchase_orders", "isCancelled INTEGER DEFAULT 0");
-            await safeAddColumn("rentals", "isCancelled INTEGER DEFAULT 0");
-            await safeAddColumn("rentals", "invoiceNumber TEXT DEFAULT ''");
-            await safeAddColumn("rentals", "voidedAt TEXT DEFAULT ''");
-            await safeAddColumn("orders", "invoiceNumber TEXT DEFAULT ''");
-            await safeAddColumn("orders", "voidedAt TEXT DEFAULT ''");
-            await safeAddColumn("customers", "partyType TEXT DEFAULT 'Customer'");
-            await safeAddColumn("customers", "taxRegNo TEXT DEFAULT ''");
-
-            // 4. Financial & Tax System columns
-            await safeAddColumn("business_info", "taxProfile TEXT DEFAULT 'No Tax'");
-            await safeAddColumn("business_info", "taxType TEXT DEFAULT 'none'");
-            await safeAddColumn("business_info", "taxRate REAL DEFAULT 0");
-            await safeAddColumn("business_info", "taxMode TEXT DEFAULT 'exclusive'");
-            await safeAddColumn("business_info", "taxRegNo TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "fyStartMonth INTEGER DEFAULT 4");
-
-          } catch (e, st) {
-            debugPrint('Critical Migration v33 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 34) {
-          try {
-            // FINANCIAL SYNC: Add explicit type to ledger to support non-operational revenues
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("expenses", "type TEXT DEFAULT 'Expense'");
-          } catch (e, st) {
-            debugPrint('Migration v34 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 35) {
-          try {
-            // FINANCIAL IMMUTABILITY: Freeze tax settings at the time of order creation.
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("orders", "taxType TEXT DEFAULT 'none'");
-            await safeAddColumn("orders", "taxRate REAL DEFAULT 0");
-            await safeAddColumn("orders", "taxMode TEXT DEFAULT 'exclusive'");
-            await safeAddColumn("orders", "taxRegNo TEXT DEFAULT ''");
-
-            // HEALING PATCH: Copy current business tax settings to all legacy orders
-            // to preserve their exact financial state before this update.
-            final bizRows = await db.query('business_info', where: 'id=1');
-            if (bizRows.isNotEmpty) {
-              final biz = bizRows.first;
-              await db.update('orders', {
-                'taxType': biz['taxType'] ?? 'none',
-                'taxRate': biz['taxRate'] ?? 0.0,
-                'taxMode': biz['taxMode'] ?? 'exclusive',
-                'taxRegNo': biz['taxRegNo'] ?? ''
-              }, where: "taxType = 'none' OR taxType IS NULL");
-            }
-          } catch (e, st) {
-            debugPrint('Migration v35 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 36) {
-          try {
-            await db.rawUpdate("UPDATE orders SET taxType = 'none', taxRate = 0, taxRegNo = ''");
-          } catch (e, st) {
-            debugPrint('Migration v36 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 37) {
-          try {
-            // CPA HEALING SCRIPT: Prevent historical settled invoices from "zombifying" due to the strict midnight-to-midnight day calculation fix. Any unpaid variance on already-settled items is absorbed into the discount ledger, permanently locking the balance to exactly $0.00.
-            await db.rawUpdate('''
-              UPDATE rentals 
-              SET discount = (
-                (qty * rentalRate * MAX(1, CAST(julianday(date(IFNULL(NULLIF(returnDate, ''), date('now', 'localtime')))) - julianday(date(checkoutDate)) AS INTEGER))) 
-                + penaltyFee - advanceDeposit - badDebt
-              )
-              WHERE isSettled = 1 AND isCancelled = 0
-            ''');
-          } catch (e, st) {
-            debugPrint('Migration v37 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 38) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("customers", "customerNumber TEXT DEFAULT ''");
-            await safeAddColumn("suppliers", "vendorNumber TEXT DEFAULT ''");
-          } catch (e, st) {
-            debugPrint('Migration v38 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 39) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("business_info", "logoPath TEXT DEFAULT ''");
-            await db.execute("CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)");
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entityType, entityId)");
-          } catch (e, st) {
-            debugPrint('Migration v39 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 40) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            // Item-wise tax & daily/monthly billing unit
-            await safeAddColumn("items", "defaultTaxRate REAL DEFAULT NULL");
-            await safeAddColumn("items", "taxCode TEXT DEFAULT ''");
-            await safeAddColumn("items", "billingUnit TEXT DEFAULT 'day'");
-
-            // Immutable rental line snapshot (NULL taxRate = legacy invoice -> inherit orders.taxRate)
-            await safeAddColumn("rentals", "taxRate REAL DEFAULT NULL");
-            await safeAddColumn("rentals", "taxType TEXT DEFAULT ''");
-            await safeAddColumn("rentals", "taxMode TEXT DEFAULT ''");
-            await safeAddColumn("rentals", "taxCode TEXT DEFAULT ''");
-            await safeAddColumn("rentals", "billingUnit TEXT DEFAULT 'day'");
-
-            // PO item-wise tax symmetry
-            await safeAddColumn("purchase_orders", "taxType TEXT DEFAULT 'none'");
-            await safeAddColumn("purchase_orders", "taxMode TEXT DEFAULT 'exclusive'");
-            await safeAddColumn("purchase_order_items", "taxRate REAL DEFAULT 0");
-            await safeAddColumn("purchase_order_items", "taxAmount REAL DEFAULT 0");
-            await safeAddColumn("purchase_order_items", "taxCode TEXT DEFAULT ''");
-          } catch (e, st) {
-            debugPrint('Migration v40 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 41) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("purchase_orders", "isReceived INTEGER DEFAULT 1");
-            await safeAddColumn("purchase_orders", "receivedDate TEXT DEFAULT ''");
-            await safeAddColumn("purchase_order_items", "receivedQty INTEGER DEFAULT 0");
-            await db.rawUpdate("UPDATE purchase_order_items SET receivedQty = qty WHERE poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)");
-          } catch (e, st) {
-            debugPrint('Migration v41 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 42) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("business_info", "countryCode TEXT DEFAULT 'IN'");
-            await safeAddColumn("business_info", "currencySymbol TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "bankName TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "bankAccountName TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "bankAccountNo TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "bankCode TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "bankExtra TEXT DEFAULT ''");
-            await safeAddColumn("business_info", "paymentLink TEXT DEFAULT ''");
-          } catch (e, st) {
-            debugPrint('Migration v42 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 43) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await _ensureVendorPaymentLogsTableExists(db);
-            await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
-            await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");
-            await safeAddColumn("vendor_payment_logs", "batchId TEXT DEFAULT ''");
-            await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
-          } catch (e, st) {
-            debugPrint('Migration v43 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 44) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("items", "defaultRentalRate REAL DEFAULT NULL");
-            await safeAddColumn("rentals", "expectedReturnDate TEXT DEFAULT ''");
-          } catch (e, st) {
-            debugPrint('Migration v44 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 45) {
-          try {
-            await db.execute("ALTER TABLE purchase_orders ADD COLUMN expectedDeliveryDate TEXT DEFAULT ''");
-          } catch (_) {}
-        }
-
-        if (oldV < 46) {
-          try {
-            Future<void> safeAddColumn(String table, String definition) async {
-              try { await db.execute("ALTER TABLE $table ADD COLUMN $definition"); } catch (_) {}
-            }
-            await safeAddColumn("customers", "bankName TEXT DEFAULT ''");
-            await safeAddColumn("customers", "bankAccountName TEXT DEFAULT ''");
-            await safeAddColumn("customers", "bankAccountNo TEXT DEFAULT ''");
-            await safeAddColumn("customers", "bankCode TEXT DEFAULT ''");
-            await safeAddColumn("customers", "bankExtra TEXT DEFAULT ''");
-            await safeAddColumn("customers", "upiId TEXT DEFAULT ''");
-            await safeAddColumn("customers", "upiName TEXT DEFAULT ''");
-            await safeAddColumn("customers", "paymentLink TEXT DEFAULT ''");
-          } catch (e, st) {
-            debugPrint('Migration v46 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 47) {
-          try {
-            await db.execute("ALTER TABLE purchase_order_items ADD COLUMN receivedDate TEXT DEFAULT ''");
-          } catch (_) {}
-          try {
-            await _migrateSplitPoItems(db);
-          } catch (e, st) {
-            debugPrint('Migration v47 error: $e\n$st');
-          }
-        }
-
-        if (oldV < 48) {
-          try {
-            await db.execute("ALTER TABLE orders ADD COLUMN customerRefNo TEXT DEFAULT ''");
-          } catch (_) {}
-        }
-
-        if (oldV < 49) {
-          try {
-            await db.execute("ALTER TABLE payment_logs ADD COLUMN discount REAL DEFAULT 0");
-          } catch (_) {}
-          try {
-            await db.execute("ALTER TABLE vendor_payment_logs ADD COLUMN discount REAL DEFAULT 0");
-          } catch (_) {}
-        }
-
-        if (oldV < 51) {
-          try {
-            await db.execute("ALTER TABLE rentals ADD COLUMN roundOff REAL DEFAULT 0");
-          } catch (_) {}
-          try {
-            await db.execute("ALTER TABLE purchase_orders ADD COLUMN roundOff REAL DEFAULT 0");
-          } catch (_) {}
-          try {
-            await db.execute("ALTER TABLE payment_logs ADD COLUMN roundOff REAL DEFAULT 0");
-          } catch (_) {}
-          try {
-            await db.execute("ALTER TABLE vendor_payment_logs ADD COLUMN roundOff REAL DEFAULT 0");
-          } catch (_) {}
-        }
-
-        if (oldV < 52) {
-          try { await db.execute("ALTER TABLE items ADD COLUMN defaultSalePrice REAL DEFAULT NULL"); } catch (_) {}
-          try { await db.execute("ALTER TABLE orders ADD COLUMN orderType TEXT DEFAULT 'rental'"); } catch (_) {}
-          try { await db.execute("ALTER TABLE rentals ADD COLUMN orderType TEXT DEFAULT 'rental'"); } catch (_) {}
-          try { await db.execute("ALTER TABLE purchase_orders ADD COLUMN orderType TEXT DEFAULT 'purchase'"); } catch (_) {}
-          try { await db.execute("ALTER TABLE purchase_order_items ADD COLUMN billingUnit TEXT DEFAULT 'day'"); } catch (_) {}
-        }
-      },
-    );
-    await _healSchema(db);
-    _db = db;
-    return db;
-  }
-
-  static Future<void> _healSchema(Database db) async {
-    final Map<String, Set<String>> tableColsCache = {};
-
-    Future<void> safeAddColumn(String table, String definition) async {
-      final colName = definition.trim().split(RegExp(r'\s+')).first.toLowerCase();
-      final cols = tableColsCache.putIfAbsent(table, () => <String>{});
-      if (cols.isEmpty) {
-        final info = await db.rawQuery('PRAGMA table_info($table)');
-        for (final row in info) {
-          final name = row['name']?.toString().toLowerCase();
-          if (name != null) cols.add(name);
-        }
-      }
-      if (cols.contains(colName)) return;
-      try {
-        await db.execute("ALTER TABLE $table ADD COLUMN $definition");
-        cols.add(colName);
-      } catch (_) {}
-    }
-
-    await db.execute("CREATE TABLE IF NOT EXISTS sequences(seqKey TEXT PRIMARY KEY, seqValue INTEGER)");
-    await db.execute("CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, paymentMethod TEXT, vendor TEXT, receiptPath TEXT, notes TEXT, type TEXT DEFAULT 'Expense')");
-    await db.execute("CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, vendorNumber TEXT DEFAULT '', name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)");
-    await db.execute("CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive')");
-    await db.execute("CREATE TABLE IF NOT EXISTS purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '', receivedDate TEXT DEFAULT '')");
-    await db.execute("CREATE TABLE IF NOT EXISTS vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL, batchId TEXT DEFAULT '', referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0)");
-    await db.execute("CREATE TABLE IF NOT EXISTS maintenance_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER NOT NULL, description TEXT NOT NULL, cost REAL NOT NULL, logDate TEXT NOT NULL, FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE)");
-    await db.execute("CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)");
-
-    await safeAddColumn("items", "supplierId INTEGER DEFAULT NULL");
-    await safeAddColumn("items", "defaultTaxRate REAL DEFAULT NULL");
-    await safeAddColumn("items", "taxCode TEXT DEFAULT ''");
-    await safeAddColumn("items", "billingUnit TEXT DEFAULT 'day'");
-    await safeAddColumn("items", "defaultRentalRate REAL DEFAULT NULL");
-    await safeAddColumn("items", "defaultSalePrice REAL DEFAULT NULL");
-
-    await safeAddColumn("customers", "customerNumber TEXT DEFAULT ''");
-    await safeAddColumn("customers", "phone2 TEXT DEFAULT ''");
-    await safeAddColumn("customers", "partyType TEXT DEFAULT 'Customer'");
-    await safeAddColumn("customers", "taxRegNo TEXT DEFAULT ''");
-    await safeAddColumn("customers", "isBlacklisted INTEGER DEFAULT 0");
-    await safeAddColumn("customers", "bankName TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankAccountName TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankAccountNo TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankCode TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankExtra TEXT DEFAULT ''");
-    await safeAddColumn("customers", "upiId TEXT DEFAULT ''");
-    await safeAddColumn("customers", "upiName TEXT DEFAULT ''");
-    await safeAddColumn("customers", "paymentLink TEXT DEFAULT ''");
-    await safeAddColumn("customers", "paymentTermDays INTEGER DEFAULT NULL");
-
-    await safeAddColumn("suppliers", "vendorNumber TEXT DEFAULT ''");
-    await safeAddColumn("suppliers", "taxRegNo TEXT DEFAULT ''");
-
-    await safeAddColumn("rentals", "phone2 TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "isCancelled INTEGER DEFAULT 0");
-    await safeAddColumn("rentals", "invoiceNumber TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "voidedAt TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "taxRate REAL DEFAULT NULL");
-    await safeAddColumn("rentals", "taxType TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "taxMode TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "taxCode TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "billingUnit TEXT DEFAULT 'day'");
-    await safeAddColumn("rentals", "expectedReturnDate TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "roundOff REAL DEFAULT 0");
-    await safeAddColumn("rentals", "orderType TEXT DEFAULT 'rental'");
-
-    await safeAddColumn("orders", "proformaNumber TEXT DEFAULT ''");
-    await safeAddColumn("orders", "invoiceNumber TEXT DEFAULT ''");
-    await safeAddColumn("orders", "customerRefNo TEXT DEFAULT ''");
-    await safeAddColumn("orders", "paymentTermDays INTEGER DEFAULT NULL");
-    await safeAddColumn("orders", "dueDate TEXT DEFAULT ''");
-    await safeAddColumn("orders", "voidedAt TEXT DEFAULT ''");
-    await safeAddColumn("orders", "taxType TEXT DEFAULT 'none'");
-    await safeAddColumn("orders", "taxRate REAL DEFAULT 0");
-    await safeAddColumn("orders", "taxMode TEXT DEFAULT 'exclusive'");
-    await safeAddColumn("orders", "taxRegNo TEXT DEFAULT ''");
-    await safeAddColumn("orders", "orderType TEXT DEFAULT 'rental'");
-
-    await safeAddColumn("purchase_orders", "billNumber TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "receivedDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "expectedDeliveryDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "paymentTermDays INTEGER DEFAULT NULL");
-    await safeAddColumn("purchase_orders", "dueDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "isReceived INTEGER DEFAULT 1");
-    await safeAddColumn("purchase_orders", "discount REAL DEFAULT 0");
-    await safeAddColumn("purchase_orders", "penaltyFee REAL DEFAULT 0");
-    await safeAddColumn("purchase_orders", "roundOff REAL DEFAULT 0");
-    await safeAddColumn("purchase_orders", "isCancelled INTEGER DEFAULT 0");
-    await safeAddColumn("purchase_orders", "taxType TEXT DEFAULT 'none'");
-    await safeAddColumn("purchase_orders", "taxMode TEXT DEFAULT 'exclusive'");
-    await safeAddColumn("purchase_orders", "orderType TEXT DEFAULT 'purchase'");
-
-    await safeAddColumn("purchase_order_items", "receivedQty INTEGER DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "damagedQty INTEGER DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "taxRate REAL DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "taxAmount REAL DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "taxCode TEXT DEFAULT ''");
-    await safeAddColumn("purchase_order_items", "receivedDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_order_items", "billingUnit TEXT DEFAULT 'day'");
-    try {
-      await db.rawUpdate(
-        "UPDATE purchase_order_items SET receivedQty = qty WHERE COALESCE(receivedQty, 0) = 0 AND COALESCE(damagedQty, 0) = 0 AND poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)",
-      );
-      await _migrateSplitPoItems(db);
-    } catch (_) {}
-
-    await safeAddColumn("business_info", "phone2 TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "taxProfile TEXT DEFAULT 'No Tax'");
-    await safeAddColumn("business_info", "taxType TEXT DEFAULT 'none'");
-    await safeAddColumn("business_info", "taxRate REAL DEFAULT 0");
-    await safeAddColumn("business_info", "taxMode TEXT DEFAULT 'exclusive'");
-    await safeAddColumn("business_info", "taxRegNo TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "fyStartMonth INTEGER DEFAULT 4");
-    await safeAddColumn("business_info", "logoPath TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "countryCode TEXT DEFAULT 'IN'");
-    await safeAddColumn("business_info", "currencySymbol TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankName TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankAccountName TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankAccountNo TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankCode TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankExtra TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "paymentLink TEXT DEFAULT ''");
-
-    await safeAddColumn("expenses", "type TEXT DEFAULT 'Expense'");
-
-    await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
-    await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");
-    await safeAddColumn("payment_logs", "discount REAL DEFAULT 0");
-    await safeAddColumn("payment_logs", "roundOff REAL DEFAULT 0");
-    await safeAddColumn("payment_logs", "isRecovery INTEGER DEFAULT 0");
-    await safeAddColumn("vendor_payment_logs", "batchId TEXT DEFAULT ''");
-    await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
-    await safeAddColumn("vendor_payment_logs", "discount REAL DEFAULT 0");
-    await safeAddColumn("vendor_payment_logs", "roundOff REAL DEFAULT 0");
-  }
-
-  // --- EXPENSE TRACKING LOGIC ---
-  static Future<List<Map<String, dynamic>>> getExpenses({String? search}) async {
-    final db = await getDatabase();
-    if (search != null && search.isNotEmpty) {
-      return db.query('expenses', where: 'category LIKE ? OR vendor LIKE ? OR notes LIKE ?', whereArgs: ['%$search%', '%$search%', '%$search%'], orderBy: 'date DESC, id DESC');
-    }
-    return db.query('expenses', orderBy: 'date DESC, id DESC');
-  }
-
-  static Future<int> insertExpenseRevenue(String date, String type, String category, double amount, String method, String vendor, String notes) async {
-    final db = await getDatabase();
-    return db.insert('expenses', {
-      'date': date, 'type': type, 'category': category, 'amount': amount, 'paymentMethod': method, 'vendor': vendor, 'notes': notes, 'receiptPath': ''
-    });
-  }
-
-  static Future<int> updateExpenseRevenue(int id, String date, String type, String category, double amount, String method, String vendor, String notes) async {
-    final db = await getDatabase();
-    return db.update('expenses', {
-      'date': date, 'type': type, 'category': category, 'amount': amount, 'paymentMethod': method, 'vendor': vendor, 'notes': notes
-    }, where: 'id = ?', whereArgs: [id]);
-  }
-
-  static Future<int> deleteExpense(int id) async {
-    final db = await getDatabase();
-    final attRows = await db.query('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['expense', id]);
-    final filesToDelete = <File>[];
-    for (final a in attRows) {
-      final f = await resolveAttachmentFile(a['storedRelPath'] as String? ?? '');
-      if (f != null) filesToDelete.add(f);
-    }
-    await db.delete('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['expense', id]);
-    final deleted = await db.delete('expenses', where: 'id = ?', whereArgs: [id]);
-    for (final f in filesToDelete) {
-      try { if (await f.exists()) await f.delete(); } catch (_) {}
-    }
-    return deleted;
-  }
-
-  // ------------------------------------------
-  // PROCUREMENT & SUPPLIER LOGISTICS
-  // ------------------------------------------
-
-  static Future<List<Map<String, dynamic>>> getSuppliers() async {
-    final db = await getDatabase();
-    return await db.query('customers', where: 'partyType = ?', whereArgs: ['Supplier'], orderBy: 'name ASC');
-  }
-
-  static Future<int> createPurchaseOrder(Map<String, dynamic> poData, List<Map<String, dynamic>> items) async {
-    final db = await getDatabase();
-    int poId = 0;
-    await db.transaction((txn) async {
-      final passedPoNum = poData['poNumber'] as String? ?? '';
-
-      // Auto-generate PO Sequence by Financial Year
-      final bizRows = await txn.query('business_info', where: 'id=1');
-      final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-      final dt = DateTime.tryParse(poData['orderDate'] as String? ?? '') ?? DateTime.now();
-      final fyPrefix = getFiscalYear(dt, fyStartMonth);
-
-      if (passedPoNum.trim().isEmpty) {
-        poData['poNumber'] = await generateNextSequence(txn, 'PO', fyPrefix);
-      } else {
-        // FINANCIAL SYNC: If user kept the pre-filled sequence, safely bump the tracker to prevent dupes later.
-        final seqKey = 'PO-$fyPrefix';
-        final rows = await txn.query('sequences', where: 'seqKey=?', whereArgs: [seqKey]);
-        int nextVal = rows.isEmpty ? 1 : (rows.first['seqValue'] as int) + 1;
-        String expectedNext = 'PO-$fyPrefix-$nextVal';
-
-        if (passedPoNum.trim() == expectedNext) {
-          if (rows.isEmpty) {
-            await txn.insert('sequences', {'seqKey': seqKey, 'seqValue': 1});
-          } else {
-            await txn.update('sequences', {'seqValue': nextVal}, where: 'seqKey=?', whereArgs: [seqKey]);
-          }
-        }
-      }
-
-      // FIX: Extract payment method and remove it from the map so SQL doesn't crash
-      final paymentMethod = poData.remove('paymentMethod') as String? ?? 'Cash';
-      final isReceived = (poData.remove('isReceived') as bool?) ?? true;
-      final isVendorRental = (poData['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
-      poData['orderType'] = isVendorRental ? 'rental' : 'purchase';
-
-      poData['isReceived'] = isReceived ? 1 : 0;
-      final recDateStr = isReceived ? ((poData['orderDate'] as String? ?? '').isNotEmpty ? poData['orderDate'] as String : isoDate(DateTime.now())) : '';
-      poData['receivedDate'] = recDateStr;
-      if (isReceived && poData['paymentTermDays'] == null && (poData['dueDate'] as String? ?? '').trim().isEmpty) {
-        final supId = poData['supplierId'] as int?;
-        if (supId != null) {
-          final supRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id = ?', whereArgs: [supId], limit: 1)).firstOrNull;
-          final termDays = supRow?['paymentTermDays'] as int?;
-          if (termDays != null && termDays >= 0) {
-            poData['paymentTermDays'] = termDays;
-            poData['dueDate'] = computeDueDate(recDateStr, termDays);
-          }
-        }
-      }
-
-      poId = await txn.insert('purchase_orders', poData);
-
-      // FINANCIAL SYNC: Log PO advances strictly to the dedicated A/P payment logs
-      final amtPaid = (poData['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      if (amtPaid > 0) {
-        await _ensureVendorPaymentLogsTableExists(txn);
-        await txn.insert('vendor_payment_logs', {
-          'poId': poId,
-          'amount': amtPaid,
-          'method': paymentMethod,
-          'paidAt': poData['orderDate'],
-        });
-      }
-
-      for (var item in items) {
-        item['poId'] = poId;
-        item['receivedQty'] = (isReceived && !isVendorRental) ? item['qty'] : 0;
-        item['receivedDate'] = isReceived ? (poData['receivedDate'] ?? '') : '';
-        item['billingUnit'] = ((item['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
-        await txn.insert('purchase_order_items', item);
-
-        if (isReceived && !isVendorRental) {
-          await txn.rawUpdate(
-              '''
-              UPDATE items 
-              SET total = total + ?, 
-                  purchasePrice = ?, 
-                  supplierId = ?, 
-                  purchaseDate = ? 
-              WHERE id = ?
-              ''',
-              [
-                item['qty'],
-                item['unitCost'],
-                poData['supplierId'],
-                poData['orderDate'],
-                item['itemId']
-              ]
-          );
-        }
-      }
-    });
-    return poId;
-  }
-
-  static Future<void> _migrateSplitPoItems(Database db) async {
-    await db.transaction((txn) async {
-      final legacyPartial = await txn.rawQuery('''
-        SELECT poi.*, po.receivedDate AS poReceivedDate, po.orderDate AS poOrderDate
-        FROM purchase_order_items poi
-        JOIN purchase_orders po ON po.id = poi.poId
-        WHERE (COALESCE(poi.receivedQty, 0) + COALESCE(poi.damagedQty, 0)) > 0
-          AND (COALESCE(poi.receivedQty, 0) + COALESCE(poi.damagedQty, 0)) < COALESCE(poi.qty, 0)
-      ''');
-
-      for (final row in legacyPartial) {
-        final rowId = row['id'] as int;
-        final qty = row['qty'] as int? ?? 0;
-        final rec = row['receivedQty'] as int? ?? 0;
-        final dmg = row['damagedQty'] as int? ?? 0;
-        final doneQty = rec + dmg;
-        final remQty = qty - doneQty;
-        if (doneQty <= 0 || remQty <= 0) continue;
-
-        final lineTotal = (row['lineTotal'] as num?)?.toDouble() ?? 0.0;
-        final taxAmount = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
-        final recLineTotal = qty > 0 ? double.parse((lineTotal * doneQty / qty).toStringAsFixed(2)) : 0.0;
-        final remLineTotal = double.parse((lineTotal - recLineTotal).toStringAsFixed(2));
-        final recTaxAmount = qty > 0 ? double.parse((taxAmount * doneQty / qty).toStringAsFixed(2)) : 0.0;
-        final remTaxAmount = double.parse((taxAmount - recTaxAmount).toStringAsFixed(2));
-
-        final lineRecDate = (row['receivedDate'] as String? ?? '').trim();
-        final poRecDate = (row['poReceivedDate'] as String? ?? '').trim();
-        final poOrdDate = (row['poOrderDate'] as String? ?? '').trim();
-        final effRecDate = lineRecDate.isNotEmpty
-            ? lineRecDate
-            : (poRecDate.isNotEmpty ? poRecDate : poOrdDate);
-
-        await txn.insert('purchase_order_items', {
-          'poId': row['poId'],
-          'itemId': row['itemId'],
-          'qty': doneQty,
-          'receivedQty': rec,
-          'damagedQty': dmg,
-          'unitCost': row['unitCost'],
-          'lineTotal': recLineTotal,
-          'taxRate': row['taxRate'] ?? 0.0,
-          'taxAmount': recTaxAmount,
-          'taxCode': row['taxCode'] ?? '',
-          'receivedDate': effRecDate,
-        });
-
-        await txn.update(
-          'purchase_order_items',
-          {
-            'qty': remQty,
-            'receivedQty': 0,
-            'damagedQty': 0,
-            'lineTotal': remLineTotal,
-            'taxAmount': remTaxAmount,
-            'receivedDate': '',
-          },
-          where: 'id = ?',
-          whereArgs: [rowId],
-        );
-      }
-
-      await txn.rawUpdate('''
-        UPDATE purchase_order_items
-        SET receivedDate = COALESCE(
-          (SELECT CASE WHEN COALESCE(receivedDate, '') != '' THEN receivedDate ELSE orderDate END FROM purchase_orders WHERE id = purchase_order_items.poId),
-          ''
-        )
-        WHERE COALESCE(receivedDate, '') = ''
-          AND (
-            (COALESCE(receivedQty, 0) + COALESCE(damagedQty, 0)) >= COALESCE(qty, 0)
-            OR poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)
-          )
-      ''');
-    });
-  }
-
-  static Future<void> receivePOItemsPartial(int poId, List<Map<String, dynamic>> receipts, String receivedDate, {String billNumber = ''}) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      final po = (await txn.query('purchase_orders', where: 'id = ?', whereArgs: [poId])).firstOrNull;
-      if (po == null) return;
-
-      final bool isInclusive = (po['taxMode'] as String? ?? 'exclusive').toLowerCase() == 'inclusive';
-      double totalGrossDeduction = 0.0;
-      double totalBaseDeduction = 0.0;
-      double totalTaxDeduction = 0.0;
-      double totalCommercialDiscount = 0.0;
-
-      for (final r in receipts) {
-        final item = r['item'] as Map<String, dynamic>;
-        final acceptedQty = (r['acceptedQty'] as int?) ?? (r['receivingQty'] as int? ?? 0);
-        final damagedQty = (r['damagedQty'] as int?) ?? 0;
-        final deduction = (r['deduction'] as num?)?.toDouble() ?? 0.0;
-
-        if (acceptedQty <= 0 && damagedQty <= 0 && deduction <= 0) continue;
-
-        final itemId = item['itemId'] as int;
-        final poItemId = item['id'] as int;
-
-        final row = (await txn.query('purchase_order_items', where: 'id = ?', whereArgs: [poItemId])).firstOrNull;
-        if (row == null) continue;
-
-        final rowQty = row['qty'] as int? ?? 0;
-        final oldRec = row['receivedQty'] as int? ?? 0;
-        final oldDmg = row['damagedQty'] as int? ?? 0;
-        final pendingQty = (rowQty - oldRec - oldDmg).clamp(0, rowQty);
-        final totalActionQty = acceptedQty + damagedQty;
-
-        int targetPoiId = poItemId;
-        double targetLineTax = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
-
-        if (totalActionQty >= pendingQty) {
-          await txn.rawUpdate(
-            'UPDATE purchase_order_items SET receivedQty = COALESCE(receivedQty, 0) + ?, damagedQty = COALESCE(damagedQty, 0) + ?, receivedDate = ? WHERE id = ?',
-            [acceptedQty, damagedQty, receivedDate, poItemId],
-          );
-        } else if (totalActionQty > 0) {
-          final rowLineTotal = (row['lineTotal'] as num?)?.toDouble() ?? 0.0;
-          final rowTaxAmount = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
-          final recLineTotal = rowQty > 0
-              ? double.parse((rowLineTotal * totalActionQty / rowQty).toStringAsFixed(2))
-              : 0.0;
-          final remLineTotal = double.parse((rowLineTotal - recLineTotal).toStringAsFixed(2));
-          final recTaxAmount = rowQty > 0
-              ? double.parse((rowTaxAmount * totalActionQty / rowQty).toStringAsFixed(2))
-              : 0.0;
-          final remTaxAmount = double.parse((rowTaxAmount - recTaxAmount).toStringAsFixed(2));
-
-          targetPoiId = await txn.insert('purchase_order_items', {
-            'poId': poId,
-            'itemId': itemId,
-            'qty': totalActionQty,
-            'receivedQty': acceptedQty,
-            'damagedQty': damagedQty,
-            'unitCost': row['unitCost'],
-            'lineTotal': recLineTotal,
-            'taxRate': row['taxRate'] ?? 0.0,
-            'taxAmount': recTaxAmount,
-            'taxCode': row['taxCode'] ?? '',
-            'receivedDate': receivedDate,
-          });
-          targetLineTax = recTaxAmount;
-
-          await txn.update(
-            'purchase_order_items',
-            {
-              'qty': rowQty - totalActionQty,
-              'lineTotal': remLineTotal,
-              'taxAmount': remTaxAmount,
-            },
-            where: 'id = ?',
-            whereArgs: [poItemId],
-          );
-        }
-
-        if (deduction > 0) {
-          if (damagedQty > 0) {
-            final rate = (row['taxRate'] as num?)?.toDouble() ?? 0.0;
-            final rawTaxRev = rate > 0
-                ? double.parse((deduction - (deduction / (1.0 + rate / 100.0))).toStringAsFixed(2))
-                : 0.0;
-            final taxRev = rawTaxRev.clamp(0.0, targetLineTax);
-            final baseRev = double.parse((deduction - taxRev).toStringAsFixed(2));
-            final lineDrop = isInclusive ? deduction : baseRev;
-            await txn.rawUpdate(
-              'UPDATE purchase_order_items SET lineTotal = MAX(0, COALESCE(lineTotal, 0) - ?), taxAmount = MAX(0, COALESCE(taxAmount, 0) - ?) WHERE id = ?',
-              [lineDrop, taxRev, targetPoiId],
-            );
-            totalGrossDeduction += deduction;
-            totalBaseDeduction += baseRev;
-            totalTaxDeduction += taxRev;
-          } else {
-            totalCommercialDiscount += deduction;
-          }
-        }
-
-        if (acceptedQty > 0) {
-          await txn.rawUpdate(
-            '''
-            UPDATE items 
-            SET total = total + ?, 
-                purchasePrice = ?, 
-                supplierId = ?, 
-                purchaseDate = ? 
-            WHERE id = ?
-            ''',
-            [
-              acceptedQty,
-              item['unitCost'],
-              po['supplierId'],
-              receivedDate,
-              itemId,
-            ],
-          );
-        }
-      }
-
-      if (totalGrossDeduction > 0 || totalCommercialDiscount > 0) {
-        await txn.rawUpdate(
-          'UPDATE purchase_orders SET subtotal = MAX(0, COALESCE(subtotal, 0) - ?), taxAmount = MAX(0, COALESCE(taxAmount, 0) - ?), discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
-          [
-            totalBaseDeduction,
-            totalTaxDeduction,
-            totalCommercialDiscount,
-            totalGrossDeduction + totalCommercialDiscount,
-            poId,
-          ],
-        );
-      }
-
-      final allPoi = await txn.query('purchase_order_items', where: 'poId = ?', whereArgs: [poId]);
-      final isAllReceived = allPoi.every((poi) {
-        final qty = poi['qty'] as int? ?? 0;
-        final rec = poi['receivedQty'] as int? ?? 0;
-        final dmg = poi['damagedQty'] as int? ?? 0;
-        return (rec + dmg) >= qty;
-      });
-
-      if (isAllReceived) {
-        final updates = <String, dynamic>{
-          'isReceived': 1,
-          'receivedDate': receivedDate,
-        };
-        if (billNumber.trim().isNotEmpty) {
-          updates['billNumber'] = billNumber.trim();
-        }
-        final existingDue = (po['dueDate'] as String? ?? '').trim();
-        if (existingDue.isEmpty && po['paymentTermDays'] == null) {
-          final supId = po['supplierId'] as int?;
-          if (supId != null) {
-            final supRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id = ?', whereArgs: [supId], limit: 1)).firstOrNull;
-            final termDays = supRow?['paymentTermDays'] as int?;
-            if (termDays != null && termDays >= 0) {
-              updates['paymentTermDays'] = termDays;
-              updates['dueDate'] = computeDueDate(receivedDate, termDays);
-            }
-          }
-        }
-        await txn.update('purchase_orders', updates, where: 'id = ?', whereArgs: [poId]);
-      } else if (billNumber.trim().isNotEmpty) {
-        await txn.update('purchase_orders', {'billNumber': billNumber.trim()}, where: 'id = ?', whereArgs: [poId]);
-      }
-    });
-  }
-
-  static Future<void> returnVendorRental(
-    int poId,
-    String returnDate, {
-    String billNumber = '',
-    double penaltyFee = 0.0,
-    double discount = 0.0,
-  }) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      final po = (await txn.query('purchase_orders', where: 'id = ?', whereArgs: [poId])).firstOrNull;
-      if (po == null) return;
-      if ((po['isCancelled'] as int? ?? 0) == 1) {
-        throw Exception('Cannot return a cancelled vendor rental.');
-      }
-
-      final bool isInclusive = (po['taxMode'] as String? ?? 'exclusive').toLowerCase() == 'inclusive';
-      final String orderDateStr = po['orderDate'] as String? ?? returnDate;
-      final poItems = await txn.query('purchase_order_items', where: 'poId = ?', whereArgs: [poId]);
-
-      double sumBase = 0.0;
-      double sumTax = 0.0;
-      double sumPreDiscGrand = 0.0;
-
-      for (final poi in poItems) {
-        final poiId = poi['id'] as int;
-        final qty = poi['qty'] as int? ?? 0;
-        final rate = (poi['unitCost'] as num?)?.toDouble() ?? 0.0;
-        final unit = ((poi['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
-        final taxRate = (poi['taxRate'] as num?)?.toDouble() ?? 0.0;
-        final lineRaw = RentalUtils.calculateLineRent({
-          'qty': qty,
-          'rentalRate': rate,
-          'billingUnit': unit,
-          'checkoutDate': orderDateStr,
-          'returnDate': returnDate,
-          'returned': 1,
-        });
-
-        double lineBase = lineRaw;
-        double lineTax = 0.0;
-        double lineGrand = lineRaw;
-        if (taxRate > 0) {
-          if (isInclusive) {
-            lineBase = lineRaw / (1.0 + taxRate / 100.0);
-            lineTax = lineRaw - lineBase;
-          } else {
-            lineTax = lineRaw * (taxRate / 100.0);
-            lineGrand = lineRaw + lineTax;
-          }
-        }
-        sumBase += lineBase;
-        sumTax += lineTax;
-        sumPreDiscGrand += lineGrand;
-
-        await txn.update(
-          'purchase_order_items',
-          {
-            'lineTotal': lineRaw,
-            'taxAmount': lineTax,
-            'receivedQty': qty,
-            'receivedDate': returnDate,
-          },
-          where: 'id = ?',
-          whereArgs: [poiId],
-        );
-      }
-
-      final existingPenalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-      final existingDiscount = (po['discount'] as num?)?.toDouble() ?? 0.0;
-      final totalPenalty = existingPenalty + penaltyFee;
-      final totalDiscount = existingDiscount + discount;
-      final grandTotal = (sumPreDiscGrand + totalPenalty - totalDiscount).clamp(0.0, double.infinity);
-
-      final updates = <String, dynamic>{
-        'isReceived': 1,
-        'receivedDate': returnDate,
-        'subtotal': sumBase,
-        'taxAmount': sumTax,
-        'penaltyFee': totalPenalty,
-        'discount': totalDiscount,
-        'grandTotal': grandTotal,
-      };
-      if (billNumber.trim().isNotEmpty) {
-        updates['billNumber'] = billNumber.trim();
-      }
-      final existingDue = (po['dueDate'] as String? ?? '').trim();
-      if (existingDue.isEmpty && po['paymentTermDays'] == null) {
-        final supId = po['supplierId'] as int?;
-        if (supId != null) {
-          final supRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id = ?', whereArgs: [supId], limit: 1)).firstOrNull;
-          final termDays = supRow?['paymentTermDays'] as int?;
-          if (termDays != null && termDays >= 0) {
-            updates['paymentTermDays'] = termDays;
-            updates['dueDate'] = computeDueDate(returnDate, termDays);
-          }
-        }
-      }
-      await txn.update('purchase_orders', updates, where: 'id = ?', whereArgs: [poId]);
-    });
-  }
-
-  static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day'), '^') 
-                FROM purchase_order_items poi 
-                LEFT JOIN items i ON poi.itemId = i.id 
-                WHERE poi.poId = po.id) as itemsSummary''';
-
-  static Future<List<Map<String, dynamic>>> getPurchaseOrders({bool? isReceived}) async {
-    final db = await getDatabase();
-    await _ensureVendorPaymentLogsTableExists(db);
-    String whereClause = '';
-    List<dynamic> whereArgs = [];
-    if (isReceived != null) {
-      if (isReceived) {
-        whereClause = 'WHERE po.isReceived = 1';
-      } else {
-        whereClause = 'WHERE COALESCE(po.isReceived, 0) = 0';
-      }
-    }
-    return await db.rawQuery('''
-        SELECT po.*, 
-               COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), 'Unknown Supplier') as supplierName, 
-               COALESCE(c.phone, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone, 
-               COALESCE(c.phone2, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone2,
-$_poItemsSummarySql
-        FROM purchase_orders po 
-        LEFT JOIN customers c ON po.supplierId = c.id 
-        $whereClause
-        ORDER BY po.id DESC
-     ''', whereArgs);
-  }
-
-  // ------------------------------------------
-  // ACCOUNTS PAYABLE (A/P) LEDGER
-  // ------------------------------------------
-  static Future<int?> recordPOPayment(int poId, double amount, String method, String date, String poNumber, String supplierName, {double discountAmount = 0.0, double roundOff = 0.0, String batchId = '', String referenceNo = ''}) async {
-    final db = await getDatabase();
-    return db.transaction((txn) async {
-      int? insertedLogId;
-      if (amount.abs() > 0.0001 || discountAmount > 0.0001 || roundOff.abs() > 0.0001) {
-        if (amount.abs() > 0.0001) {
-          await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
-        }
-        await _ensureVendorPaymentLogsTableExists(txn);
-        insertedLogId = await txn.insert('vendor_payment_logs', {
-          'poId': poId,
-          'amount': amount,
-          'method': method,
-          'paidAt': date,
-          'batchId': batchId,
-          'referenceNo': referenceNo,
-          'discount': discountAmount > 0.0001 ? discountAmount : 0.0,
-          'roundOff': roundOff.abs() > 0.0001 ? roundOff : 0.0,
-        });
-      }
-      if (discountAmount > 0.0001) {
-        await txn.rawUpdate(
-          'UPDATE purchase_orders SET discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
-          [discountAmount, discountAmount, poId],
-        );
-      }
-      if (roundOff.abs() > 0.0001) {
-        await txn.rawUpdate(
-          'UPDATE purchase_orders SET roundOff = COALESCE(roundOff, 0) + ? WHERE id = ?',
-          [roundOff, poId],
-        );
-      }
-      return insertedLogId;
-    });
-  }
-
-  static Future<({String batchId, List<int> logIds})> recordBulkPOPayment({
-    required List<Map<String, dynamic>> allocations,
-    required String method,
-    required String paidAt,
-    String referenceNo = '',
-  }) async {
-    final db = await getDatabase();
-    return db.transaction((txn) async {
-      await _ensureVendorPaymentLogsTableExists(txn);
-      final bizRows = await txn.query('business_info', where: 'id=1');
-      final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-      final dt = _safeParseDate(paidAt) ?? DateTime.now();
-      final fyPrefix = getFiscalYear(dt, fyStartMonth);
-      final batchId = await generateNextSequence(txn, 'VPAY', fyPrefix);
-      final logIds = <int>[];
-
-      for (final alloc in allocations) {
-        final poId = alloc['poId'] as int;
-        final amount = (alloc['amount'] as num).toDouble();
-        final disc = (alloc['discount'] as num?)?.toDouble() ?? 0.0;
-        final ro = (alloc['roundOff'] as num?)?.toDouble() ?? 0.0;
-        if (amount.abs() <= 0.0001 && disc <= 0.0001 && ro.abs() <= 0.0001) continue;
-
-        if (amount.abs() > 0.0001) {
-          await txn.rawUpdate('UPDATE purchase_orders SET amountPaid = amountPaid + ? WHERE id = ?', [amount, poId]);
-        }
-        final id = await txn.insert('vendor_payment_logs', {
-          'poId': poId,
-          'amount': amount,
-          'method': method,
-          'paidAt': paidAt,
-          'batchId': batchId,
-          'referenceNo': referenceNo,
-          'discount': disc > 0.0001 ? disc : 0.0,
-          'roundOff': ro.abs() > 0.0001 ? ro : 0.0,
-        });
-        logIds.add(id);
-        if (disc > 0.0001) {
-          await txn.rawUpdate(
-            'UPDATE purchase_orders SET discount = COALESCE(discount, 0) + ?, grandTotal = MAX(0, COALESCE(grandTotal, 0) - ?) WHERE id = ?',
-            [disc, disc, poId],
-          );
-        }
-        if (ro.abs() > 0.0001) {
-          await txn.rawUpdate(
-            'UPDATE purchase_orders SET roundOff = COALESCE(roundOff, 0) + ? WHERE id = ?',
-            [ro, poId],
-          );
-        }
-      }
-      return (batchId: batchId, logIds: logIds);
-    });
-  }
-
-  static Future<int> deleteVendorPaymentLog(int logId, {bool deleteWholeBatch = false}) async {
-    final db = await getDatabase();
-    final relPathsToDelete = <String>[];
-    final deletedCount = await db.transaction((txn) async {
-      await _ensureVendorPaymentLogsTableExists(txn);
-      final target = (await txn.query('vendor_payment_logs', where: 'id = ?', whereArgs: [logId])).firstOrNull;
-      if (target == null) return 0;
-
-      final batchId = (target['batchId'] as String? ?? '').trim();
-      final logsToDelete = (deleteWholeBatch && batchId.isNotEmpty)
-          ? await txn.query('vendor_payment_logs', where: 'batchId = ?', whereArgs: [batchId])
-          : [target];
-
-      final Map<int, ({double amt, double disc, double ro})> byPo = {};
-      for (final row in logsToDelete) {
-        final poId = row['poId'] as int;
-        final amt = (row['amount'] as num?)?.toDouble() ?? 0.0;
-        final disc = (row['discount'] as num?)?.toDouble() ?? 0.0;
-        final ro = (row['roundOff'] as num?)?.toDouble() ?? 0.0;
-        final prev = byPo[poId];
-        byPo[poId] = (amt: (prev?.amt ?? 0.0) + amt, disc: (prev?.disc ?? 0.0) + disc, ro: (prev?.ro ?? 0.0) + ro);
-      }
-
-      final ids = logsToDelete.map((r) => r['id'] as int).toList();
-      final placeholders = List.filled(ids.length, '?').join(',');
-      final attRows = await txn.rawQuery(
-        'SELECT storedRelPath FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
-        ['vendor_payment_log', ...ids],
-      );
-      for (final a in attRows) {
-        final rel = a['storedRelPath'] as String? ?? '';
-        if (rel.isNotEmpty) relPathsToDelete.add(rel);
-      }
-      await txn.rawDelete(
-        'DELETE FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
-        ['vendor_payment_log', ...ids],
-      );
-      await txn.rawDelete('DELETE FROM vendor_payment_logs WHERE id IN ($placeholders)', ids);
-
-      for (final e in byPo.entries) {
-        await txn.rawUpdate(
-          'UPDATE purchase_orders SET amountPaid = COALESCE(amountPaid, 0) - ?, discount = MAX(0, COALESCE(discount, 0) - ?), grandTotal = COALESCE(grandTotal, 0) + ?, roundOff = COALESCE(roundOff, 0) - ? WHERE id = ?',
-          [e.value.amt, e.value.disc, e.value.disc, e.value.ro, e.key],
-        );
-      }
-      return ids.length;
-    });
-    for (final rel in relPathsToDelete) {
-      final f = await resolveAttachmentFile(rel);
-      if (f != null) {
-        try { if (await f.exists()) await f.delete(); } catch (_) {}
-      }
-    }
-    return deletedCount;
-  }
-
-  static Future<void> writeOffBadDebt(int firstId, double amount, List<int> allIds) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      // Bad debt is tracked on the head rental line for the group.
-      await txn.rawUpdate('UPDATE rentals SET badDebt=badDebt+? WHERE id=?', [amount, firstId]);
-      // Full write-off closes the rest of the invoice lines.
-      for (final id in allIds) {
-        await txn.rawUpdate('UPDATE rentals SET isSettled=1 WHERE id=?', [id]);
-      }
-    });
-  }
-
-  static Future<int> recoverBadDebt(int firstId, double amount, String method, {String? paidAt, String referenceNo = ''}) async {
-    final db = await getDatabase();
-    return db.transaction((txn) async {
-      final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
-      final orderId = head?['orderId'] as int?;
-      // Recovery is recorded as a normal incoming payment log entry.
-      final logId = await txn.insert('payment_logs', {
-        'orderId': orderId,
-        'fallbackRentalId': orderId == null ? firstId : null,
-        'amount': amount,
-        'method': method,
-        'paidAt': paidAt ?? DateTime.now().toIso8601String(),
-        'referenceNo': referenceNo,
-        'isRecovery': 1,
-      });
-      await txn.rawUpdate('UPDATE rentals SET badDebt=MAX(0, badDebt-?), advanceDeposit=advanceDeposit+? WHERE id=?', [amount, amount, firstId]);
-      await _syncGroupSettlement(txn, orderId: orderId, rentalId: firstId);
-      return logId;
-    });
-  }
-
-  static String formatDateFromDt(DateTime dt) => formatDateByPreference(dt);
-
-  static String formatDateString(String? s) {
-    if (s == null || s.isEmpty) return '';
-    try {
-      return formatDateFromDt(DateTime.parse(s));
-    } catch (_) {
-      return s;
-    }
-  }
-
-  static String isoDate(DateTime dt) => dt.toIso8601String();
-  static String isoNow() => DateTime.now().toIso8601String();
-
-  static String formatPaymentTerms(int? days) {
-    if (days == null || days < 0) return 'Off';
-    if (days == 0) return 'Due on Receipt';
-    return 'NET $days';
-  }
-
-  static String computeDueDate(String baseIso, int? termDays) {
-    if (termDays == null || termDays < 0) return '';
-    final dt = _safeParseDate(baseIso) ?? DateTime.now();
-    return DateTime(dt.year, dt.month, dt.day + termDays).toIso8601String();
-  }
-
-  // ------------------------------------------
-  // SQL SCALABILITY & PAGINATION ENGINE
-  // ------------------------------------------
-  static Future<Map<String, dynamic>> getDashboardData() async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE COALESCE(rentals.isCancelled, 0) = 0",
-    );
-    final groups = groupRentalsByInvoice(rows);
-
-    double pendingCollections = 0.0;
-    final custStats = <String, ({int invoices, double revenue})>{};
-
-    for (final g in groups) {
-      if (!g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01) {
-        pendingCollections += g.balance;
-      }
-      final name = g.contractor.trim();
-      if (name.isNotEmpty && (!g.isSale || g.isFullyReturned)) {
-        final prev = custStats[name] ?? (invoices: 0, revenue: 0.0);
-        custStats[name] = (
-          invoices: prev.invoices + 1,
-          revenue: prev.revenue + g.calculateTotalCost(),
-        );
-      }
-    }
-
-    final topList = custStats.entries
-        .map((e) => {'name': e.key, 'invoices': e.value.invoices, 'revenue': e.value.revenue})
-        .toList()
-      ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
-
-    final pos = await db.query('purchase_orders', where: 'COALESCE(isCancelled, 0) = 0 AND COALESCE(isReceived, 1) = 1');
-    double pendingPayables = 0.0;
-    for (final po in pos) {
-      final bal = poBalance(po);
-      if (bal > 0.01) pendingPayables += bal;
-    }
-
-    return {
-      'pendingCollections': pendingCollections,
-      'pendingPayables': pendingPayables,
-      'topCustomers': topList.take(5).toList(),
-    };
-  }
-
-  static Future<List<Map<String, dynamic>>> getOverdueRentals(int overdueDays) async {
-    final db = await getDatabase();
-    final cutoff = isoDate(DateTime.now().subtract(Duration(days: overdueDays)));
-    return db.rawQuery('''
-      SELECT rentals.orderId,
-             MIN(rentals.id) as fallbackRentalId,
-             MAX(COALESCE(o.proformaNumber, '')) as proformaNumber,
-             MAX(COALESCE(NULLIF(o.orderType, ''), rentals.orderType, 'rental')) as orderType,
-             rentals.contractor, rentals.checkoutDate,
-             MAX(COALESCE(rentals.expectedReturnDate, '')) as expectedReturnDate,
-             COUNT(rentals.id) as itemCount 
-      FROM rentals 
-      LEFT JOIN orders o ON rentals.orderId = o.id
-      WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0
-        AND (
-          (COALESCE(expectedReturnDate, '') != '' AND date(expectedReturnDate) < date('now', 'localtime'))
-          OR (LOWER(COALESCE(NULLIF(o.orderType, ''), rentals.orderType, 'rental')) != 'sale' AND COALESCE(expectedReturnDate, '') = '' AND checkoutDate <= ?)
-        )
-      GROUP BY rentals.orderId, rentals.contractor, rentals.checkoutDate
-      ORDER BY rentals.checkoutDate ASC
-    ''', [cutoff]);
-  }
-
-  static Future<List<Map<String, dynamic>>> getOverduePurchaseOrders() async {
-    final db = await getDatabase();
-    return db.rawQuery('''
-      SELECT po.*,
-             COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), 'Unknown Supplier') as supplierName
-      FROM purchase_orders po
-      LEFT JOIN customers c ON po.supplierId = c.id
-      WHERE COALESCE(po.isReceived, 0) = 0
-        AND COALESCE(po.isCancelled, 0) = 0
-        AND COALESCE(po.expectedDeliveryDate, '') != ''
-        AND date(po.expectedDeliveryDate) < date('now', 'localtime')
-      ORDER BY po.expectedDeliveryDate ASC
-    ''');
-  }
-
-  // ------------------------------------------
-  // Ledger Search & Filtering (Outstanding tab)
-  // ------------------------------------------
-  // Treat invoice-like input as explicit ID intent: "15", "#15", "INV#15", "Invoice 15".
-  static bool _isLedgerIdIntent(String rawSearch) {
-    final trimmed = rawSearch.trim();
-    if (trimmed.isEmpty) return false;
-    final digitsOnly = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digitsOnly.isEmpty) return false;
-    return RegExp(r'^\s*#?\s*\d+\s*$').hasMatch(trimmed) ||
-        RegExp(r'\b(?:inv|invoice)\s*#?\s*\d+\b', caseSensitive: false).hasMatch(trimmed);
-  }
-
-  static String _normalizeLedgerText(String input) => input
-      .toLowerCase()
-      .replaceAll(RegExp(r'[^a-z0-9]'), '');
-
-  // Unified invoice key across grouped and fallback rentals.
-  static int? _ledgerGroupIdOf(RentalGroup group) =>
-      group.orderId ?? group.fallbackId ?? (group.items.firstOrNull?['id'] as int?);
-
-  // Search matcher used only for the Outstanding ledger list.
-  // Supports plain text matching plus normalized matching (ignores spaces/symbols).
-  static bool _ledgerMatchesSearch(RentalGroup group, String rawSearch) {
-    final trimmed = rawSearch.trim();
-    if (trimmed.isEmpty) return true;
-
-    final lower = trimmed.toLowerCase();
-    final normalized = _normalizeLedgerText(trimmed);
-    final digitsOnly = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
-    final parsedSearchId = int.tryParse(digitsOnly);
-    final groupId = _ledgerGroupIdOf(group);
-
-    if (_isLedgerIdIntent(trimmed) && parsedSearchId != null && groupId == parsedSearchId) {
-      return true;
-    }
-
-    final fields = <String>[
-      group.contractor,
-      group.phone,
-      group.phone2,
-      group.address,
-      group.proformaNumber,
-      group.invoiceNumber,
-      group.customerRefNo,
-      if (groupId != null) groupId.toString(),
-      ...group.items.map((i) => i['orderCustomerName'] as String? ?? ''),
-    ];
-
-    for (final f in fields) {
-      final v = f.toLowerCase();
-      if (v.contains(lower)) return true;
-      if (normalized.isNotEmpty && _normalizeLedgerText(v).contains(normalized)) return true;
-    }
-
-    if (parsedSearchId != null && groupId != null && groupId.toString().contains(parsedSearchId.toString())) {
-      return true;
-    }
-    return false;
-  }
-
-  static Future<List<RentalGroup>> _getFilteredLedgerGroups({
-    required String filterMode,
-    required String search,
-    int? orderId,
-    int? fallbackRentalId,
-  }) async {
-    final db = await getDatabase();
-    // Pull once, then apply business rules in Dart to keep search behavior deterministic.
-    final lines = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, COALESCE(orders.customerName, '') as orderCustomerName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
-          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
-          "CASE WHEN (rentals.phone2 IS NULL OR rentals.phone2 = '') THEN COALESCE(customers.phone2, '') ELSE rentals.phone2 END as phone2 "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN customers ON customers.name=rentals.contractor "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "ORDER BY rentals.checkoutDate ASC, rentals.id ASC",
-    );
-
-    var groups = groupRentalsByInvoice(lines);
-
-    final trimmedSearch = search.trim();
-    final digitsOnly = trimmedSearch.replaceAll(RegExp(r'[^0-9]'), '');
-    final parsedSearchId = int.tryParse(digitsOnly);
-    final scopedGroupId = orderId ??
-        fallbackRentalId ??
-        ((_isLedgerIdIntent(trimmedSearch) && parsedSearchId != null) ? parsedSearchId : null);
-
-    // Scoped mode (navigation from History/Transactions): bypass global outstanding rules.
-    if (scopedGroupId != null) {
-      groups = groups.where((g) => _ledgerGroupIdOf(g) == scopedGroupId).toList();
-      // Ensure we do not show fully paid/settled records in the Outstanding tab.
-      groups = groups.where((g) => !g.isSettled && (g.isCancelled ? g.balance < -0.01 : g.balance.abs() > 0.01)).toList();
-      return groups;
-    }
-
-    // Global Outstanding view rules (includes cancelled invoices with orphaned unrefunded advances).
-    groups = groups.where((g) => (g.isFullyReturned || g.isCancelled) && !g.isSettled).toList();
-    if (filterMode == 'Amount Due') {
-      groups = groups.where((g) => !g.isCancelled && g.balance > 0.01).toList();
-    } else if (filterMode == 'Refund Due') {
-      groups = groups.where((g) => g.balance < -0.01).toList();
-    } else {
-      groups = groups.where((g) => (!g.isCancelled && g.balance > 0.01) || g.balance < -0.01).toList();
-    }
-
-    if (trimmedSearch.isNotEmpty) {
-      groups = groups.where((g) => _ledgerMatchesSearch(g, trimmedSearch)).toList();
-    }
-
-    groups.sort((a, b) {
-      final byDate = b.checkoutDate.compareTo(a.checkoutDate);
-      if (byDate != 0) return byDate;
-      return (_ledgerGroupIdOf(b) ?? 0).compareTo(_ledgerGroupIdOf(a) ?? 0);
-    });
-    return groups;
-  }
-
-  static Future<Map<String, double>> getLedgerTotals({
-    required String filterMode,
-    required String search,
-    int? orderId,
-    int? fallbackRentalId
-  }) async {
-    // Totals are derived from the exact same filtered set as the list to avoid mismatch.
-    final groups = await _getFilteredLedgerGroups(
-      filterMode: filterMode,
-      search: search,
-      orderId: orderId,
-      fallbackRentalId: fallbackRentalId,
-    );
-    double totalDue = 0.0;
-    double totalRefund = 0.0;
-    for (final g in groups) {
-      if (g.balance > 0.01) totalDue += g.balance;
-      if (g.balance < -0.01) totalRefund += g.balance.abs();
-    }
-    return {
-      'totalDue': totalDue,
-      'totalRefund': totalRefund,
-      'count': groups.length.toDouble(),
-    };
-  }
-
-  static Future<List<RentalGroup>> getPaginatedLedgerGroups({
-    required int offset,
-    required int limit,
-    required String filterMode,
-    required String search,
-    int? orderId,
-    int? fallbackRentalId
-  }) async {
-    final groups = await _getFilteredLedgerGroups(
-      filterMode: filterMode,
-      search: search,
-      orderId: orderId,
-      fallbackRentalId: fallbackRentalId,
-    );
-    if (offset >= groups.length || limit <= 0) return [];
-    final end = (offset + limit) > groups.length ? groups.length : (offset + limit);
-    return groups.sublist(offset, end);
-  }
-
-  static Map<String, pw.Font>? _cachedFonts;
-  static String? _cachedFontKey;
-
-  static void invalidateFontCache() {
-    _cachedFonts = null;
-    _cachedFontKey = null;
-  }
-
-  static Future<Map<String, pw.Font>> _loadPdfFonts() async {
-    final family = appSettingsNotifier.fontFamily;
-    if (_cachedFonts != null && _cachedFontKey == family) return _cachedFonts!;
-
-    String regAsset = 'assets/fonts/IBMPlexSansCondensed-Regular.ttf';
-    String boldAsset = 'assets/fonts/IBMPlexSansCondensed-Bold.ttf';
-    String italicAsset = 'assets/fonts/IBMPlexSansCondensed-Italic.ttf';
-
-    if (family == 'Roboto') {
-      regAsset = 'assets/fonts/Roboto-Regular.ttf';
-      boldAsset = 'assets/fonts/Roboto-Bold.ttf';
-      italicAsset = 'assets/fonts/Roboto-Italic.ttf';
-    }
-
-    final regular = pw.Font.ttf(await rootBundle.load(regAsset));
-    final bold = pw.Font.ttf(await rootBundle.load(boldAsset));
-    final italic = pw.Font.ttf(await rootBundle.load(italicAsset));
-    _cachedFonts = {'regular': regular, 'bold': bold, 'italic': italic};
-    _cachedFontKey = family;
-    return _cachedFonts!;
-  }
-
-  static Future<Map<String, int>> getDashboardStats({int overdueDays = 30}) async {
-    final db = await getDatabase();
-    int q(List<Map> r) => r.first['c'] as int? ?? 0;
-    final cutoff = isoDate(DateTime.now().subtract(Duration(days: overdueDays)));
-    return {
-      'items': q(await db.rawQuery('SELECT COUNT(*) as c FROM items')),
-      'activeRentals': q(await db.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0')),
-      'activeOrders': q(await db.rawQuery("SELECT COUNT(DISTINCT COALESCE('o:' || orderId, 'r:' || id)) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0")),
-      'returned': q(await db.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE returned=1 AND COALESCE(isCancelled, 0) = 0')),
-      'returnedOrders': q(await db.rawQuery("SELECT COUNT(DISTINCT COALESCE('o:' || orderId, 'r:' || id)) as c FROM rentals WHERE returned=1 AND COALESCE(isCancelled, 0) = 0")),
-      'customers': q(await db.rawQuery("SELECT COUNT(*) as c FROM customers WHERE partyType = 'Customer'")),
-      'overdue': q(await db.rawQuery(
-        "SELECT COUNT(*) as c FROM rentals r LEFT JOIN orders o ON o.id = r.orderId WHERE (r.returned=0 OR r.returned IS NULL) AND COALESCE(r.isCancelled, 0) = 0 AND ((COALESCE(r.expectedReturnDate, '') != '' AND date(r.expectedReturnDate) < date('now', 'localtime')) OR (LOWER(COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental')) != 'sale' AND COALESCE(r.expectedReturnDate, '') = '' AND r.checkoutDate <= ?))",
-        [cutoff],
-      )),
-      'overduePOs': q(await db.rawQuery(
-        "SELECT COUNT(*) as c FROM purchase_orders WHERE COALESCE(isReceived, 0) = 0 AND COALESCE(isCancelled, 0) = 0 AND COALESCE(expectedDeliveryDate, '') != '' AND date(expectedDeliveryDate) < date('now', 'localtime')",
-      )),
-      'pendingPOs': q(await db.rawQuery(
-        "SELECT COUNT(*) as c FROM purchase_orders WHERE COALESCE(isReceived, 0) = 0 AND COALESCE(isCancelled, 0) = 0",
-      )),
-    };
-  }
-
-  static Future<List<Map<String, dynamic>>> getActiveHoldersForItem(int itemId) async {
-    final db = await getDatabase();
-    return db.rawQuery('''
-      SELECT r.id, r.orderId, r.contractor, r.phone, r.qty, r.checkoutDate,
-             COALESCE(r.expectedReturnDate, '') as expectedReturnDate,
-             r.rentalRate, COALESCE(r.billingUnit, 'day') as billingUnit,
-             COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental') as orderType,
-             COALESCE(o.proformaNumber, '') as proformaNumber
-      FROM rentals r
-      LEFT JOIN orders o ON o.id = r.orderId
-      WHERE r.itemId = ? AND (r.returned = 0 OR r.returned IS NULL) AND COALESCE(r.isCancelled, 0) = 0
-      ORDER BY r.checkoutDate ASC, r.id ASC
-    ''', [itemId]);
-  }
-
-  static Future<List<Map<String, dynamic>>> getItems({String? search, String? category}) async {
-    final db = await getDatabase();
-    final where = <String>[];
-    final args = <dynamic>[];
-    if (search != null && search.isNotEmpty) {
-      where.add('(name LIKE ? OR category LIKE ? OR taxCode LIKE ? OR notes LIKE ?)');
-      args.addAll(['%$search%', '%$search%', '%$search%', '%$search%']);
-    }
-    if (category != null && category != 'All') {
-      where.add('category = ?');
-      args.add(category);
-    }
-    return db.query(
-        'items',
-        where: where.isEmpty ? null : where.join(' AND '),
-        whereArgs: args.isEmpty ? null : args,
-        orderBy: 'name ASC'
-    );
-  }
-
-  static Future<List<String>> getCategories() async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery("SELECT DISTINCT category FROM items ORDER BY category ASC");
-    return rows.map((r) => r['category'] as String? ?? 'General').toList();
-  }
-
-  static Future<void> insertItem(String name, int total, String category, String notes, {double purchasePrice = 0.0, String purchaseDate = '', int expectedLifeMonths = 0, double? defaultTaxRate, String taxCode = '', String billingUnit = 'day', double? defaultRentalRate, double? defaultSalePrice}) async {
-    final db = await getDatabase();
-    await db.insert('items', {
-      'name': name,
-      'total': total,
-      'rented': 0,
-      'category': category,
-      'notes': notes,
-      'purchasePrice': purchasePrice,
-      'purchaseDate': purchaseDate,
-      'expectedLifeMonths': expectedLifeMonths,
-      'defaultTaxRate': defaultTaxRate,
-      'taxCode': taxCode,
-      'billingUnit': billingUnit == 'month' ? 'month' : 'day',
-      'defaultRentalRate': defaultRentalRate,
-      'defaultSalePrice': defaultSalePrice,
-    });
-  }
-
-  static Future<void> updateItem(int id, String name, int total, String category, String notes, {double purchasePrice = 0.0, String purchaseDate = '', int expectedLifeMonths = 0, double? defaultTaxRate, String taxCode = '', String billingUnit = 'day', double? defaultRentalRate, double? defaultSalePrice, int? lostQty}) async {
-    final db = await getDatabase();
-    final rows = await db.query('items', columns: ['rented', 'lostQty'], where: 'id=?', whereArgs: [id]);
-    final rented = rows.firstOrNull?['rented'] as int? ?? 0;
-    final clampedRented = rented > total ? total : rented;
-    final currentLost = rows.firstOrNull?['lostQty'] as int? ?? 0;
-    final maxLost = (total - clampedRented).clamp(0, total);
-    final clampedLost = (lostQty ?? currentLost).clamp(0, maxLost);
-    await db.update('items', {
-      'name': name,
-      'total': total,
-      'rented': clampedRented,
-      'lostQty': clampedLost,
-      'category': category,
-      'notes': notes,
-      'purchasePrice': purchasePrice,
-      'purchaseDate': purchaseDate,
-      'expectedLifeMonths': expectedLifeMonths,
-      'defaultTaxRate': defaultTaxRate,
-      'taxCode': taxCode,
-      'billingUnit': billingUnit == 'month' ? 'month' : 'day',
-      'defaultRentalRate': defaultRentalRate,
-      'defaultSalePrice': defaultSalePrice,
-    }, where: 'id=?', whereArgs: [id]);
-  }
-
-  static Future<List<Map<String, dynamic>>> getAllRentals({String? search, int? limit, int? offset}) async {
-    final db = await getDatabase();
-    final args = <dynamic>[];
-    String where = '';
-
-    if (search != null && search.isNotEmpty) {
-      where = "WHERE rentals.contractor LIKE ? OR items.name LIKE ? OR COALESCE(orders.proformaNumber, '') LIKE ? OR COALESCE(orders.invoiceNumber, '') LIKE ? OR COALESCE(orders.customerRefNo, '') LIKE ?";
-      args.addAll(['%$search%', '%$search%', '%$search%', '%$search%', '%$search%']);
-    }
-
-    String limitClause = '';
-    if (limit != null) {
-      limitClause = " LIMIT $limit";
-      if (offset != null) {
-        limitClause += " OFFSET $offset";
-      }
-    }
-
-    final rows = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
-          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
-          "CASE WHEN (rentals.phone2 IS NULL OR rentals.phone2 = '') THEN COALESCE(customers.phone2, '') ELSE rentals.phone2 END as phone2 "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN customers ON (rentals.customerId IS NOT NULL AND customers.id = rentals.customerId) OR (rentals.customerId IS NULL AND customers.name = rentals.contractor AND customers.partyType = 'Customer') "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "$where ORDER BY rentals.checkoutDate ASC, rentals.id ASC$limitClause",
-      args.isEmpty ? null : args,
-    );
-    return rows;
-  }
-
-  static Future<void> _syncGroupSettlement(Transaction txn, {int? orderId, int? rentalId}) async {
-    assert(orderId != null || rentalId != null);
-    final lines = await txn.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-      "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-      "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-      "FROM rentals JOIN items ON rentals.itemId=items.id "
-      "LEFT JOIN orders ON orders.id=rentals.orderId "
-      "WHERE ${orderId != null ? 'rentals.orderId = ?' : 'rentals.id = ?'}",
-      [orderId ?? rentalId],
-    );
-    if (lines.isEmpty) return;
-    final grp = RentalGroup(orderId: orderId, fallbackId: orderId == null ? rentalId : null, items: lines);
-    final int settledVal = (grp.isCancelled || grp.isFullyReturned) && grp.balance.abs() <= 0.01 ? 1 : 0;
-    await txn.rawUpdate(
-      'UPDATE rentals SET isSettled = ? WHERE ${orderId != null ? 'orderId = ?' : 'id = ?'}',
-      [settledVal, orderId ?? rentalId],
-    );
-  }
-
-  static Future<void> updateRentalGroup(RentalGroup group, {
-    required String contractor, required String phone, required String phone2,
-    required String address, required double advanceDeposit, required String paymentMethod,
-    required String checkoutDate, required String notes, String expectedReturnDate = '', String? customerRefNo,
-    bool updatePaymentTerms = false, int? paymentTermDays,
-  }) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      if (group.isCancelled) {
-        throw Exception('Cannot edit a cancelled/voided order.');
-      }
-      if (group.orderId != null) {
-        // Check if a final invoice already exists for this order
-        final orderData = await txn.query('orders', columns: ['invoiceNumber', 'voidedAt'], where: 'id=?', whereArgs: [group.orderId]);
-        final hasInvoice = orderData.isNotEmpty && (orderData.first['invoiceNumber'] as String? ?? '').isNotEmpty;
-        final isVoided = orderData.isNotEmpty && (orderData.first['voidedAt'] as String? ?? '').isNotEmpty;
-
-        if (isVoided) {
-          throw Exception('Cannot edit a cancelled/voided order.');
-        }
-        if (hasInvoice && !appSettingsNotifier.allowFinalInvoiceEditing) {
-          throw Exception('Cannot edit: A final invoice has already been issued. Change the lock setting in Settings.');
-        }
-
-        final orderUpdates = <String, dynamic>{
-          'customerName': contractor,
-          'createdDate': checkoutDate,
-        };
-        if (customerRefNo != null) orderUpdates['customerRefNo'] = customerRefNo.trim();
-        if (updatePaymentTerms) {
-          DateTime? latestRet;
-          for (final r in group.items) {
-            final d = _safeParseDate(r['returnDate']);
-            if (d != null && (latestRet == null || d.isAfter(latestRet))) latestRet = d;
-          }
-          final baseIso = latestRet != null ? isoDate(latestRet) : checkoutDate;
-          orderUpdates['paymentTermDays'] = (paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null;
-          orderUpdates['dueDate'] = computeDueDate(baseIso, paymentTermDays);
-        }
-        await txn.update('orders', orderUpdates, where: 'id=?', whereArgs: [group.orderId]);
-      }
-
-      bool isFirst = true;
-      for (final r in group.items) {
-        await txn.update('rentals', {
-          'contractor': contractor,
-          'phone': phone,
-          'phone2': phone2,
-          'address': address,
-          'advanceDeposit': isFirst ? advanceDeposit : 0.0,
-          'checkoutDate': checkoutDate,
-          'expectedReturnDate': expectedReturnDate,
-          'notes': notes,
-          'paymentMethod': isFirst ? paymentMethod : ''
-        }, where: 'id=?', whereArgs: [r['id']]);
-        isFirst = false;
-      }
-
-      final fallbackId = group.fallbackId ?? (group.items.first['id'] as int);
-      final logs = group.orderId != null
-          ? await txn.query('payment_logs', where: 'orderId=?', whereArgs: [group.orderId], orderBy: 'id ASC')
-          : await txn.query('payment_logs', where: 'fallbackRentalId=?', whereArgs: [fallbackId], orderBy: 'id ASC');
-
-      final laterSum = logs.length > 1
-          ? logs.skip(1).fold<double>(0.0, (s, l) => s + ((l['amount'] as num?)?.toDouble() ?? 0.0))
-          : 0.0;
-      final firstTarget = advanceDeposit - laterSum;
-
-      if (logs.length > 1 && laterSum > 0.0001 && firstTarget < -0.0001) {
-        throw Exception('Advance/Paid cannot be less than subsequent recorded payments (${formatMoney(laterSum)}). Delete later payment logs first.');
-      }
-
-      if (logs.isNotEmpty) {
-        final firstLogId = logs.first['id'] as int;
-        final firstDisc = (logs.first['discount'] as num?)?.toDouble() ?? 0.0;
-        if (firstTarget.abs() < 0.0001 && firstDisc <= 0.0001) {
-          await txn.delete('payment_logs', where: 'id=?', whereArgs: [firstLogId]);
-        } else {
-          final logUpdates = <String, dynamic>{
-            'amount': firstTarget,
-            'method': paymentMethod,
-          };
-          final oldPaidDate = (logs.first['paidAt'] as String? ?? '').split('T').first;
-          final oldCheckoutDate = group.checkoutDate.split('T').first;
-          if (oldPaidDate == oldCheckoutDate) {
-            logUpdates['paidAt'] = checkoutDate;
-          }
-          await txn.update('payment_logs', logUpdates, where: 'id=?', whereArgs: [firstLogId]);
-        }
-      } else if (advanceDeposit.abs() > 0.0001) {
-        await txn.insert('payment_logs', {
-          'orderId': group.orderId,
-          'fallbackRentalId': group.orderId == null ? fallbackId : null,
-          'amount': advanceDeposit,
-          'method': paymentMethod,
-          'paidAt': checkoutDate,
-        });
-      }
-
-      await _syncGroupSettlement(txn, orderId: group.orderId, rentalId: fallbackId);
-    });
-  }
-
-  static Future<void> _finalizeOrderInvoice(Transaction txn, int orderId, String returnDate) async {
-    final orderRow = (await txn.query('orders', where: 'id=?', whereArgs: [orderId])).firstOrNull;
-    if (orderRow == null) return;
-    final updates = <String, dynamic>{};
-    if ((orderRow['invoiceNumber'] as String? ?? '').isEmpty) {
-      final bizRows = await txn.query('business_info', where: 'id=1');
-      final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-      final dt = DateTime.parse(returnDate);
-      final fyPrefix = getFiscalYear(dt, fyStartMonth);
-      updates['invoiceNumber'] = await generateNextSequence(txn, 'INV', fyPrefix);
-    }
-    final existingDue = (orderRow['dueDate'] as String? ?? '').trim();
-    if (existingDue.isEmpty && orderRow['paymentTermDays'] == null) {
-      final custId = orderRow['customerId'] as int?;
-      if (custId != null) {
-        final custRow = (await txn.query('customers', columns: ['paymentTermDays'], where: 'id=?', whereArgs: [custId], limit: 1)).firstOrNull;
-        final termDays = custRow?['paymentTermDays'] as int?;
-        if (termDays != null && termDays >= 0) {
-          updates['paymentTermDays'] = termDays;
-          updates['dueDate'] = computeDueDate(returnDate, termDays);
-        }
-      }
-    }
-    if (updates.isNotEmpty) {
-      await txn.update('orders', updates, where: 'id=?', whereArgs: [orderId]);
-    }
-  }
-
-  static Future<void> returnOrderGroup(List<Map<String, dynamic>> items, String returnDate, {String? customerRefNo}) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      for (final r in items) {
-        final itemId = r['itemId'] as int;
-        final qty = r['qty'] as int;
-        final rInfo = (await txn.rawQuery(
-          "SELECT COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental') as orderType "
-          "FROM rentals r LEFT JOIN orders o ON o.id = r.orderId WHERE r.id = ?",
-          [r['id']],
-        )).firstOrNull;
-        final isSale = ((rInfo?['orderType'] ?? r['orderOrderType'] ?? r['orderType']) as String? ?? 'rental').toLowerCase() == 'sale';
-        final rows = await txn.query('items', columns: ['rented'], where: 'id=?', whereArgs: [itemId]);
-        final rented = rows.firstOrNull?['rented'] as int? ?? 0;
-        await txn.rawUpdate('UPDATE items SET rented=rented-? WHERE id=?', [qty.clamp(0, rented), itemId]);
-        if (isSale) {
-          await txn.rawUpdate('UPDATE items SET total = MAX(0, total - ?) WHERE id = ?', [qty, itemId]);
-        }
-        await txn.rawUpdate('UPDATE rentals SET returned=1, returnDate=? WHERE id=?', [returnDate, r['id']]);
-      }
-
-      if (items.isNotEmpty && items.first['orderId'] != null) {
-        final orderId = items.first['orderId'] as int;
-        if (customerRefNo != null) {
-          await txn.update('orders', {'customerRefNo': customerRefNo.trim()}, where: 'id=?', whereArgs: [orderId]);
-        }
-        final activeCount = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=? AND (returned=0 OR returned IS NULL)', [orderId])).first['c'] as int? ?? 0;
-        if (activeCount == 0) {
-          await _finalizeOrderInvoice(txn, orderId, returnDate);
-        }
-        await _syncGroupSettlement(txn, orderId: orderId);
-      } else {
-        for (final r in items) {
-          await _syncGroupSettlement(txn, rentalId: r['id'] as int);
-        }
-      }
-    });
-  }
-
-  static Future<void> returnMultiplePartial(List<Map<String, dynamic>> returns, String returnDate, {String? customerRefNo}) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      int? orderId;
-      final Set<int> touchedStandaloneIds = {};
-      for (final ret in returns) {
-        final rental = ret['rental'] as Map<String, dynamic>;
-        int? lineOrderId = rental['orderId'] as int?;
-        orderId ??= lineOrderId;
-        final goodQty = ret['goodQty'] as int;
-        final damagedQty = ret['damagedQty'] as int;
-        final penalty = ret['penalty'] as double;
-        final totalReturnQty = goodQty + damagedQty;
-
-        if (totalReturnQty <= 0) continue;
-
-        final rentalId = rental['id'] as int;
-        final itemId = rental['itemId'] as int;
-        final currentQty = rental['qty'] as int;
-        final rInfo = (await txn.rawQuery(
-          "SELECT COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental') as orderType "
-          "FROM rentals r LEFT JOIN orders o ON o.id = r.orderId WHERE r.id = ?",
-          [rentalId],
-        )).firstOrNull;
-        final isSale = ((rInfo?['orderType'] ?? rental['orderOrderType'] ?? rental['orderType']) as String? ?? 'rental').toLowerCase() == 'sale';
-
-        await txn.rawUpdate('UPDATE items SET rented=MAX(0, rented-?) WHERE id=?', [totalReturnQty, itemId]);
-
-        if (isSale) {
-          await txn.rawUpdate('UPDATE items SET total=MAX(0, total-?) WHERE id=?', [totalReturnQty, itemId]);
-        } else if (damagedQty > 0) {
-          await txn.rawUpdate('UPDATE items SET lostQty=lostQty+? WHERE id=?', [damagedQty, itemId]);
-        }
-
-        if (totalReturnQty >= currentQty) {
-          await txn.rawUpdate('UPDATE rentals SET returned=1, returnDate=?, penaltyFee=?, damagedQty=? WHERE id=?', [returnDate, penalty, damagedQty, rentalId]);
-          if (lineOrderId == null) touchedStandaloneIds.add(rentalId);
-        } else {
-          if (lineOrderId == null) {
-            final bizRows = await txn.query('business_info', where: 'id=1');
-            final biz = bizRows.isNotEmpty ? bizRows.first : <String, dynamic>{};
-            final fyStartMonth = biz['fyStartMonth'] as int? ?? 4;
-            final cDateStr = (rental['checkoutDate'] as String? ?? '').trim();
-            final dt = _safeParseDate(cDateStr) ?? DateTime.now();
-            final fyPrefix = getFiscalYear(dt, fyStartMonth);
-            final proformaNum = await generateNextSequence(txn, 'ORD', fyPrefix);
-            final newOrderId = await txn.insert('orders', {
-              'customerId': rental['customerId'],
-              'customerName': rental['contractor'] ?? '',
-              'createdDate': cDateStr.isNotEmpty ? cDateStr : returnDate,
-              'proformaNumber': proformaNum,
-              'customerRefNo': (customerRefNo ?? '').trim(),
-              'taxType': (rental['taxType'] as String?)?.isNotEmpty == true ? rental['taxType'] : 'none',
-              'taxRate': rental['taxRate'] ?? 0.0,
-              'taxMode': (rental['taxMode'] as String?)?.isNotEmpty == true ? rental['taxMode'] : 'exclusive',
-              'taxRegNo': biz['taxRegNo'] ?? '',
-              'orderType': isSale ? 'sale' : 'rental',
-            });
-            await txn.update('rentals', {'orderId': newOrderId}, where: 'id=?', whereArgs: [rentalId]);
-            await txn.update(
-              'payment_logs',
-              {'orderId': newOrderId, 'fallbackRentalId': null},
-              where: 'fallbackRentalId=?',
-              whereArgs: [rentalId],
-            );
-            lineOrderId = newOrderId;
-            orderId ??= newOrderId;
-          }
-          await txn.insert('rentals', {
-            'itemId': itemId,
-            'orderId': lineOrderId,
-            'customerId': rental['customerId'],
-            'contractor': rental['contractor'],
-            'phone': rental['phone'] ?? '',
-            'phone2': rental['phone2'] ?? '',
-            'address': rental['address'],
-            'advanceDeposit': 0.0,
-            'discount': 0.0,
-            'qty': totalReturnQty,
-            'checkoutDate': rental['checkoutDate'],
-            'expectedReturnDate': rental['expectedReturnDate'] ?? '',
-            'rentalRate': rental['rentalRate'],
-            'returned': 1,
-            'returnDate': returnDate,
-            'notes': rental['notes'],
-            'isSettled': 0,
-            'paymentMethod': rental['paymentMethod'] ?? '',
-            'penaltyFee': penalty,
-            'damagedQty': damagedQty,
-            'taxRate': rental['taxRate'],
-            'taxType': rental['taxType'] ?? '',
-            'taxMode': rental['taxMode'] ?? '',
-            'taxCode': rental['taxCode'] ?? '',
-            'billingUnit': rental['billingUnit'] ?? 'day',
-            'orderType': isSale ? 'sale' : 'rental',
-          });
-          await txn.rawUpdate('UPDATE rentals SET qty=qty-? WHERE id=?', [totalReturnQty, rentalId]);
-        }
-      }
-
-      if (orderId != null) {
-        if (customerRefNo != null) {
-          await txn.update('orders', {'customerRefNo': customerRefNo.trim()}, where: 'id=?', whereArgs: [orderId]);
-        }
-        final activeCount = (await txn.rawQuery('SELECT COUNT(*) as c FROM rentals WHERE orderId=? AND (returned=0 OR returned IS NULL)', [orderId])).first['c'] as int? ?? 0;
-        if (activeCount == 0) {
-          await _finalizeOrderInvoice(txn, orderId, returnDate);
-        }
-        await _syncGroupSettlement(txn, orderId: orderId);
-      }
-      for (final rid in touchedStandaloneIds) {
-        await _syncGroupSettlement(txn, rentalId: rid);
-      }
-    });
-  }
-
-  static Future<int?> addPaymentToRentalGroup(int firstId, double amount, bool isFull, List<int> allIds, {String paymentMethod = '', double discountAmount = 0.0, double roundOff = 0.0, String? paidAt, String batchId = '', String referenceNo = ''}) async {
-    final db = await getDatabase();
-    return db.transaction((txn) async {
-      int? insertedLogId;
-      final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
-      final orderId = head?['orderId'] as int?;
-      // Store an explicit payment/refund log when a monetary amount, discount, or round-off was entered.
-      if (amount.abs() > 0.0001 || discountAmount > 0.0001 || roundOff.abs() > 0.0001) {
-        insertedLogId = await txn.insert('payment_logs', {
-          'orderId': orderId,
-          'fallbackRentalId': orderId == null ? firstId : null,
-          'amount': amount,
-          'method': paymentMethod,
-          'paidAt': paidAt ?? DateTime.now().toIso8601String(),
-          'batchId': batchId,
-          'referenceNo': referenceNo,
-          'discount': discountAmount > 0.0001 ? discountAmount : 0.0,
-          'roundOff': roundOff.abs() > 0.0001 ? roundOff : 0.0,
-        });
-      }
-      // Keep running financial state on the group head row.
-      await txn.rawUpdate(
-        'UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, roundOff=COALESCE(roundOff, 0)+?, paymentMethod=? WHERE id=?',
-        [amount, discountAmount, roundOff, paymentMethod, firstId],
-      );
-      await _syncGroupSettlement(txn, orderId: orderId, rentalId: firstId);
-      return insertedLogId;
-    });
-  }
-
-  static Future<({String batchId, List<int> logIds})> recordBulkOrderPayment({
-    required List<Map<String, dynamic>> allocations,
-    required String paymentMethod,
-    required String paidAt,
-    String referenceNo = '',
-  }) async {
-    final db = await getDatabase();
-    return db.transaction((txn) async {
-      final bizRows = await txn.query('business_info', where: 'id=1');
-      final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-      final dt = _safeParseDate(paidAt) ?? DateTime.now();
-      final fyPrefix = getFiscalYear(dt, fyStartMonth);
-      final batchId = await generateNextSequence(txn, 'PAY', fyPrefix);
-      final logIds = <int>[];
-
-      for (final alloc in allocations) {
-        final firstId = alloc['firstId'] as int;
-        final amount = (alloc['amount'] as num).toDouble();
-        final disc = (alloc['discount'] as num?)?.toDouble() ?? 0.0;
-        final ro = (alloc['roundOff'] as num?)?.toDouble() ?? 0.0;
-        final isFull = alloc['isFull'] as bool? ?? false;
-        if (amount.abs() <= 0.0001 && disc <= 0.0001 && ro.abs() <= 0.0001 && !isFull) continue;
-
-        final head = (await txn.query('rentals', columns: ['orderId'], where: 'id=?', whereArgs: [firstId], limit: 1)).firstOrNull;
-        final orderId = head?['orderId'] as int?;
-        if (amount.abs() > 0.0001 || disc > 0.0001 || ro.abs() > 0.0001) {
-          final id = await txn.insert('payment_logs', {
-            'orderId': orderId,
-            'fallbackRentalId': orderId == null ? firstId : null,
-            'amount': amount,
-            'method': paymentMethod,
-            'paidAt': paidAt,
-            'batchId': batchId,
-            'referenceNo': referenceNo,
-            'discount': disc > 0.0001 ? disc : 0.0,
-            'roundOff': ro.abs() > 0.0001 ? ro : 0.0,
-          });
-          logIds.add(id);
-        }
-        await txn.rawUpdate(
-          'UPDATE rentals SET advanceDeposit=advanceDeposit+?, discount=discount+?, roundOff=COALESCE(roundOff, 0)+?, paymentMethod=? WHERE id=?',
-          [amount, disc, ro, paymentMethod, firstId],
-        );
-        await _syncGroupSettlement(txn, orderId: orderId, rentalId: firstId);
-      }
-      return (batchId: batchId, logIds: logIds);
-    });
-  }
-
-  static Future<int> deleteOrderPaymentLog(int logId, {bool deleteWholeBatch = false}) async {
-    final db = await getDatabase();
-    final relPathsToDelete = <String>[];
-    final deletedCount = await db.transaction((txn) async {
-      final target = (await txn.query('payment_logs', where: 'id = ?', whereArgs: [logId])).firstOrNull;
-      if (target == null) return 0;
-
-      final batchId = (target['batchId'] as String? ?? '').trim();
-      final logsToDelete = (deleteWholeBatch && batchId.isNotEmpty)
-          ? await txn.query('payment_logs', where: 'batchId = ?', whereArgs: [batchId])
-          : [target];
-
-      final Map<String, ({int? orderId, int? fallbackId, double sumAmt, double sumDisc, double sumRoundOff, double sumRecovery})> affected = {};
-      for (final row in logsToDelete) {
-        final oid = row['orderId'] as int?;
-        final fid = row['fallbackRentalId'] as int?;
-        final amt = (row['amount'] as num?)?.toDouble() ?? 0.0;
-        final disc = (row['discount'] as num?)?.toDouble() ?? 0.0;
-        final ro = (row['roundOff'] as num?)?.toDouble() ?? 0.0;
-        final isRec = (row['isRecovery'] as int? ?? 0) == 1;
-        final key = oid != null ? 'o:$oid' : 'f:${fid ?? 0}';
-        final prev = affected[key];
-        affected[key] = (
-          orderId: oid,
-          fallbackId: fid,
-          sumAmt: (prev?.sumAmt ?? 0.0) + amt,
-          sumDisc: (prev?.sumDisc ?? 0.0) + disc,
-          sumRoundOff: (prev?.sumRoundOff ?? 0.0) + ro,
-          sumRecovery: (prev?.sumRecovery ?? 0.0) + (isRec ? amt : 0.0),
-        );
-      }
-
-      final ids = logsToDelete.map((r) => r['id'] as int).toList();
-      final placeholders = List.filled(ids.length, '?').join(',');
-      final attRows = await txn.rawQuery(
-        'SELECT storedRelPath FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
-        ['payment_log', ...ids],
-      );
-      for (final a in attRows) {
-        final rel = a['storedRelPath'] as String? ?? '';
-        if (rel.isNotEmpty) relPathsToDelete.add(rel);
-      }
-      await txn.rawDelete(
-        'DELETE FROM attachments WHERE entityType = ? AND entityId IN ($placeholders)',
-        ['payment_log', ...ids],
-      );
-      await txn.rawDelete('DELETE FROM payment_logs WHERE id IN ($placeholders)', ids);
-
-      for (final entry in affected.values) {
-        int? headId;
-        if (entry.orderId != null) {
-          final head = (await txn.query('rentals', columns: ['id'], where: 'orderId = ?', whereArgs: [entry.orderId], orderBy: 'id ASC', limit: 1)).firstOrNull;
-          headId = head?['id'] as int?;
-        } else {
-          headId = entry.fallbackId;
-        }
-        if (headId == null) continue;
-
-        final remLogs = entry.orderId != null
-            ? await txn.query('payment_logs', columns: ['method'], where: 'orderId = ?', whereArgs: [entry.orderId], orderBy: 'id DESC', limit: 1)
-            : await txn.query('payment_logs', columns: ['method'], where: 'fallbackRentalId = ?', whereArgs: [headId], orderBy: 'id DESC', limit: 1);
-        final lastMethod = remLogs.isNotEmpty ? (remLogs.first['method'] as String? ?? '') : '';
-
-        await txn.rawUpdate(
-          'UPDATE rentals SET advanceDeposit = advanceDeposit - ?, badDebt = COALESCE(badDebt, 0) + ?, discount = MAX(0, COALESCE(discount, 0) - ?), roundOff = COALESCE(roundOff, 0) - ?, paymentMethod = ? WHERE id = ?',
-          [entry.sumAmt, entry.sumRecovery, entry.sumDisc, entry.sumRoundOff, lastMethod, headId],
-        );
-
-        await _syncGroupSettlement(txn, orderId: entry.orderId, rentalId: entry.orderId == null ? headId : null);
-      }
-      return ids.length;
-    });
-    for (final rel in relPathsToDelete) {
-      final f = await resolveAttachmentFile(rel);
-      if (f != null) {
-        try { if (await f.exists()) await f.delete(); } catch (_) {}
-      }
-    }
-    return deletedCount;
-  }
-
-  static Future<void> cancelRentalGroup(List<int> rentalIds) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      final nowIso = isoNow();
-      final Set<int> touchedOrders = {};
-      final Set<int> touchedStandalone = {};
-      for (final id in rentalIds) {
-        // Fetch current rental state to handle inventory
-        final List<Map<String, dynamic>> result = await txn.query('rentals', where: 'id=?', whereArgs: [id]);
-        if (result.isNotEmpty) {
-          final rental = result.first;
-          final int itemId = rental['itemId'] as int;
-          final int qty = rental['qty'] as int;
-          final int returned = rental['returned'] as int? ?? 0;
-          final int wasCancelled = rental['isCancelled'] as int? ?? 0;
-          final int? orderId = rental['orderId'] as int?;
-
-          if (wasCancelled == 0) {
-            final isSale = (rental['orderType'] as String? ?? 'rental').toLowerCase() == 'sale';
-            if (isSale && returned == 1) {
-              // Restore already-delivered sold units back to owned inventory.
-              await txn.rawUpdate('UPDATE items SET total = total + ? WHERE id = ?', [qty, itemId]);
-            } else if (returned == 0) {
-              // Reclaim inventory reservation if the rented or pending-delivery item was still "Out".
-              await txn.rawUpdate('UPDATE items SET rented = MAX(0, rented - ?) WHERE id = ?', [qty, itemId]);
-            }
-            // Mark as cancelled with audit timestamp
-            await txn.rawUpdate('UPDATE rentals SET isCancelled=1, voidedAt=? WHERE id=?', [nowIso, id]);
-          }
-          if (orderId != null) {
-            touchedOrders.add(orderId);
-          } else {
-            touchedStandalone.add(id);
-          }
-        }
-      }
-      // Keep cancelled groups with orphaned advances open (isSettled=0) so Refund Due surfaces in Ledger.
-      for (final oid in touchedOrders) {
-        final rows = await txn.query('rentals', columns: ['advanceDeposit'], where: 'orderId=?', whereArgs: [oid]);
-        final totalAdv = rows.fold<double>(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
-        await txn.rawUpdate('UPDATE rentals SET isSettled=? WHERE orderId=?', [totalAdv > 0.01 ? 0 : 1, oid]);
-        await txn.rawUpdate("UPDATE orders SET voidedAt = CASE WHEN COALESCE(voidedAt, '') = '' THEN ? ELSE voidedAt END WHERE id=?", [nowIso, oid]);
-      }
-      for (final rid in touchedStandalone) {
-        final rows = await txn.query('rentals', columns: ['advanceDeposit'], where: 'id=?', whereArgs: [rid]);
-        final totalAdv = rows.fold<double>(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
-        await txn.rawUpdate('UPDATE rentals SET isSettled=? WHERE id=?', [totalAdv > 0.01 ? 0 : 1, rid]);
-      }
-    });
-  }
-
-  static Future<List<Map<String, dynamic>>> getCustomers({String? search, String partyType = 'Customer'}) async {
-    final db = await getDatabase();
-    if (search != null && search.isNotEmpty) {
-      return db.query('customers', where: 'partyType = ? AND (name LIKE ? OR phone LIKE ? OR phone2 LIKE ? OR customerNumber LIKE ? OR taxRegNo LIKE ?)', whereArgs: [partyType, '%$search%', '%$search%', '%$search%', '%$search%', '%$search%'], orderBy: 'name ASC');
-    }
-    return db.query('customers', where: 'partyType = ?', whereArgs: [partyType], orderBy: 'name ASC');
-  }
-
-  static Future<int> insertCustomer(
-    String name,
-    String phone,
-    String phone2,
-    String email,
-    String address, {
-    String notes = '',
-    String joinedDate = '',
-    String partyType = 'Customer',
-    String taxRegNo = '',
-    String customerNumber = '',
-    String bankName = '',
-    String bankAccountName = '',
-    String bankAccountNo = '',
-    String bankCode = '',
-    String bankExtra = '',
-    String upiId = '',
-    String upiName = '',
-    String paymentLink = '',
-    int? paymentTermDays,
-  }) async {
-    final db = await getDatabase();
-    return db.insert('customers', {
-      'customerNumber': customerNumber,
-      'name': name,
-      'phone': phone,
-      'phone2': phone2,
-      'email': email,
-      'address': address,
-      'notes': notes,
-      'joinedDate': joinedDate.isNotEmpty ? joinedDate : isoNow(),
-      'isBlacklisted': 0,
-      'partyType': partyType,
-      'taxRegNo': taxRegNo,
-      'bankName': bankName,
-      'bankAccountName': bankAccountName,
-      'bankAccountNo': bankAccountNo,
-      'bankCode': bankCode,
-      'bankExtra': bankExtra,
-      'upiId': upiId,
-      'upiName': upiName,
-      'paymentLink': paymentLink,
-      'paymentTermDays': (paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null,
-    });
-  }
-
-  static Future<void> updateCustomer(
-    int id,
-    String name,
-    String phone,
-    String phone2,
-    String email,
-    String address, {
-    String notes = '',
-    String joinedDate = '',
-    int isBlacklisted = 0,
-    String partyType = 'Customer',
-    String taxRegNo = '',
-    String customerNumber = '',
-    String? bankName,
-    String? bankAccountName,
-    String? bankAccountNo,
-    String? bankCode,
-    String? bankExtra,
-    String? upiId,
-    String? upiName,
-    String? paymentLink,
-    bool updatePaymentTerms = false,
-    int? paymentTermDays,
-  }) async {
-    final db = await getDatabase();
-    final data = <String, dynamic>{
-      'customerNumber': customerNumber,
-      'name': name,
-      'phone': phone,
-      'phone2': phone2,
-      'email': email,
-      'address': address,
-      'notes': notes,
-      'joinedDate': joinedDate,
-      'isBlacklisted': isBlacklisted,
-      'partyType': partyType,
-      'taxRegNo': taxRegNo,
-    };
-    if (bankName != null) data['bankName'] = bankName;
-    if (bankAccountName != null) data['bankAccountName'] = bankAccountName;
-    if (bankAccountNo != null) data['bankAccountNo'] = bankAccountNo;
-    if (bankCode != null) data['bankCode'] = bankCode;
-    if (bankExtra != null) data['bankExtra'] = bankExtra;
-    if (upiId != null) data['upiId'] = upiId;
-    if (upiName != null) data['upiName'] = upiName;
-    if (paymentLink != null) data['paymentLink'] = paymentLink;
-    if (updatePaymentTerms) {
-      data['paymentTermDays'] = (paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null;
-    }
-    await db.transaction((txn) async {
-      final existing = (await txn.query('customers', columns: ['name'], where: 'id=?', whereArgs: [id], limit: 1)).firstOrNull;
-      final oldName = existing?['name'] as String? ?? '';
-      await txn.update('customers', data, where: 'id=?', whereArgs: [id]);
-      if (oldName != name) {
-        await txn.update('orders', {'customerName': name}, where: 'customerId=?', whereArgs: [id]);
-        await txn.update('rentals', {'contractor': name}, where: 'customerId=?', whereArgs: [id]);
-      }
-    });
-  }
-
-  static Future<void> toggleBlacklist(int id, bool blacklist) async {
-    final db = await getDatabase();
-    await db.update('customers', {'isBlacklisted': blacklist ? 1 : 0}, where: 'id=?', whereArgs: [id]);
-  }
-
-  static Future<double> getCustomerOwedBalance(int customerId, String customerName) async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery(
-        "SELECT rentals.*, items.name as itemName, COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo FROM rentals JOIN items ON rentals.itemId=items.id LEFT JOIN orders ON orders.id=rentals.orderId WHERE rentals.customerId=? OR (rentals.customerId IS NULL AND rentals.contractor=?) ORDER BY rentals.checkoutDate ASC, rentals.id ASC",
-        [customerId, customerName]
-    );
-    return groupRentalsByInvoice(rows).where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01).fold<double>(0.0, (s, g) => s + g.balance);
-  }
-
-  static Future<double> getSupplierOwedBalance(int supplierId, String supplierName) async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery(
-      '''
-      SELECT po.grandTotal, po.roundOff, po.amountPaid, po.isCancelled, po.isReceived
-      FROM purchase_orders po
-      LEFT JOIN customers c ON po.supplierId = c.id
-      WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
-      ''',
-      [supplierId, supplierName, supplierName],
-    );
-    double owed = 0.0;
-    for (final po in rows) {
-      if ((po['isCancelled'] as int? ?? 0) == 1) continue;
-      if ((po['isReceived'] as int? ?? 1) != 1) continue;
-      final bal = poBalance(po);
-      if (bal > 0.01) owed += bal;
-    }
-    return owed;
-  }
-
-  static Future<List<RentalGroup>> getCustomerRentalHistory(int customerId, String customerName) async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
-          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE rentals.customerId=? OR (rentals.customerId IS NULL AND rentals.contractor=?) "
-          "ORDER BY rentals.checkoutDate DESC, rentals.id DESC",
-      [customerId, customerName],
-    );
-    return groupRentalsByInvoice(rows);
-  }
-
-  static Future<Map<String, dynamic>> getCustomerLifetimeStats(int customerId, String customerName) async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE rentals.customerId=? OR (rentals.customerId IS NULL AND rentals.contractor=?) "
-          "ORDER BY rentals.checkoutDate ASC, rentals.id ASC",
-      [customerId, customerName],
-    );
-    final groups = groupRentalsByInvoice(rows);
-    double totalSpent   = 0.0;
-    double owedBalance  = 0.0;
-    double refundBalance = 0.0;
-    double badDebtTotal = 0.0;
-    int activeRentals   = 0;
-
-    // Stats are computed per grouped invoice to avoid double counting line items.
-    for (final g in groups) {
-      if (g.isCancelled) {
-        if (!g.isSettled && g.balance < -0.01) {
-          refundBalance += g.balance.abs();
-        }
-        continue;
-      }
-      if (!g.isSale || g.isFullyReturned) totalSpent += g.calculateTotalCost();
-      badDebtTotal += g.badDebt;
-      if (!g.isFullyReturned) activeRentals += g.items.where((r) => r['returned'] == 0 && (r['isCancelled'] as int? ?? 0) == 0).length;
-      if (g.isFullyReturned && !g.isSettled) {
-        if (g.balance > 0.01) owedBalance  += g.balance;
-        if (g.balance < -0.01) refundBalance += g.balance.abs();
-      }
-    }
-
-    return {
-      'totalSpent': totalSpent,
-      'totalInvoices': groups.length,
-      'activeRentals': activeRentals,
-      'owedBalance': owedBalance,
-      'refundBalance': refundBalance,
-      'badDebt': badDebtTotal,
-    };
-  }
-
-  static Future<Map<String, dynamic>> getSupplierLifetimeStats(int supplierId, String supplierName) async {
-    final db = await getDatabase();
-    final pos = await db.rawQuery('''
-        SELECT po.*, 
-               COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), ?) as supplierName, 
-               COALESCE(c.phone, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone, 
-               COALESCE(c.phone2, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone2,
-$_poItemsSummarySql
-        FROM purchase_orders po 
-        LEFT JOIN customers c ON po.supplierId = c.id 
-        WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
-        ORDER BY po.id DESC
-    ''', [supplierName, supplierId, supplierName, supplierName]);
-
-    double totalProcured = 0.0;
-    double payableBal = 0.0;
-    double overpaidBal = 0.0;
-    int activePOs = 0;
-
-    for (final po in pos) {
-      final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-      final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      if (isCancelled) {
-        if (ap > 0.01) overpaidBal += ap;
-        continue;
-      }
-
-      final gt = effectivePOFinancials(po).grandTotal;
-      final bal = poBalance(po);
-      final isReceived = (po['isReceived'] as int? ?? 1) == 1;
-
-      totalProcured += gt;
-      if (!isReceived) {
-        activePOs++;
-      } else {
-        if (bal > 0.01) {
-          payableBal += bal;
-        } else if (bal < -0.01) {
-          overpaidBal += bal.abs();
-        }
-      }
-    }
-
-    return {
-      'totalSpent': totalProcured,
-      'totalInvoices': pos.length,
-      'activeRentals': activePOs,
-      'owedBalance': payableBal,
-      'refundBalance': overpaidBal,
-      'badDebt': 0.0,
-      'pos': pos,
-    };
-  }
-
-  static Future<int> createOrder(int? customerId, String customerName, String createdDate, {String? taxModeOverride, String customerRefNo = '', String orderType = 'rental'}) async {
-    final db = await getDatabase();
-    final normalizedType = orderType.toLowerCase() == 'sale' ? 'sale' : 'rental';
-    return db.transaction((txn) async {
-      final bizRows = await txn.query('business_info', where: 'id=1');
-      final biz = bizRows.isNotEmpty ? bizRows.first : {};
-      final fyStartMonth = biz['fyStartMonth'] as int? ?? 4;
-      final dt = DateTime.parse(createdDate);
-      final fyPrefix = getFiscalYear(dt, fyStartMonth);
-      final proformaNum = await generateNextSequence(txn, 'ORD', fyPrefix);
-
-      return await txn.insert('orders', {
-        'customerId': customerId,
-        'customerName': customerName,
-        'createdDate': createdDate,
-        'proformaNumber': proformaNum,
-        'customerRefNo': customerRefNo.trim(),
-        'taxType': biz['taxType'] ?? 'none',
-        'taxRate': biz['taxRate'] ?? 0.0,
-        'taxMode': taxModeOverride ?? (biz['taxMode'] ?? 'exclusive'),
-        'taxRegNo': biz['taxRegNo'] ?? '',
-        'orderType': normalizedType,
-      });
-    });
-  }
-
-  static Future<void> createOrderRentals(int orderId, List<Map<String, dynamic>> items, {String? orderType}) async {
-    final db = await getDatabase();
-    await db.transaction((txn) async {
-      String resolvedType = (orderType ?? '').toLowerCase();
-      if (resolvedType.isEmpty) {
-        final ordRow = (await txn.query('orders', columns: ['orderType'], where: 'id=?', whereArgs: [orderId], limit: 1)).firstOrNull;
-        resolvedType = (ordRow?['orderType'] as String? ?? 'rental').toLowerCase();
-      }
-      final bool isSale = resolvedType == 'sale';
-
-      double initialAdvance = 0.0;
-      String initialMethod = '';
-      String initialPaidAt = isoNow();
-
-      for (final it in items) {
-        final itemId = it['itemId'] as int;
-        final qty = it['qty'] as int;
-        final rate = (it['rate'] as num?)?.toDouble() ?? 0.0;
-        final advance = (it['advanceDeposit'] as num?)?.toDouble() ?? 0.0;
-        final lineDate = (it['checkoutDate'] as String? ?? '').trim().isNotEmpty
-            ? (it['checkoutDate'] as String)
-            : isoNow();
-
-        if (initialAdvance.abs() < 0.0001 && advance.abs() > 0.0001) {
-          initialAdvance = advance;
-          initialMethod = (it['paymentMethod'] as String? ?? '').trim();
-          initialPaidAt = lineDate;
-        }
-
-        final rows = await txn.query('items', columns: ['total', 'rented', 'lostQty'], where: 'id=?', whereArgs: [itemId]);
-        if (rows.isEmpty) throw Exception('Item not found');
-
-        final total = rows.first['total'] as int? ?? 0;
-        final rented = rows.first['rented'] as int? ?? 0;
-        final lost = rows.first['lostQty'] as int? ?? 0;
-        final avail = (total - rented - lost).clamp(0, total);
-        if (qty > avail) throw Exception('Not enough available stock for item $itemId (Available: $avail)');
-
-        await txn.insert('rentals', {
-          'itemId': itemId,
-          'customerId': it['customerId'],
-          'contractor': it['contractor'] ?? '',
-          'phone': it['phone'] ?? '',
-          'phone2': it['phone2'] ?? '',
-          'address': it['address'] ?? '',
-          'advanceDeposit': it['advanceDeposit'] ?? 0.0,
-          'discount': it['discount'] ?? 0.0,
-          'rentalRate': rate,
-          'qty': qty,
-          'checkoutDate': lineDate,
-          'orderId': orderId,
-          'returned': 0,
-          'returnDate': null,
-          'notes': it['notes'] ?? '',
-          'isSettled': 0,
-          'paymentMethod': it['paymentMethod'] ?? '',
-          'taxRate': it['taxRate'],
-          'taxType': it['taxType'] ?? '',
-          'taxMode': it['taxMode'] ?? '',
-          'taxCode': it['taxCode'] ?? '',
-          'billingUnit': isSale ? 'day' : (((it['billingUnit'] as String? ?? 'day') == 'month') ? 'month' : 'day'),
-          'expectedReturnDate': (it['expectedReturnDate'] as String? ?? '').trim(),
-          'orderType': isSale ? 'sale' : 'rental',
-        });
-        await txn.update('items', {'rented': rented + qty}, where: 'id=?', whereArgs: [itemId]);
-      }
-
-      if (initialAdvance.abs() > 0.0001) {
-        await txn.insert('payment_logs', {
-          'orderId': orderId,
-          'fallbackRentalId': null,
-          'amount': initialAdvance,
-          'method': initialMethod,
-          'paidAt': initialPaidAt,
-        });
-      }
-    });
-  }
-
-  static Future<Map<String, List<Map<String, dynamic>>>> getPaymentLogsForGroups(List<RentalGroup> groups) async {
-    final orderIds = <int>{};
-    final fallbackIds = <int>{};
-    for (final g in groups) {
-      if (g.orderId != null) {
-        orderIds.add(g.orderId!);
-      } else if (g.fallbackId != null) {
-        fallbackIds.add(g.fallbackId!);
-      } else {
-        final id = g.items.firstOrNull?['id'] as int?;
-        if (id != null) fallbackIds.add(id);
-      }
-    }
-    if (orderIds.isEmpty && fallbackIds.isEmpty) return {};
-
-    final db = await getDatabase();
-    final rows = <Map<String, dynamic>>[];
-
-    if (orderIds.isNotEmpty) {
-      final placeholders = List.filled(orderIds.length, '?').join(',');
-      final result = await db.rawQuery(
-        "SELECT id, orderId, fallbackRentalId, amount, method, paidAt "
-            "FROM payment_logs WHERE orderId IN ($placeholders) ORDER BY paidAt ASC, id ASC",
-        orderIds.toList(),
-      );
-      rows.addAll(result.map((r) => Map<String, dynamic>.from(r)));
-    }
-
-    if (fallbackIds.isNotEmpty) {
-      final placeholders = List.filled(fallbackIds.length, '?').join(',');
-      final result = await db.rawQuery(
-        "SELECT id, orderId, fallbackRentalId, amount, method, paidAt "
-            "FROM payment_logs WHERE fallbackRentalId IN ($placeholders) ORDER BY paidAt ASC, id ASC",
-        fallbackIds.toList(),
-      );
-      rows.addAll(result.map((r) => Map<String, dynamic>.from(r)));
-    }
-
-    rows.sort((a, b) {
-      final byDate = (a['paidAt'] as String? ?? '').compareTo(b['paidAt'] as String? ?? '');
-      if (byDate != 0) return byDate;
-      return ((a['id'] as int?) ?? 0).compareTo((b['id'] as int?) ?? 0);
-    });
-
-    final map = <String, List<Map<String, dynamic>>>{};
-    for (final r in rows) {
-      final orderId = r['orderId'] as int?;
-      final fallbackId = r['fallbackRentalId'] as int?;
-      final key = orderId != null ? 'o:$orderId' : 'f:$fallbackId';
-      map.putIfAbsent(key, () => []).add(r);
-    }
-    return map;
-  }
-
-  static Future<List<Map<String, dynamic>>> getPaymentHistory({
-    String search = '',
-    String type = 'All',
-    int? orderId,
-    int? fallbackRentalId,
-  }) async {
-    final db = await getDatabase();
-    final where = <String>[];
-    final args = <dynamic>[];
-
-    // Scoped mode: show logs for one specific invoice group only.
-    if (orderId != null) {
-      where.add('p.orderId = ?');
-      args.add(orderId);
-    } else if (fallbackRentalId != null) {
-      where.add('p.fallbackRentalId = ?');
-      args.add(fallbackRentalId);
-    }
-
-    if (type == 'Payment') {
-      where.add('(p.amount > 0 OR (p.amount = 0 AND (COALESCE(p.discount, 0) > 0 OR COALESCE(p.roundOff, 0) != 0)))');
-    }
-    if (type == 'Refund') {
-      where.add('p.amount < 0');
-    }
-
-    final s = search.trim();
-    if (s.isNotEmpty) {
-      where.add(
-        "(COALESCE(o.customerName, r.contractor, '') LIKE ? "
-            "OR COALESCE(o.proformaNumber, '') LIKE ? "
-            "OR COALESCE(o.invoiceNumber, '') LIKE ? "
-            "OR COALESCE(o.customerRefNo, '') LIKE ? "
-            "OR COALESCE(p.method, '') LIKE ? "
-            "OR COALESCE(p.batchId, '') LIKE ? "
-            "OR COALESCE(p.referenceNo, '') LIKE ? "
-            "OR CAST(COALESCE(p.orderId, p.fallbackRentalId) AS TEXT) LIKE ?)",
-      );
-      args.addAll(['%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%', '%$s%']);
-    }
-
-    final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
-    // firstLogId helps UI tag the original advance/security entry per invoice group.
-    final rows = await db.rawQuery(
-      "SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, COALESCE(p.discount, 0) AS discount, COALESCE(p.roundOff, 0) AS roundOff, p.method, p.paidAt, "
-          "COALESCE(p.batchId, '') AS batchId, COALESCE(p.referenceNo, '') AS referenceNo, "
-          "COALESCE(o.customerName, r.contractor, '') AS customerName, "
-          "COALESCE(o.proformaNumber, '') AS proformaNumber, COALESCE(o.invoiceNumber, '') AS invoiceNumber, COALESCE(o.customerRefNo, '') AS customerRefNo, "
-          "COALESCE(o.createdDate, r.checkoutDate, '') AS baseDate, "
-          "COALESCE(r.isCancelled, (SELECT MAX(isCancelled) FROM rentals WHERE orderId = p.orderId), 0) AS isCancelled, "
-          "(SELECT MIN(id) FROM payment_logs p2 WHERE COALESCE(p2.orderId, -1) = COALESCE(p.orderId, -1) AND COALESCE(p2.fallbackRentalId, -1) = COALESCE(p.fallbackRentalId, -1)) AS firstLogId "
-          "FROM payment_logs p "
-          "LEFT JOIN orders o ON p.orderId = o.id "
-          "LEFT JOIN rentals r ON p.fallbackRentalId = r.id "
-          "$whereSql "
-          "ORDER BY p.paidAt DESC, p.id DESC",
-      args,
-    );
-    return rows.map((r) => Map<String, dynamic>.from(r)).toList();
-  }
-
-  static Future<List<Map<String, dynamic>>> getOrders() async {
-    final db = await getDatabase();
-    return db.query('orders', orderBy: 'createdDate DESC');
-  }
-
-  static Future<List<Map<String, dynamic>>> getRentalsByOrder(int orderId) async {
-    final db = await getDatabase();
-    return db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
-          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE rentals.orderId=?",
-      [orderId],
-    );
-  }
-
-  static Map<String, dynamic>? _cachedBizInfo;
-
-  static String _inferCountryFromLegacyBiz(Map<String, dynamic> row, String fallbackCurr) {
-    final tp = (row['taxProfile'] as String? ?? '').trim();
-    if (tp == 'USA (Sales Tax)') return 'US';
-    if (tp == 'UK (VAT)') return 'GB';
-    if (tp == 'Germany (VAT)') return 'EU';
-    if (tp == 'Japan (Consumption Tax)') return 'JP';
-    if (tp == 'China (VAT)') return 'CN';
-    if (tp == 'UAE (VAT)') return 'AE';
-    if (tp == 'Australia (GST)') return 'AU';
-    if (tp == 'Canada (GST)') return 'CA';
-    if (tp == 'India (GST)' || (row['upiId'] as String? ?? '').trim().isNotEmpty) return 'IN';
-    switch (fallbackCurr) {
-      case '\$': return 'US';
-      case '\u20AC': return 'EU';
-      case '\u00A3': return 'GB';
-      case '\u00A5': return 'JP';
-      case 'AED': return 'AE';
-      case 'A\$': return 'AU';
-      case 'C\$': return 'CA';
-      default: return 'IN';
-    }
-  }
-
-  static Future<Map<String, dynamic>> getBusinessInfo() async {
-    final db = await getDatabase();
-    final rows = await db.query('business_info', where: 'id=?', whereArgs: [1]);
-    if (rows.isEmpty) {
-      _cachedBizInfo = {
-        'name': '', 'phone': '', 'phone2': '', 'email': '', 'address': '', 'upiId': '', 'upiName': '',
-        'taxProfile': 'No Tax', 'taxType': 'none', 'taxRate': 0.0, 'taxMode': 'exclusive', 'taxRegNo': '', 'fyStartMonth': 4, 'logoPath': '',
-        'countryCode': 'IN', 'currencySymbol': '\u20B9', 'bankName': '', 'bankAccountName': '', 'bankAccountNo': '', 'bankCode': '', 'bankExtra': '', 'paymentLink': '',
-      };
-    } else {
-      final row = Map<String, dynamic>.from(rows.first);
-      final rawCurr = (row['currencySymbol'] as String? ?? '').trim();
-      if (rawCurr.isEmpty) {
-        final prefs = await SharedPreferences.getInstance();
-        final migratedCurr = (prefs.getString('currencySymbol') ?? '\u20B9').trim();
-        final effectiveCurr = migratedCurr.isEmpty ? '\u20B9' : migratedCurr;
-        final inferredCountry = _inferCountryFromLegacyBiz(row, effectiveCurr);
-        row['currencySymbol'] = effectiveCurr;
-        row['countryCode'] = inferredCountry;
-        await db.update(
-          'business_info',
-          {'currencySymbol': effectiveCurr, 'countryCode': inferredCountry},
-          where: 'id=?',
-          whereArgs: [1],
-        );
-      }
-      _cachedBizInfo = row;
-    }
-    final effCurr = (_cachedBizInfo!['currencySymbol'] as String? ?? '\u20B9').trim();
-    final effCountry = (_cachedBizInfo!['countryCode'] as String? ?? 'IN').trim();
-    await appSettingsNotifier.syncBusinessContext(
-      currencySymbol: effCurr.isEmpty ? '\u20B9' : effCurr,
-      countryCode: effCountry.isEmpty ? 'IN' : effCountry,
-    );
-    return _cachedBizInfo!;
-  }
-
-  static Future<void> saveBusinessInfo(
-      String name, String phone, String phone2, String email, String address, String upiId, String upiName, {
-        String taxProfile = 'No Tax', String taxType = 'none', double taxRate = 0.0, String taxMode = 'exclusive', String taxRegNo = '', int fyStartMonth = 4, String? logoPath,
-        String countryCode = 'IN', String currencySymbol = '\u20B9', String bankName = '', String bankAccountName = '', String bankAccountNo = '', String bankCode = '', String bankExtra = '', String paymentLink = '',
-      }) async {
-    final db = await getDatabase();
-    final current = await getBusinessInfo();
-    final effectiveLogoPath = logoPath ?? (current['logoPath'] as String? ?? '');
-    final effectiveCurr = currencySymbol.trim().isEmpty ? '\u20B9' : currencySymbol.trim();
-    final effectiveCountry = kRegions.containsKey(countryCode) ? countryCode : 'IN';
-
-    final updatedData = {
-      'name': name, 'phone': phone, 'phone2': phone2, 'email': email, 'address': address, 'upiId': upiId, 'upiName': upiName,
-      'taxProfile': taxProfile, 'taxType': taxType, 'taxRate': taxRate, 'taxMode': taxMode, 'taxRegNo': taxRegNo, 'fyStartMonth': fyStartMonth,
-      'logoPath': effectiveLogoPath,
-      'countryCode': effectiveCountry, 'currencySymbol': effectiveCurr,
-      'bankName': bankName, 'bankAccountName': bankAccountName, 'bankAccountNo': bankAccountNo, 'bankCode': bankCode, 'bankExtra': bankExtra, 'paymentLink': paymentLink,
-    };
-
-    await db.update('business_info', updatedData, where: 'id=?', whereArgs: [1]);
-    _cachedBizInfo = updatedData;
-    await appSettingsNotifier.syncBusinessContext(currencySymbol: effectiveCurr, countryCode: effectiveCountry);
-
-    // Update display name cache for the Account Switcher UI
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final String currentDb = prefs.getString('active_db_file') ?? 'rental_manager_v1.db';
-    await prefs.setString('display_name_$currentDb', name);
-  }
-
-  // ------------------------------------------
-  // FOOLPROOF MEDIA, LOGO & ATTACHMENT ENGINE
-  // ------------------------------------------
-  static String _dbMediaKey(String dbFileName) {
-    final stem = dbFileName.replaceAll(RegExp(r'\.db$', caseSensitive: false), '');
-    return stem.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
-  }
-
-  static Future<Directory> getBusinessMediaDir([String? dbFileName]) async {
-    final prefs = await SharedPreferences.getInstance();
-    final activeDb = dbFileName ?? prefs.getString('active_db_file') ?? _activeDbFile;
-    final docs = await getApplicationDocumentsDirectory();
-    final mediaDir = Directory('${docs.path}/media/${_dbMediaKey(activeDb)}');
-    if (!await mediaDir.exists()) await mediaDir.create(recursive: true);
-    return mediaDir;
-  }
-
-  static Future<File?> resolveAttachmentFile(String storedRelPath, [String? dbFileName]) async {
-    final rel = storedRelPath.trim();
-    if (rel.isEmpty) return null;
-    final cleanRel = rel.replaceAll('\\', '/').split('/').last;
-    if (cleanRel.isEmpty) return null;
-    final mediaDir = await getBusinessMediaDir(dbFileName);
-    return File('${mediaDir.path}/$cleanRel');
-  }
-
-  static String _generateSecureUuid() {
-    final rng = Random.secure();
-    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-  }
-
-  static String _safeExtFromName(String fileName, {String fallback = '.bin'}) {
-    final idx = fileName.lastIndexOf('.');
-    if (idx < 0 || idx == fileName.length - 1) return fallback;
-    final ext = fileName.substring(idx).toLowerCase().replaceAll(RegExp(r'[^a-z0-9.]'), '');
-    return (ext.length >= 2 && ext.length <= 8) ? ext : fallback;
-  }
-
-  static String _guessMimeType(String fileName) {
-    final ext = _safeExtFromName(fileName, fallback: '');
-    switch (ext) {
-      case '.pdf': return 'application/pdf';
-      case '.png': return 'image/png';
-      case '.jpg':
-      case '.jpeg': return 'image/jpeg';
-      case '.webp': return 'image/webp';
-      default: return 'application/octet-stream';
-    }
-  }
-
-  static Future<Map<String, dynamic>> saveVerifiedAttachment({
-    required String entityType,
-    required int entityId,
-    required String originalName,
-    required Uint8List bytes,
-    String? mimeType,
-    String notes = '',
-  }) async {
-    final db = await getDatabase();
-    final mediaDir = await getBusinessMediaDir();
-    final uuid = _generateSecureUuid();
-    final ext = _safeExtFromName(originalName, fallback: '.dat');
-    final relPath = '${entityType}_${entityId}_$uuid$ext';
-    final targetPath = '${mediaDir.path}/$relPath';
-    final tmpPath = '$targetPath.tmp';
-    final digest = sha256.convert(bytes).toString();
-    final byteSize = bytes.length;
-
-    final tmpFile = File(tmpPath);
-    await tmpFile.writeAsBytes(bytes, flush: true);
-    final writtenBytes = await tmpFile.readAsBytes();
-    if (writtenBytes.length != byteSize || sha256.convert(writtenBytes).toString() != digest) {
-      try { if (await tmpFile.exists()) await tmpFile.delete(); } catch (_) {}
-      throw Exception('Attachment integrity check failed while writing file.');
-    }
-    final finalFile = await tmpFile.rename(targetPath);
-
-    final row = {
-      'entityType': entityType,
-      'entityId': entityId,
-      'attachmentUuid': uuid,
-      'storedRelPath': relPath,
-      'originalName': originalName.trim().isEmpty ? relPath : originalName.trim(),
-      'mimeType': mimeType ?? _guessMimeType(originalName),
-      'byteSize': byteSize,
-      'sha256': digest,
-      'notes': notes.trim(),
-      'createdAt': DateTime.now().toIso8601String(),
-    };
-    final id = await db.insert('attachments', row);
-    return {...row, 'id': id, 'status': 'verified', 'valid': true, 'filePath': finalFile.path};
-  }
-
-  static Future<Map<String, dynamic>> verifyAttachmentRow(Map<String, dynamic> row, {bool checkHash = true}) async {
-    final entityType = row['entityType'] as String? ?? '';
-    final entityId = row['entityId'] as int? ?? 0;
-    final relPath = row['storedRelPath'] as String? ?? '';
-    final expectedSize = (row['byteSize'] as num?)?.toInt() ?? 0;
-    final expectedHash = row['sha256'] as String? ?? '';
-
-    final expectedPrefix = '${entityType}_${entityId}_';
-    if (!relPath.startsWith(expectedPrefix)) {
-      return {...row, 'valid': false, 'status': 'link_mismatch', 'filePath': ''};
-    }
-    final file = await resolveAttachmentFile(relPath);
-    if (file == null || !await file.exists()) {
-      return {...row, 'valid': false, 'status': 'missing', 'filePath': ''};
-    }
-    final actualSize = await file.length();
-    if (expectedSize > 0 && actualSize != expectedSize) {
-      return {...row, 'valid': false, 'status': 'size_mismatch', 'filePath': file.path};
-    }
-    if (checkHash && expectedHash.isNotEmpty) {
-      final bytes = await file.readAsBytes();
-      final actualHash = sha256.convert(bytes).toString();
-      if (actualHash != expectedHash) {
-        return {...row, 'valid': false, 'status': 'hash_mismatch', 'filePath': file.path};
-      }
-    }
-    return {...row, 'valid': true, 'status': 'verified', 'filePath': file.path};
-  }
-
-  static Future<List<Map<String, dynamic>>> getAttachmentsForEntity(String entityType, int entityId) async {
-    final db = await getDatabase();
-    final rows = await db.query(
-      'attachments',
-      where: 'entityType = ? AND entityId = ?',
-      whereArgs: [entityType, entityId],
-      orderBy: 'id DESC',
-    );
-    final verified = <Map<String, dynamic>>[];
-    for (final r in rows) {
-      verified.add(await verifyAttachmentRow(r, checkHash: true));
-    }
-    return verified;
-  }
-
-  static Future<Map<int, int>> getAttachmentCountsByEntity(String entityType) async {
-    final db = await getDatabase();
-    final rows = await db.rawQuery(
-      'SELECT entityId, COUNT(*) as c FROM attachments WHERE entityType = ? GROUP BY entityId',
-      [entityType],
-    );
-    final map = <int, int>{};
-    for (final r in rows) {
-      final id = r['entityId'] as int?;
-      final c = (r['c'] as num?)?.toInt() ?? 0;
-      if (id != null && c > 0) map[id] = c;
-    }
-    return map;
-  }
-
-  static Future<void> deleteAttachment(int attachmentId) async {
-    final db = await getDatabase();
-    final rows = await db.query('attachments', where: 'id = ?', whereArgs: [attachmentId], limit: 1);
-    if (rows.isEmpty) return;
-    final relPath = rows.first['storedRelPath'] as String? ?? '';
-    await db.delete('attachments', where: 'id = ?', whereArgs: [attachmentId]);
-    final file = await resolveAttachmentFile(relPath);
-    if (file != null && await file.exists()) {
-      try { await file.delete(); } catch (_) {}
-    }
-  }
-
-  static Future<void> saveBusinessLogo(Uint8List rawBytes, String originalName) async {
-    final decoded = img.decodeImage(rawBytes);
-    if (decoded == null) {
-      throw Exception('Invalid or unsupported image format.');
-    }
-    img.Image resized = decoded;
-    if (decoded.width > 512 || decoded.height > 512) {
-      resized = decoded.width >= decoded.height
-          ? img.copyResize(decoded, width: 512)
-          : img.copyResize(decoded, height: 512);
-    }
-    final pngBytes = Uint8List.fromList(img.encodePng(resized));
-
-    final db = await getDatabase();
-    final oldLogos = await db.query('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['business_logo', 1]);
-    for (final old in oldLogos) {
-      await deleteAttachment(old['id'] as int);
-    }
-
-    final saved = await saveVerifiedAttachment(
-      entityType: 'business_logo',
-      entityId: 1,
-      originalName: 'business_logo.png',
-      bytes: pngBytes,
-      mimeType: 'image/png',
-      notes: 'Business Profile Logo',
-    );
-    await db.update('business_info', {'logoPath': saved['storedRelPath']}, where: 'id = ?', whereArgs: [1]);
-    _cachedBizInfo = null;
-  }
-
-  static Future<void> removeBusinessLogo() async {
-    final db = await getDatabase();
-    final oldLogos = await db.query('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['business_logo', 1]);
-    for (final old in oldLogos) {
-      await deleteAttachment(old['id'] as int);
-    }
-    await db.update('business_info', {'logoPath': ''}, where: 'id = ?', whereArgs: [1]);
-    _cachedBizInfo = null;
-  }
-
-  static Future<Uint8List?> getVerifiedBusinessLogoBytes() async {
-    try {
-      final db = await getDatabase();
-      final rows = await db.query('attachments', where: 'entityType = ? AND entityId = ?', whereArgs: ['business_logo', 1], orderBy: 'id DESC', limit: 1);
-      if (rows.isNotEmpty) {
-        final verified = await verifyAttachmentRow(rows.first, checkHash: true);
-        if (verified['valid'] == true) {
-          return await File(verified['filePath'] as String).readAsBytes();
-        }
-      }
-      final biz = await getBusinessInfo();
-      final fallbackRel = biz['logoPath'] as String? ?? '';
-      if (fallbackRel.isNotEmpty) {
-        final f = await resolveAttachmentFile(fallbackRel);
-        if (f != null && await f.exists()) return await f.readAsBytes();
-      }
-    } catch (e) {
-      debugPrint('Logo load warning: $e');
-    }
-    return null;
-  }
-
-  static Future<Map<String, dynamic>> diagnoseAndRepairAttachments() async {
-    final db = await getDatabase();
-    final mediaDir = await getBusinessMediaDir();
-    final rows = await db.query('attachments');
-
-    int verifiedCount = 0;
-    int corruptedCount = 0;
-    int missingCount = 0;
-    int recoveredOrphans = 0;
-    final referencedFiles = <String>{};
-
-    for (final r in rows) {
-      final res = await verifyAttachmentRow(r, checkHash: true);
-      final rel = r['storedRelPath'] as String? ?? '';
-      if (rel.isNotEmpty) referencedFiles.add(rel);
-      if (res['valid'] == true) {
-        verifiedCount++;
-      } else if (res['status'] == 'missing') {
-        missingCount++;
-      } else {
-        corruptedCount++;
-      }
-    }
-
-    // Scan disk for orphaned self-identifying files (<entityType>_<entityId>_<uuid>.<ext>)
-    if (await mediaDir.exists()) {
-      final pattern = RegExp(r'^(purchase_order|order|expense|business_logo|party|business_account|vendor_payment_log|payment_log)_(\d+)_([0-9a-fA-F\-]+)(\.[a-z0-9]+)?$');
-      await for (final entity in mediaDir.list()) {
-        if (entity is! File) continue;
-        final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
-        if (name.endsWith('.tmp') || referencedFiles.contains(name)) continue;
-        final m = pattern.firstMatch(name);
-        if (m == null) continue;
-        final eType = m.group(1)!;
-        final eId = int.tryParse(m.group(2)!) ?? 0;
-        final uuid = m.group(3)!;
-        if (eId <= 0) continue;
-
-        bool parentExists = false;
-        if (eType == 'purchase_order') {
-          parentExists = (await db.query('purchase_orders', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'order') {
-          parentExists = (await db.query('orders', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'expense') {
-          parentExists = (await db.query('expenses', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'party') {
-          parentExists = (await db.query('customers', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'payment_log') {
-          parentExists = (await db.query('payment_logs', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'vendor_payment_log') {
-          await _ensureVendorPaymentLogsTableExists(db);
-          parentExists = (await db.query('vendor_payment_logs', columns: ['id'], where: 'id = ?', whereArgs: [eId])).isNotEmpty;
-        } else if (eType == 'business_logo' || eType == 'business_account') {
-          parentExists = eId == 1;
-        }
-        if (parentExists) {
-          final bytes = await entity.readAsBytes();
-          await db.insert('attachments', {
-            'entityType': eType,
-            'entityId': eId,
-            'attachmentUuid': uuid,
-            'storedRelPath': name,
-            'originalName': name,
-            'mimeType': _guessMimeType(name),
-            'byteSize': bytes.length,
-            'sha256': sha256.convert(bytes).toString(),
-            'notes': 'Recovered automatically from media vault',
-            'createdAt': DateTime.now().toIso8601String(),
-          });
-          recoveredOrphans++;
-        }
-      }
-    }
-
-    return {
-      'total': rows.length,
-      'verified': verifiedCount,
-      'corrupted': corruptedCount,
-      'missing': missingCount,
-      'recovered': recoveredOrphans,
-    };
-  }
-
-  // ------------------------------------------
-  // Tax Configuration & Calculation
-  // ------------------------------------------
-  static Map<String, dynamic> buildTaxSettings(String typeRaw, String modeRaw, double rateRaw, String regNo, {String countryCode = 'IN'}) {
-    final type = {'none','gst','vat','sales','consumption'}.contains(typeRaw.trim().toLowerCase()) ? typeRaw.trim().toLowerCase() : 'none';
-    final mode = modeRaw.trim().toLowerCase() == 'inclusive' ? 'inclusive' : 'exclusive';
-    final rate = rateRaw.clamp(0.0, 100.0);
-    final enabled = type != 'none' && rate > 0;
-    return {
-      'type': type,
-      'mode': mode,
-      'rate': rate,
-      'enabled': enabled,
-      'regNo': regNo.trim(),
-      'label': _taxLabel(type),
-      'regLabel': _taxRegLabel(type, countryCode: countryCode),
-    };
-  }
-
-
-  static String _taxLabel(String type) {
-    switch (type) {
-      case 'gst': return 'GST';
-      case 'vat': return 'VAT';
-      case 'sales': return 'Sales Tax';
-      case 'consumption': return 'Consumption Tax';
-      default: return 'Tax';
-    }
-  }
-
-  static String _taxRegLabel(String type, {String countryCode = 'IN'}) {
-    switch (type) {
-      case 'gst':
-        if (countryCode == 'AU') return 'ABN';
-        if (countryCode == 'CA') return 'GST/HST No.';
-        return 'GSTIN';
-      case 'vat':
-        return countryCode == 'AE' ? 'TRN' : 'VAT No.';
-      case 'sales': return countryCode == 'US' ? 'Sales Tax ID / EIN' : 'Sales Tax ID';
-      case 'consumption': return countryCode == 'JP' ? 'Invoice Reg. No.' : 'Tax Reg. No.';
-      default: return 'Tax Reg. No.';
-    }
-  }
-
-  static Map<String, double> _taxBreakdown(double subtotal, Map<String, dynamic> tax) {
-    // Inclusive tax: subtotal already includes tax.
-    // Exclusive tax: tax is added on top of subtotal.
-    final enabled = tax['enabled'] == true;
-    final mode = (tax['mode'] as String?) ?? 'exclusive';
-    final rate = (tax['rate'] as num?)?.toDouble() ?? 0.0;
-    if (!enabled || rate <= 0) {
-      return {'taxableBase': subtotal, 'taxAmount': 0.0, 'grandTotal': subtotal};
-    }
-    if (mode == 'inclusive') {
-      final taxableBase = subtotal / (1 + (rate / 100.0));
-      final taxAmount = subtotal - taxableBase;
-      return {'taxableBase': taxableBase, 'taxAmount': taxAmount, 'grandTotal': subtotal};
-    }
-    final taxAmount = subtotal * (rate / 100.0);
-    return {'taxableBase': subtotal, 'taxAmount': taxAmount, 'grandTotal': subtotal + taxAmount};
-  }
-
-  static DateTime? _safeParseDate(dynamic s) {
-    if (s == null) return null;
-    final v = s.toString();
-    if (v.isEmpty) return null;
-    try { return DateTime.parse(v); } catch (_) { return null; }
-  }
-
-  static String _getCurrencyCode(String symbol, {String countryCode = 'IN'}) {
-    switch (symbol.trim()) {
-      case '\u20B9': return 'INR';
-      case '\$':
-        if (countryCode == 'AU') return 'AUD';
-        if (countryCode == 'CA') return 'CAD';
-        return 'USD';
-      case 'A\$': return 'AUD';
-      case 'C\$': return 'CAD';
-      case '\u20AC': return 'EUR';
-      case '\u00A3': return 'GBP';
-      case '\u00A5': return countryCode == 'CN' ? 'CNY' : 'JPY';
-      case '\u0E3F': return 'THB';
-      case 'AED': return 'AED';
-      case 'CHF': return 'CHF';
-      case 'SGD': return 'SGD';
-      case 'MYR': return 'MYR';
-      case 'SAR': return 'SAR';
-      case 'ZAR': return 'ZAR';
-      default:
-        return (regionMeta(countryCode)['currencyCode'] as String?) ?? 'INR';
-    }
-  }
-
-  // ------------------------------------------
-  // PROFORMA & INVOICE NUMBER SETTING AS PER FY
-  // ------------------------------------------
-
-  static String getFiscalYear(DateTime date, int fyStartMonth) {
-    if (date.month >= fyStartMonth) {
-      return date.year.toString();
-    } else {
-      return (date.year - 1).toString();
-    }
-  }
-
-  static Future<String> generateNextSequence(Transaction txn, String docType, String fyPrefix) async {
-    final seqKey = '$docType-$fyPrefix';
-    final rows = await txn.query('sequences', where: 'seqKey=?', whereArgs: [seqKey]);
-    int nextVal = 1;
-
-    if (rows.isEmpty) {
-      await txn.insert('sequences', {'seqKey': seqKey, 'seqValue': 1});
-    } else {
-      nextVal = (rows.first['seqValue'] as int) + 1;
-      await txn.update('sequences', {'seqValue': nextVal}, where: 'seqKey=?', whereArgs: [seqKey]);
-    }
-
-    return '$docType-$fyPrefix-$nextVal';
-  }
-
-  static Future<String> peekNextSequence(String docType, DateTime date) async {
-    final db = await getDatabase();
-    final bizRows = await db.query('business_info', where: 'id=1');
-    final fyStartMonth = bizRows.isNotEmpty ? (bizRows.first['fyStartMonth'] as int? ?? 4) : 4;
-    final fyPrefix = getFiscalYear(date, fyStartMonth);
-    final seqKey = '$docType-$fyPrefix';
-
-    final rows = await db.query('sequences', where: 'seqKey=?', whereArgs: [seqKey]);
-    int nextVal = rows.isEmpty ? 1 : (rows.first['seqValue'] as int) + 1;
-
-    return '$docType-$fyPrefix-$nextVal';
-  }
-
-  // ------------------------------------------
-  // PDF Generation Optimization
-  // ------------------------------------------
-
-  static Future<Map<String, dynamic>> _preparePdfTheme(
-    Map<String, dynamic> biz,
-    Map<String, dynamic> tax,
-    double fs,
-    bool is57mm, {
-    bool showTaxReg = false,
-  }) async {
-    final fonts = await _loadPdfFonts();
-    final logoBytes = (!is57mm || appSettingsNotifier.showLogoOnThermal)
-        ? await getVerifiedBusinessLogoBytes()
-        : null;
-    final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
-    final meta = regionMeta(countryCode);
-    final supportsUpi = meta['supportsUpi'] == true;
-    final upiId = (biz['upiId'] as String? ?? '').trim();
-    final upiName = (biz['upiName'] as String? ?? '').trim();
-    final paymentLink = (biz['paymentLink'] as String? ?? '').trim();
-    final bankName = (biz['bankName'] as String? ?? '').trim();
-    final bankAccountName = (biz['bankAccountName'] as String? ?? '').trim();
-    final bankAccountNo = (biz['bankAccountNo'] as String? ?? '').trim();
-    final bankCode = (biz['bankCode'] as String? ?? '').trim();
-    final bankExtra = (biz['bankExtra'] as String? ?? '').trim();
-    final bankCodeLabel = (meta['bankCodeLabel'] as String?) ?? 'Bank Code';
-
-    pw.TextStyle ts({num d = 0, bool bold = false, bool italic = false, PdfColor color = PdfColors.black}) =>
-        pw.TextStyle(fontSize: fs + d.toDouble(), font: bold ? fonts['bold'] : italic ? fonts['italic'] : fonts['regular'], color: color);
-
-    final bizName = (biz['name'] as String? ?? '').trim();
-    final bizPhone1 = (biz['phone'] as String? ?? '').trim();
-    final bizPhone2 = (biz['phone2'] as String? ?? '').trim();
-    final bizEmail = (biz['email'] as String? ?? '').trim();
-    final bizAddress = (biz['address'] as String? ?? '').trim();
-    final phoneStr = bizPhone1.isNotEmpty
-        ? 'Ph: $bizPhone1${bizPhone2.isNotEmpty ? ' | $bizPhone2' : ''}'
-        : (bizPhone2.isNotEmpty ? 'Ph: $bizPhone2' : '');
-    final secondaryColor = is57mm ? PdfColors.black : PdfColors.grey700;
-    final metaDelta = is57mm ? -0.5 : -1.5;
-    final bizTaxType = (biz['taxType'] as String? ?? 'none').trim().toLowerCase();
-    final taxRegNo = (tax['regNo'] as String? ?? '').trim();
-    final shouldShowTaxReg = taxRegNo.isNotEmpty && (tax['enabled'] == true || tax['type'] != 'none' || bizTaxType != 'none' || showTaxReg);
-
-    final bizTextWidgets = <pw.Widget>[
-      if (bizName.isNotEmpty) pw.Text(bizName, style: ts(d: is57mm ? 2.5 : 3.0, bold: true)),
-      if (!is57mm && phoneStr.isNotEmpty && bizEmail.isNotEmpty && (phoneStr.length + bizEmail.length <= 52))
-        pw.Text('$phoneStr  •  $bizEmail', style: ts(d: metaDelta, color: secondaryColor))
-      else ...[
-        if (phoneStr.isNotEmpty) pw.Text(phoneStr, style: ts(d: metaDelta, color: secondaryColor)),
-        if (bizEmail.isNotEmpty) pw.Text(bizEmail, style: ts(d: metaDelta, color: secondaryColor)),
-      ],
-      if (bizAddress.isNotEmpty) pw.Text(bizAddress, style: ts(d: metaDelta, color: secondaryColor)),
-      if (shouldShowTaxReg) pw.Text('${tax['regLabel']}: $taxRegNo', style: ts(d: metaDelta, bold: true)),
-    ];
-
-    final currCode = _getCurrencyCode((biz['currencySymbol'] as String? ?? appSettingsNotifier.currencySymbol), countryCode: countryCode);
-    final upiString = 'upi://pay?pa=$upiId&pn=${Uri.encodeComponent(upiName)}&cu=$currCode';
-    final qrData = (supportsUpi && upiId.isNotEmpty) ? upiString : paymentLink;
-    final hasBank = bankName.isNotEmpty || bankAccountName.isNotEmpty || bankAccountNo.isNotEmpty || bankCode.isNotEmpty || bankExtra.isNotEmpty;
-    final hasQr = qrData.isNotEmpty;
-
-    pw.Widget voidBanner57mm() => pw.Container(
-      width: double.infinity,
-      margin: const pw.EdgeInsets.only(bottom: 4),
-      padding: const pw.EdgeInsets.symmetric(vertical: 2, horizontal: 4),
-      decoration: pw.BoxDecoration(border: pw.Border.all(color: PdfColors.black, width: 1)),
-      child: pw.Center(child: pw.Text('*** CANCELLED ***', style: ts(d: 1.0, bold: true))),
-    );
-
-    List<pw.Widget> buildDocumentHeader({
-      required String docTitle,
-      required List<String> metaLines,
-      required String partyLabel,
-      required String partyName,
-      String partyTaxLabel = '',
-      String partyTaxRegNo = '',
-      String partyPhone = '',
-      String partyEmail = '',
-      String partyAddress = '',
-      bool isCancelled = false,
-    }) {
-      if (is57mm) {
-        return [
-          if (isCancelled) voidBanner57mm(),
-          if (logoBytes != null)
-            pw.Center(child: pw.Container(width: 30, height: 30, margin: const pw.EdgeInsets.only(bottom: 3), child: pw.Image(pw.MemoryImage(logoBytes), fit: pw.BoxFit.contain))),
-          ...bizTextWidgets,
-          pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-          pw.Text(docTitle, style: ts(d: 2.0, bold: true)),
-          ...metaLines.asMap().entries.map((e) => pw.Text(e.value, style: ts(d: e.key == 0 ? 0 : -0.5, bold: e.key == 0))),
-          pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-          pw.Text('$partyLabel: $partyName', style: ts(bold: true)),
-          if (partyTaxRegNo.isNotEmpty) pw.Text('$partyTaxLabel: $partyTaxRegNo', style: ts(d: -0.5)),
-          if (partyPhone.isNotEmpty) pw.Text('Ph: $partyPhone', style: ts(d: -0.5)),
-          if (partyEmail.isNotEmpty) pw.Text(partyEmail, style: ts(d: -0.5)),
-          if (partyAddress.isNotEmpty) pw.Text(partyAddress, style: ts(d: -0.5)),
-          pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-        ];
-      }
-
-      final pwLogo = logoBytes != null ? pw.MemoryImage(logoBytes) : null;
-      final leftHeader = pwLogo != null
-          ? pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Container(
-                  width: 44,
-                  height: 44,
-                  margin: const pw.EdgeInsets.only(right: 10),
-                  child: pw.Image(pwLogo, fit: pw.BoxFit.contain),
-                ),
-                pw.Expanded(child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: bizTextWidgets)),
-              ],
-            )
-          : pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: bizTextWidgets);
-
-      final rightHeader = pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.end,
-        children: [
-          pw.Text(docTitle, style: ts(d: 4.0, bold: true)),
-          pw.SizedBox(height: 2),
-          ...metaLines.asMap().entries.map((e) => pw.Text(
-            e.value,
-            textAlign: pw.TextAlign.right,
-            style: ts(d: e.key == 0 ? -0.5 : -1.5, bold: e.key == 0, color: e.key == 0 ? PdfColors.black : PdfColors.grey700),
-          )),
-        ],
-      );
-
-      return [
-        pw.Row(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Expanded(flex: 3, child: leftHeader),
-            pw.SizedBox(width: 12),
-            pw.Expanded(flex: 2, child: rightHeader),
-          ],
-        ),
-        pw.Divider(height: 8, thickness: 0.6, color: PdfColors.grey400),
-        pw.Container(
-          padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 6),
-          decoration: pw.BoxDecoration(
-            color: PdfColors.grey100,
-            border: pw.Border.all(color: PdfColors.grey300, width: 0.4),
-          ),
-          child: pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Expanded(
-                flex: 3,
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text('$partyLabel: $partyName', style: ts(d: -0.5, bold: true)),
-                    if (partyTaxRegNo.isNotEmpty) pw.Text('$partyTaxLabel: $partyTaxRegNo', style: ts(d: -1.5, bold: true)),
-                    if (partyAddress.isNotEmpty) pw.Text(partyAddress, style: ts(d: -1.5, color: PdfColors.grey700)),
-                  ],
-                ),
-              ),
-              if (partyPhone.isNotEmpty || partyEmail.isNotEmpty) ...[
-                pw.SizedBox(width: 10),
-                pw.Expanded(
-                  flex: 2,
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.end,
-                    children: [
-                      if (partyPhone.isNotEmpty) pw.Text('Ph: $partyPhone', textAlign: pw.TextAlign.right, style: ts(d: -1.5)),
-                      if (partyEmail.isNotEmpty) pw.Text(partyEmail, textAlign: pw.TextAlign.right, style: ts(d: -1.5, color: PdfColors.grey700)),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        pw.SizedBox(height: 6),
-      ];
-    }
-
-    pw.Widget buildPaymentFooter({bool compact = false}) {
-      if (!hasBank && !hasQr) return pw.SizedBox();
-      final bankStyle = ts(d: is57mm ? -0.5 : -2.0);
-      final bankLines = <pw.Widget>[
-        pw.Text('BANK / PAYMENT DETAILS', style: ts(d: is57mm ? 0 : -1.5, bold: true)),
-        pw.SizedBox(height: 2),
-        if (bankName.isNotEmpty) pw.Text('Bank: $bankName', style: bankStyle),
-        if (bankAccountName.isNotEmpty) pw.Text('A/C Name: $bankAccountName', style: bankStyle),
-        if (bankAccountNo.isNotEmpty) pw.Text('A/C No: $bankAccountNo', style: bankStyle),
-        if (bankCode.isNotEmpty) pw.Text('$bankCodeLabel: $bankCode', style: bankStyle),
-        if (bankExtra.isNotEmpty) pw.Text(bankExtra, style: bankStyle),
-      ];
-      final qrSize = is57mm ? 54.0 : (compact ? 56.0 : 62.0);
-      final qrWidget = !hasQr
-          ? null
-          : pw.Column(
-              mainAxisSize: pw.MainAxisSize.min,
-              children: [
-                pw.BarcodeWidget(barcode: pw.Barcode.qrCode(), data: qrData, width: qrSize, height: qrSize),
-                pw.SizedBox(height: 2),
-                if (supportsUpi && upiId.isNotEmpty) ...[
-                  if (upiName.isNotEmpty) pw.Text(upiName, style: ts(d: -2.0, bold: true)),
-                  pw.Text('UPI: $upiId', style: ts(d: -2.2)),
-                ] else
-                  pw.Text('Scan to Pay', style: ts(d: -2.0)),
-              ],
-            );
-
-      if (is57mm) {
-        return pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-            if (hasBank) ...bankLines,
-            if (qrWidget != null) ...[pw.SizedBox(height: 4), pw.Center(child: qrWidget)],
-          ],
-        );
-      }
-
-      return pw.Container(
-        margin: compact ? pw.EdgeInsets.zero : const pw.EdgeInsets.only(top: 8),
-        padding: const pw.EdgeInsets.all(6),
-        decoration: pw.BoxDecoration(
-          border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
-          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(3)),
-        ),
-        child: pw.Row(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            if (hasBank)
-              pw.Expanded(child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: bankLines))
-            else
-              pw.Spacer(),
-            if (qrWidget != null) pw.Padding(padding: const pw.EdgeInsets.only(left: 8), child: qrWidget),
-          ],
-        ),
-      );
-    }
-
-    pw.Widget build57mmItemBlock({
-      required String title,
-      required List<String> headers,
-      required List<String> values,
-      required Map<int, pw.Alignment> alignments,
-      Map<int, pw.TableColumnWidth>? columnWidths,
-    }) {
-      return pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Text(title, style: ts(bold: true)),
-          pw.SizedBox(height: 1.5),
-          pw.TableHelper.fromTextArray(
-            context: null,
-            border: pw.TableBorder.all(width: 0.4, color: PdfColors.black),
-            cellPadding: const pw.EdgeInsets.symmetric(vertical: 1.2, horizontal: 2),
-            headerStyle: ts(d: -0.5, bold: true),
-            cellStyle: ts(d: -0.5),
-            columnWidths: columnWidths,
-            headers: headers,
-            data: [values],
-            cellAlignments: alignments,
-          ),
-          pw.SizedBox(height: 3),
-        ],
-      );
-    }
-
-    pw.PageTheme buildPageTheme(bool isCancelled) => pw.PageTheme(
-      pageFormat: is57mm
-          ? PdfPageFormat.roll57.copyWith(marginLeft: 3 * PdfPageFormat.mm, marginRight: 3 * PdfPageFormat.mm, marginTop: 3 * PdfPageFormat.mm, marginBottom: 3 * PdfPageFormat.mm)
-          : PdfPageFormat.a4.copyWith(marginLeft: 24, marginRight: 24, marginTop: 24, marginBottom: 24),
-      theme: pw.ThemeData.withFont(base: fonts['regular']!, bold: fonts['bold']!, italic: fonts['italic']!),
-      buildBackground: (!is57mm && isCancelled)
-          ? (_) => pw.FullPage(ignoreMargins: true, child: pw.Center(child: pw.Transform.rotate(angle: 0.5, child: pw.Text('CANCELLED', style: ts(d: 60, bold: true, color: PdfColors.grey300)))))
-          : null,
-    );
-
-    return {
-      'fonts': fonts,
-      'tax': tax,
-      'ts': ts,
-      'countryCode': countryCode,
-      'upiString': upiString,
-      'hasBankOrQr': hasBank || hasQr,
-      'pageTheme': buildPageTheme,
-      'addDocPages': (pw.Document doc, bool isCancelled, List<pw.Widget> children) {
-        final pt = buildPageTheme(isCancelled);
-        if (is57mm) {
-          doc.addPage(pw.Page(
-            pageTheme: pt,
-            build: (_) => pw.Column(
-              mainAxisSize: pw.MainAxisSize.min,
-              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-              children: children,
-            ),
-          ));
-        } else {
-          doc.addPage(pw.MultiPage(
-            pageTheme: pt,
-            build: (_) => children,
-          ));
-        }
-      },
-      'buildDocumentHeader': buildDocumentHeader,
-      'build57mmItemBlock': build57mmItemBlock,
-      'sigLine': (String label) => pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.center,
-        children: [
-          pw.Container(width: is57mm ? 75 : 110, height: 0.8, color: PdfColors.black),
-          pw.SizedBox(height: 3),
-          pw.Text(label, style: ts(d: is57mm ? -0.5 : -1.5)),
-        ],
-      ),
-      'paymentFooter': buildPaymentFooter,
-      'finRow': (String l, String v, {bool bold = false}) => pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 1),
-        child: pw.Row(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Expanded(child: pw.Text(l, style: ts(d: is57mm ? 0 : -0.5, bold: bold))),
-            pw.SizedBox(width: 4),
-            pw.Text(v, style: ts(d: is57mm ? 0 : -0.5, bold: bold)),
-          ],
-        ),
-      ),
-      'balanceBoxA4': (String label, String value) => pw.Container(
-        margin: const pw.EdgeInsets.only(top: 4),
-        padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 6),
-        decoration: const pw.BoxDecoration(
-          color: PdfColors.grey100,
-          border: pw.Border(
-            top: pw.BorderSide(color: PdfColors.black, width: 1),
-            bottom: pw.BorderSide(color: PdfColors.black, width: 1),
-          ),
-        ),
-        child: pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [pw.Text(label, style: ts(bold: true, d: 0.5)), pw.Text(value, style: ts(bold: true, d: 0.5))],
-        ),
-      ),
-    };
-  }
-
-  static Future<Uint8List> generatePdfProformaForOrder(int orderId, {String pageSize = 'A4'}) async {
-    final db = await getDatabase();
-    final order = (await db.query('orders', where: 'id=?', whereArgs: [orderId])).first;
-    final rentals = await getRentalsByOrder(orderId);
-    final biz = await getBusinessInfo();
-    final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
-    final custId = order['customerId'] as int?;
-    var custRows = custId != null
-        ? await db.query('customers', where: 'id=?', whereArgs: [custId], limit: 1)
-        : <Map<String, dynamic>>[];
-    if (custRows.isEmpty) {
-      custRows = await db.query('customers', where: 'name=?', whereArgs: [order['customerName']], limit: 1);
-    }
-    final custTaxRegNo = custRows.firstOrNull?['taxRegNo'] as String? ?? '';
-    final custEmail = custRows.firstOrNull?['email'] as String? ?? '';
-    final custDisplayName = (custRows.firstOrNull?['name'] as String? ?? '').trim().isNotEmpty
-        ? (custRows.firstOrNull!['name'] as String)
-        : (order['customerName'] as String? ?? '');
-
-    final is57mm = pageSize == '57mm';
-    final isCancelled = rentals.any((r) => (r['isCancelled'] as int? ?? 0) == 1);
-    final orderTaxType = order['taxType'] as String? ?? 'none';
-    final orderTaxMode = order['taxMode'] as String? ?? 'exclusive';
-    final orderTaxRate = (order['taxRate'] as num?)?.toDouble() ?? 0.0;
-    final bizTaxRegNo = (biz['taxRegNo'] as String? ?? '').trim();
-    final orderTaxRegNoRaw = (order['taxRegNo'] as String? ?? '').trim();
-    final effectiveBizRegNo = orderTaxRegNoRaw.isNotEmpty ? orderTaxRegNoRaw : bizTaxRegNo;
-    final hasAnyLineTax = rentals.any((r) {
-      final tType = (r['taxType'] as String?)?.isNotEmpty == true ? r['taxType'] as String : orderTaxType;
-      final tRate = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : orderTaxRate;
-      return tType != 'none' && tRate > 0;
-    });
-    final effectiveType = orderTaxType != 'none'
-        ? orderTaxType
-        : (hasAnyLineTax ? (rentals.map((r) => r['taxType'] as String? ?? '').firstWhere((t) => t.isNotEmpty && t != 'none', orElse: () => (biz['taxType'] as String? ?? 'gst'))) : (biz['taxType'] as String? ?? 'none'));
-    final tax = buildTaxSettings(effectiveType, orderTaxMode, orderTaxRate, effectiveBizRegNo, countryCode: countryCode);
-
-    final theme = await _preparePdfTheme(biz, tax, is57mm ? 7.5 : 10.0, is57mm, showTaxReg: hasAnyLineTax);
-    final pw.TextStyle Function({num d, bool bold, bool italic, PdfColor color}) ts = theme['ts'];
-    final buildHeader = theme['buildDocumentHeader'] as List<pw.Widget> Function({
-      required String docTitle,
-      required List<String> metaLines,
-      required String partyLabel,
-      required String partyName,
-      String partyTaxLabel,
-      String partyTaxRegNo,
-      String partyPhone,
-      String partyEmail,
-      String partyAddress,
-      bool isCancelled,
-    });
-    final proformaNo = order['proformaNumber']?.toString().isNotEmpty == true ? order['proformaNumber'] as String : 'ORD-$orderId';
-    final partyPhone = rentals.isNotEmpty && ((rentals.first['phone'] as String?) ?? '').isNotEmpty
-        ? '${rentals.first['phone']}${rentals.first['phone2']?.toString().isNotEmpty == true ? ' | ${rentals.first['phone2']}' : ''}'
-        : '';
-    final partyAddress = rentals.isNotEmpty ? ((rentals.first['address'] as String?) ?? '') : '';
-    final totalAdvance = rentals.fold(0.0, (s, r) => s + ((r['advanceDeposit'] as num?)?.toDouble() ?? 0.0));
-
-    final isSale = (order['orderType'] as String? ?? 'rental').toLowerCase() == 'sale';
-    final List<List<String>> tableRows = [];
-    for (final r in rentals) {
-      final unitSuffix = isSale ? '' : (((r['billingUnit'] as String?) ?? 'day') == 'month' ? '/mo' : '/d');
-      final tRate = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : orderTaxRate;
-      final tRateStr = '${tRate == tRate.roundToDouble() ? tRate.toStringAsFixed(0) : tRate.toStringAsFixed(1)}%';
-      final tCode = (r['taxCode'] as String? ?? '').trim();
-      final nameWithCode = tCode.isNotEmpty ? '${r['itemName']} ($tCode)' : (r['itemName'] ?? '').toString();
-      final qtyStr = (r['qty'] ?? 0).toString();
-      final rateStr = '${formatMoney(((r['rentalRate'] as num?)?.toDouble() ?? 0.0))}$unitSuffix';
-
-      if (is57mm) {
-        final itemLabel57 = hasAnyLineTax && tRate > 0 ? '$nameWithCode ($tRateStr tax)' : nameWithCode;
-        tableRows.add([itemLabel57, qtyStr, rateStr]);
-      } else {
-        tableRows.add([nameWithCode, qtyStr, rateStr, if (hasAnyLineTax) tRateStr]);
-      }
-    }
-
-    final hasBankOrQr = theme['hasBankOrQr'] == true;
-    final doc = pw.Document();
-    final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);
-    addDocPages(doc, isCancelled, [
-        ...buildHeader(
-          docTitle: isSale ? 'SALES ORDER' : 'PROFORMA',
-          metaLines: [
-            isSale ? 'Sales Order #: $proformaNo' : 'Proforma #: $proformaNo',
-            if ((order['customerRefNo'] as String? ?? '').trim().isNotEmpty)
-              'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
-            'Date: ${formatDateString(order['createdDate'] as String? ?? '')}',
-          ],
-          partyLabel: 'BILL TO',
-          partyName: custDisplayName,
-          partyTaxLabel: theme['tax']['regLabel'] as String,
-          partyTaxRegNo: (theme['tax']['enabled'] == true || hasAnyLineTax) ? custTaxRegNo : '',
-          partyPhone: partyPhone,
-          partyEmail: custEmail,
-          partyAddress: partyAddress,
-          isCancelled: isCancelled,
-        ),
-        pw.TableHelper.fromTextArray(
-          border: pw.TableBorder.all(width: 0.4, color: is57mm ? PdfColors.black : PdfColors.grey400),
-          headerDecoration: is57mm ? null : const pw.BoxDecoration(color: PdfColors.grey200),
-          cellPadding: pw.EdgeInsets.symmetric(vertical: is57mm ? 2 : 3.5, horizontal: is57mm ? 2 : 5),
-          headerStyle: ts(d: -0.5, bold: true),
-          cellStyle: ts(d: -0.5),
-          columnWidths: is57mm
-              ? const {
-                  0: pw.FlexColumnWidth(2.6),
-                  1: pw.FixedColumnWidth(24),
-                  2: pw.FixedColumnWidth(46),
-                }
-              : {
-                  0: const pw.FlexColumnWidth(3.6),
-                  1: const pw.FixedColumnWidth(40),
-                  2: const pw.FixedColumnWidth(84),
-                  if (hasAnyLineTax) 3: const pw.FixedColumnWidth(50),
-                },
-          cellAlignments: {
-            0: pw.Alignment.centerLeft,
-            1: pw.Alignment.center,
-            2: pw.Alignment.centerRight,
-            if (!is57mm && hasAnyLineTax) 3: pw.Alignment.centerRight,
-          },
-          headers: is57mm
-              ? [
-                  'Item',
-                  'Qty',
-                  isSale ? 'Price' : 'Rate',
-                ]
-              : [
-                  'Item',
-                  'Qty',
-                  isSale ? 'Price' : 'Rate',
-                  if (hasAnyLineTax) 'Tax %',
-                ],
-          data: tableRows,
-        ),
-        pw.Column(
-          mainAxisSize: pw.MainAxisSize.min,
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          children: [
-            if (is57mm) ...[
-              pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-              if (totalAdvance > 0) (theme['finRow'] as pw.Widget Function(String, String, {bool bold}))(isSale ? 'Advance / Paid:' : 'Advance/Security:', formatMoney(totalAdvance), bold: true),
-              pw.Text(isSale ? 'Note: Sales Order (pending delivery).' : 'Note: Proforma (estimated rental summary).', style: ts(d: -0.5, italic: true)),
-              pw.SizedBox(height: 4),
-              pw.Center(child: pw.Text('Thank you!', style: ts(italic: true))),
-              if (appSettingsNotifier.showProformaSignatures) ...[
-                pw.SizedBox(height: 16),
-                pw.Center(child: theme['sigLine']('Customer Signature')),
-                pw.SizedBox(height: 16),
-                pw.Center(child: theme['sigLine']('Vendor Signature')),
-              ],
-              (theme['paymentFooter'] as pw.Widget Function({bool compact}))(),
-            ] else ...[
-              pw.SizedBox(height: 8),
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Expanded(
-                    flex: 11,
-                    child: hasBankOrQr
-                        ? (theme['paymentFooter'] as pw.Widget Function({bool compact}))(compact: true)
-                        : pw.SizedBox(),
-                  ),
-                  pw.SizedBox(width: 14),
-                  pw.Expanded(
-                    flex: 10,
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                      children: [
-                        if (totalAdvance > 0) (theme['finRow'] as pw.Widget Function(String, String, {bool bold}))(isSale ? 'Advance / Paid:' : 'Advance/Security:', formatMoney(totalAdvance), bold: true),
-                        pw.Text(isSale ? 'Note: Sales Order (pending delivery).' : 'Note: Proforma (estimated rental summary).', style: ts(d: -1.5, italic: true, color: PdfColors.grey700)),
-                        pw.SizedBox(height: 4),
-                        pw.Text('Thank you!', style: ts(d: -0.5, italic: true)),
-                        if (appSettingsNotifier.showProformaSignatures) ...[
-                          pw.SizedBox(height: 22),
-                          pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [theme['sigLine']('Customer Signature'), theme['sigLine']('Vendor Signature')]),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-    ]);
-    return doc.save();
-  }
-
-  static Future<Uint8List> generatePdfFinalInvoiceForOrder(int orderId, {String pageSize = 'A4'}) async {
-    final db = await getDatabase();
-    final order = (await db.query('orders', where: 'id=?', whereArgs: [orderId])).first;
-    final rentals = await getRentalsByOrder(orderId);
-    final biz = await getBusinessInfo();
-    final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
-    final custId = order['customerId'] as int?;
-    var custRows = custId != null
-        ? await db.query('customers', where: 'id=?', whereArgs: [custId], limit: 1)
-        : <Map<String, dynamic>>[];
-    if (custRows.isEmpty) {
-      custRows = await db.query('customers', where: 'name=?', whereArgs: [order['customerName']], limit: 1);
-    }
-    final custTaxRegNo = custRows.firstOrNull?['taxRegNo'] as String? ?? '';
-    final custEmail = custRows.firstOrNull?['email'] as String? ?? '';
-    final custDisplayName = (custRows.firstOrNull?['name'] as String? ?? '').trim().isNotEmpty
-        ? (custRows.firstOrNull!['name'] as String)
-        : (order['customerName'] as String? ?? '');
-    final group = RentalGroup(orderId: orderId, items: rentals.map((r) => {
-      ...r,
-      'taxType': (r['taxType'] as String?)?.isNotEmpty == true ? r['taxType'] : (order['taxType'] ?? 'none'),
-      'taxRate': r['taxRate'] ?? (order['taxRate'] ?? 0.0),
-      'taxMode': (r['taxMode'] as String?)?.isNotEmpty == true ? r['taxMode'] : (order['taxMode'] ?? 'exclusive'),
-      'taxRegNo': (order['taxRegNo'] as String? ?? '').trim().isNotEmpty ? order['taxRegNo'] : (biz['taxRegNo'] ?? ''),
-    }).toList());
-    final logs = (await getPaymentLogsForGroups([group])).values.firstOrNull ?? [];
-
-    final is57mm = pageSize == '57mm';
-    final isSale = (order['orderType'] as String? ?? 'rental').toLowerCase() == 'sale';
-    final isCancelled = rentals.any((r) => (r['isCancelled'] as int? ?? 0) == 1);
-    final orderTaxType = order['taxType'] as String? ?? 'none';
-    final orderTaxMode = order['taxMode'] as String? ?? 'exclusive';
-    final orderTaxRate = (order['taxRate'] as num?)?.toDouble() ?? 0.0;
-    final bizTaxRegNo = (biz['taxRegNo'] as String? ?? '').trim();
-    final orderTaxRegNoRaw = (order['taxRegNo'] as String? ?? '').trim();
-    final effectiveBizRegNo = orderTaxRegNoRaw.isNotEmpty ? orderTaxRegNoRaw : bizTaxRegNo;
-    final tax = buildTaxSettings(orderTaxType, orderTaxMode, orderTaxRate, effectiveBizRegNo, countryCode: countryCode);
-
-    final fin = group.calculateFinancialBreakdown();
-    final slabs = fin['slabs'] as List<Map<String, dynamic>>;
-    final hasAnyLineTax = slabs.isNotEmpty || (fin['taxAmount'] as double) > 0;
-    final effectiveHeaderTax = hasAnyLineTax && tax['enabled'] != true
-        ? buildTaxSettings(
-            slabs.isNotEmpty ? slabs.first['type'] as String : (biz['taxType'] as String? ?? 'gst'),
-            slabs.isNotEmpty ? slabs.first['mode'] as String : 'exclusive',
-            slabs.isNotEmpty ? (slabs.first['rate'] as num).toDouble() : 0.0,
-            effectiveBizRegNo,
-            countryCode: countryCode,
-          )
-        : tax;
-
-    final theme = await _preparePdfTheme(biz, effectiveHeaderTax, is57mm ? 7.5 : 10.0, is57mm, showTaxReg: hasAnyLineTax);
-    final pw.TextStyle Function({num d, bool bold, bool italic, PdfColor color}) ts = theme['ts'];
-    final pw.Widget Function(String, String, {bool bold}) finRow = theme['finRow'];
-    final buildHeader = theme['buildDocumentHeader'] as List<pw.Widget> Function({
-      required String docTitle,
-      required List<String> metaLines,
-      required String partyLabel,
-      required String partyName,
-      String partyTaxLabel,
-      String partyTaxRegNo,
-      String partyPhone,
-      String partyEmail,
-      String partyAddress,
-      bool isCancelled,
-    });
-    final build57mmItemBlock = theme['build57mmItemBlock'] as pw.Widget Function({
-      required String title,
-      required List<String> headers,
-      required List<String> values,
-      required Map<int, pw.Alignment> alignments,
-      Map<int, pw.TableColumnWidth>? columnWidths,
-    });
-
-    double lineSubtotal = 0.0, totalPenalty = 0.0;
-    DateTime? finalRet;
-    final lineData = <List<String>>[];
-    final List<pw.Widget> customLineItems57mm = [];
-
-    for (final r in group.items) {
-      final unit = ((r['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
-      final dur = RentalUtils.calculateBillingDuration(
-        r['checkoutDate'] as String?,
-        r['returnDate'] as String?,
-        r['returned'] as int? ?? 0,
-        unit,
-      );
-      final lineTotal = RentalUtils.calculateLineRent(r);
-      lineSubtotal += lineTotal;
-      totalPenalty += (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-
-      final tCode = (r['taxCode'] as String? ?? '').trim();
-      final itemTitle = tCode.isNotEmpty ? '${r['itemName']} ($tCode)' : '${r['itemName']}';
-      final outStr = formatDateString(r['checkoutDate'] as String?);
-      final retStr = formatDateString(r['returnDate'] as String?);
-      final itemCellA4 = isSale
-          ? itemTitle
-          : (outStr.isNotEmpty || retStr.isNotEmpty
-              ? '$itemTitle\n$outStr - ${retStr.isEmpty ? 'Active' : retStr}'
-              : itemTitle);
-      final itemTitle57mm = isSale ? itemTitle : '$itemTitle | Ret: $retStr';
-      final qtyStr = (r['qty'] ?? 0).toString();
-      final unitPrice = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
-      final rateStr = isSale
-          ? formatMoney(unitPrice)
-          : '${formatMoney(unitPrice)}${unit == 'month' ? '/mo' : '/d'}';
-      final durStr = dur.unitLabel;
-      final tRate = (r['taxRate'] as num?)?.toDouble() ?? 0.0;
-      final tRateStr = '${tRate == tRate.roundToDouble() ? tRate.toStringAsFixed(0) : tRate.toStringAsFixed(1)}%';
-      final totalStr = formatMoney(lineTotal);
-
-      if (isSale) {
-        lineData.add([
-          itemCellA4,
-          qtyStr,
-          rateStr,
-          if (hasAnyLineTax) tRateStr,
-          totalStr,
-        ]);
-      } else {
-        lineData.add([
-          itemCellA4,
-          qtyStr,
-          rateStr,
-          durStr,
-          if (hasAnyLineTax) tRateStr,
-          totalStr,
-        ]);
-      }
-
-      if (is57mm) {
-        if (isSale) {
-          customLineItems57mm.add(build57mmItemBlock(
-            title: hasAnyLineTax ? '$itemTitle57mm  |  Tax: $tRateStr' : itemTitle57mm,
-            headers: const ['Qty', 'Price', 'Amount'],
-            values: [qtyStr, rateStr, totalStr],
-            alignments: const {
-              0: pw.Alignment.center,
-              1: pw.Alignment.centerRight,
-              2: pw.Alignment.centerRight,
-            },
-            columnWidths: const {
-              0: pw.FlexColumnWidth(1.0),
-              1: pw.FlexColumnWidth(2.2),
-              2: pw.FlexColumnWidth(2.4),
-            },
-          ));
-        } else {
-          customLineItems57mm.add(build57mmItemBlock(
-            title: hasAnyLineTax ? '$itemTitle57mm  |  Tax: $tRateStr' : itemTitle57mm,
-            headers: const ['Qty', 'Rate', 'Dur', 'Amount'],
-            values: [qtyStr, rateStr, durStr, totalStr],
-            alignments: const {
-              0: pw.Alignment.center,
-              1: pw.Alignment.centerRight,
-              2: pw.Alignment.center,
-              3: pw.Alignment.centerRight,
-            },
-            columnWidths: const {
-              0: pw.FlexColumnWidth(1.0),
-              1: pw.FlexColumnWidth(2.1),
-              2: pw.FlexColumnWidth(1.3),
-              3: pw.FlexColumnWidth(2.2),
-            },
-          ));
-        }
-      }
-
-      final rd = _safeParseDate(r['returnDate']);
-      if (rd != null && (finalRet == null || rd.isAfter(finalRet))) finalRet = rd;
-    }
-
-    final discount = group.discount;
-    final roundOff = group.roundOff;
-    final grandTotal = fin['grandTotal'] as double;
-    final taxableBase = fin['taxableBase'] as double;
-    final totalTaxAmount = fin['taxAmount'] as double;
-    final badDebt = group.badDebt;
-
-    double advancePaid = 0.0;
-    double laterPayments = 0.0;
-    double totalRefunds = 0.0;
-
-    if (logs.isNotEmpty) {
-      for (var p in logs) {
-        double amt = (p['amount'] as num).toDouble();
-        if (amt < 0) {
-          totalRefunds += amt.abs();
-        } else {
-          String pDate = (p['paidAt'] as String).split('T')[0];
-          String cDate = (order['createdDate'] as String).split('T')[0];
-          if (pDate == cDate && advancePaid == 0.0 && p['id'] == logs.first['id']) {
-            advancePaid += amt;
-          } else {
-            laterPayments += amt;
-          }
-        }
-      }
-    } else {
-      final rawAdv = group.advance;
-      if (rawAdv < 0) {
-        totalRefunds = rawAdv.abs();
-      } else {
-        advancePaid = rawAdv;
-      }
-    }
-
-    final balance = (grandTotal + roundOff) - advancePaid - laterPayments + totalRefunds - badDebt;
-
-    final List<pw.Widget> taxRows = [];
-    if (totalTaxAmount > 0 || slabs.isNotEmpty) {
-      taxRows.add(finRow('Taxable Base:', formatMoney(taxableBase)));
-      for (final slab in slabs) {
-        final sType = slab['type'] as String;
-        final sRate = (slab['rate'] as num).toDouble();
-        final sTax = (slab['tax'] as num).toDouble();
-        final sMode = slab['mode'] as String;
-        final modeTag = sMode == 'inclusive' ? ' incl.' : '';
-        if (sType == 'gst' && countryCode == 'IN') {
-          bool isInterState = false;
-          if (effectiveBizRegNo.length >= 2 && custTaxRegNo.length >= 2) {
-            if (effectiveBizRegNo.substring(0, 2) != custTaxRegNo.substring(0, 2)) {
-              isInterState = true;
-            }
-          }
-          if (isInterState) {
-            taxRows.add(finRow('IGST (${sRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(sTax)}'));
-          } else {
-            final halfRate = sRate / 2;
-            final halfTax = sTax / 2;
-            taxRows.add(finRow('CGST (${halfRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(halfTax)}'));
-            taxRows.add(finRow('SGST (${halfRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(halfTax)}'));
-          }
-        } else {
-          taxRows.add(finRow('${_taxLabel(sType)} (${sRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(sTax)}'));
-        }
-      }
-    }
-
-    final bool isRefundDue = balance < -0.001;
-    final balanceLabel = balance > 0.001 ? 'BALANCE DUE:' : (isRefundDue ? 'REFUND DUE:' : 'BALANCE DUE:');
-    final balanceValue = formatMoney(balance.abs());
-    final String statusStr = isCancelled
-        ? '*** VOIDED / CANCELLED ***'
-        : (isRefundDue
-            ? '*** REFUND PENDING ***'
-            : (rentals.every((r) => (r['isSettled'] as int? ?? 0) == 1) ? '*** SETTLED ***' : '*** PENDING ***'));
-    final invNo = order['invoiceNumber']?.toString().isNotEmpty == true ? order['invoiceNumber'] as String : 'INV-$orderId';
-    final termDays = order['paymentTermDays'] as int?;
-    final dueDateStr = (order['dueDate'] as String? ?? '').trim();
-    final bool showTerms = (termDays != null && termDays >= 0) || dueDateStr.isNotEmpty;
-    final partyPhone = rentals.isNotEmpty && ((rentals.first['phone'] as String?) ?? '').isNotEmpty
-        ? '${rentals.first['phone']}${rentals.first['phone2']?.toString().isNotEmpty == true ? ' | ${rentals.first['phone2']}' : ''}'
-        : '';
-    final partyAddress = rentals.isNotEmpty ? ((rentals.first['address'] as String?) ?? '') : '';
-    final hasBankOrQr = theme['hasBankOrQr'] == true;
-
-    final totalsList = <pw.Widget>[
-      finRow(isSale ? 'Items Subtotal:' : 'Rentals Subtotal:', formatMoney(lineSubtotal)),
-      if (totalPenalty > 0) finRow('Damage Penalties:', '+ ${formatMoney(totalPenalty)}'),
-      ...taxRows,
-      if (discount > 0) finRow('Settlement Discount:', '- ${formatMoney(discount)}'),
-      pw.Divider(height: 6, thickness: 0.5, borderStyle: is57mm ? pw.BorderStyle.dashed : pw.BorderStyle.solid),
-      finRow('TOTAL BILLED:', formatMoney(grandTotal, absolute: true), bold: true),
-      if (roundOff < -0.005) finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}'),
-      if (roundOff > 0.005) finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}'),
-      if (advancePaid > 0) finRow(isSale ? 'Paid at Sale:' : 'Advance/Security:', '- ${formatMoney(advancePaid)}'),
-      if (laterPayments > 0) finRow('Payment(s) Rcvd:', '- ${formatMoney(laterPayments)}'),
-      if (totalRefunds > 0) finRow('Refund(s) Issued:', '+ ${formatMoney(totalRefunds)}'),
-      if (badDebt > 0) finRow('Written Off (Bad Debt):', '- ${formatMoney(badDebt)}'),
-    ];
-
-    final doc = pw.Document();
-    final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);
-    addDocPages(doc, isCancelled, [
-        ...buildHeader(
-          docTitle: isSale ? 'SALES INVOICE' : 'FINAL INVOICE',
-          metaLines: [
-            'Invoice #: $invNo',
-            if (order['proformaNumber']?.toString().isNotEmpty == true)
-              '${isSale ? 'Ref Order' : 'Ref Proforma'}: ${order['proformaNumber']}',
-            if ((order['customerRefNo'] as String? ?? '').trim().isNotEmpty)
-              'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
-            if (isSale) ...[
-              'Order Date: ${formatDateString(order['createdDate'] as String? ?? '')}',
-              'Delivery Date: ${finalRet == null ? 'Pending' : formatDateFromDt(finalRet)}',
-            ] else ...[
-              'Order Date: ${formatDateString(order['createdDate'] as String? ?? '')}',
-              'Invoice Date: ${finalRet == null ? 'Pending' : formatDateFromDt(finalRet)}',
-            ],
-            if (showTerms && termDays != null && termDays >= 0) 'Payment Terms: ${formatPaymentTerms(termDays)}',
-            if (showTerms && dueDateStr.isNotEmpty) 'Due Date: ${formatDateString(dueDateStr)}',
-          ],
-          partyLabel: 'BILL TO',
-          partyName: custDisplayName,
-          partyTaxLabel: effectiveHeaderTax['regLabel'] as String,
-          partyTaxRegNo: (effectiveHeaderTax['enabled'] == true || hasAnyLineTax) ? custTaxRegNo : '',
-          partyPhone: partyPhone,
-          partyEmail: custEmail,
-          partyAddress: partyAddress,
-          isCancelled: isCancelled,
-        ),
-        if (is57mm)
-          ...customLineItems57mm
-        else
-          pw.TableHelper.fromTextArray(
-            border: pw.TableBorder.all(width: 0.4, color: PdfColors.grey400),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-            cellPadding: const pw.EdgeInsets.symmetric(vertical: 3.5, horizontal: 5),
-            headerStyle: ts(d: -0.5, bold: true),
-            cellStyle: ts(d: -0.5),
-            columnWidths: isSale
-                ? {
-                    0: const pw.FlexColumnWidth(3.5),
-                    1: const pw.FixedColumnWidth(36),
-                    2: const pw.FixedColumnWidth(76),
-                    if (hasAnyLineTax) 3: const pw.FixedColumnWidth(46),
-                    if (hasAnyLineTax) 4: const pw.FixedColumnWidth(76) else 3: const pw.FixedColumnWidth(76),
-                  }
-                : {
-                    0: const pw.FlexColumnWidth(3.2),
-                    1: const pw.FixedColumnWidth(34),
-                    2: const pw.FixedColumnWidth(68),
-                    3: const pw.FixedColumnWidth(58),
-                    if (hasAnyLineTax) 4: const pw.FixedColumnWidth(44),
-                    if (hasAnyLineTax) 5: const pw.FixedColumnWidth(72) else 4: const pw.FixedColumnWidth(72),
-                  },
-            cellAlignments: isSale
-                ? {
-                    0: pw.Alignment.centerLeft,
-                    1: pw.Alignment.center,
-                    2: pw.Alignment.centerRight,
-                    if (hasAnyLineTax) 3: pw.Alignment.centerRight,
-                    if (hasAnyLineTax) 4: pw.Alignment.centerRight else 3: pw.Alignment.centerRight,
-                  }
-                : {
-                    0: pw.Alignment.centerLeft,
-                    1: pw.Alignment.center,
-                    2: pw.Alignment.centerRight,
-                    3: pw.Alignment.center,
-                    if (hasAnyLineTax) 4: pw.Alignment.centerRight,
-                    if (hasAnyLineTax) 5: pw.Alignment.centerRight else 4: pw.Alignment.centerRight,
-                  },
-            headers: isSale
-                ? ['Item', 'Qty', 'Price', if (hasAnyLineTax) 'Tax %', 'Line Total']
-                : ['Item', 'Qty', 'Rate', 'Duration', if (hasAnyLineTax) 'Tax %', 'Line Total'],
-            data: lineData,
-          ),
-        pw.Column(
-          mainAxisSize: pw.MainAxisSize.min,
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          children: [
-            if (is57mm) ...[
-              pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-              ...totalsList,
-              pw.Divider(height: 6, thickness: 0.8),
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Expanded(child: pw.Text(balanceLabel, style: ts(bold: true, d: 1.0))),
-                  pw.SizedBox(width: 4),
-                  pw.Text(balanceValue, style: ts(bold: true, d: 1.0)),
-                ],
-              ),
-              pw.SizedBox(height: 6),
-              pw.Center(child: pw.Text(statusStr, style: ts(bold: true))),
-              if (appSettingsNotifier.showInvoiceSignatures) ...[pw.SizedBox(height: 16), pw.Center(child: theme['sigLine']('Authorized Signature'))],
-              (theme['paymentFooter'] as pw.Widget Function({bool compact}))(),
-            ] else ...[
-              pw.SizedBox(height: 8),
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Expanded(
-                    flex: 11,
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                      children: [
-                        if (hasBankOrQr) (theme['paymentFooter'] as pw.Widget Function({bool compact}))(compact: true),
-                        pw.SizedBox(height: hasBankOrQr ? 8 : 2),
-                        pw.Text(statusStr, style: ts(d: -0.5, bold: true)),
-                      ],
-                    ),
-                  ),
-                  pw.SizedBox(width: 14),
-                  pw.Expanded(
-                    flex: 10,
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                      children: [
-                        ...totalsList,
-                        (theme['balanceBoxA4'] as pw.Widget Function(String, String))(balanceLabel, balanceValue),
-                        if (appSettingsNotifier.showInvoiceSignatures) ...[
-                          pw.SizedBox(height: 22),
-                          pw.Align(alignment: pw.Alignment.centerRight, child: theme['sigLine']('Authorized Signature')),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-    ]);
-    return doc.save();
-  }
-
-  static Future<Uint8List> generatePdfPurchaseOrder(int poId, {String pageSize = 'A4', bool? isVendorBill}) async {
-    final db = await getDatabase();
-    final poList = await db.query('purchase_orders', where: 'id=?', whereArgs: [poId]);
-    if (poList.isEmpty) throw Exception('Purchase Order #$poId not found.');
-    final po = poList.first;
-
-    final poItems = await db.rawQuery('''
-      SELECT poi.*, i.name as itemName
-      FROM purchase_order_items poi
-      LEFT JOIN items i ON poi.itemId = i.id
-      WHERE poi.poId = ?
-    ''', [poId]);
-
-    final supplierRows = await db.query('customers', where: 'id=?', whereArgs: [po['supplierId']], limit: 1);
-    final supplier = supplierRows.firstOrNull ?? <String, dynamic>{};
-    final biz = await getBusinessInfo();
-    final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
-
-    final is57mm = pageSize == '57mm';
-    final isReceived = (po['isReceived'] as int? ?? 1) == 1;
-    final isVendorRental = (po['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
-    final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-    final showAsBill = isVendorBill ?? isReceived;
-    final poTaxType = po['taxType'] as String? ?? 'none';
-    final poTaxMode = po['taxMode'] as String? ?? 'exclusive';
-    final bizTaxType = (biz['taxType'] as String? ?? 'none').trim().toLowerCase();
-    final bizTaxRegNo = (biz['taxRegNo'] as String? ?? '').trim();
-    final effectiveTaxType = poTaxType != 'none' ? poTaxType : bizTaxType;
-    final tax = buildTaxSettings(effectiveTaxType, poTaxMode, 0.0, bizTaxRegNo, countryCode: countryCode);
-
-    final eff = effectivePOFinancials(po, explicitItems: poItems);
-    final grandTotal = eff.grandTotal;
-    final roundOff = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
-    final subtotal = eff.subtotal;
-    final taxAmount = eff.taxAmount;
-    final discount = (po['discount'] as num?)?.toDouble() ?? 0.0;
-    final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-    final amountPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-    final balance = eff.balance;
-
-    await _ensureVendorPaymentLogsTableExists(db);
-    final paymentLogs = await db.query('vendor_payment_logs', where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC');
-    double initialAdvance = 0.0;
-    double laterPayments = 0.0;
-    double totalRefunds = 0.0;
-    final orderDatePrefix = (po['orderDate'] as String? ?? '').split('T').first;
-    if (paymentLogs.isNotEmpty) {
-      for (final p in paymentLogs) {
-        final amt = (p['amount'] as num).toDouble();
-        if (amt < 0) {
-          totalRefunds += amt.abs();
-        } else {
-          final pDate = (p['paidAt'] as String? ?? '').split('T').first;
-          if (pDate == orderDatePrefix && initialAdvance == 0.0 && p['id'] == paymentLogs.first['id']) {
-            initialAdvance += amt;
-          } else {
-            laterPayments += amt;
-          }
-        }
-      }
-    } else {
-      if (amountPaid < 0) {
-        totalRefunds = amountPaid.abs();
-      } else {
-        initialAdvance = amountPaid;
-      }
-    }
-
-    // Group per-item tax slabs for A/R <-> A/P symmetry (also live-prorated for active vendor rentals)
-    final Map<double, double> slabMap = {};
-    bool hasAnyLineTax = false;
-    final List<({
-      String nameWithCode,
-      String title57mm,
-      String qtyStr,
-      String costStr,
-      String durStr,
-      String rateStr,
-      double rate,
-      String totalStr,
-    })> computedRows = [];
-
-    for (final item in poItems) {
-      final tCode = (item['taxCode'] as String? ?? '').trim();
-      final baseName = tCode.isNotEmpty ? '${item['itemName']} ($tCode)' : (item['itemName'] ?? '').toString();
-      final qty = item['qty'] as int? ?? 0;
-      final unitCost = (item['unitCost'] as num?)?.toDouble() ?? 0.0;
-      final rate = (item['taxRate'] as num?)?.toDouble() ?? 0.0;
-      final unit = ((item['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
-      final lineRecDate = (item['receivedDate'] as String? ?? '').trim();
-      final effRecDate = lineRecDate.isNotEmpty ? lineRecDate : (po['receivedDate'] as String? ?? '').trim();
-
-      double lineTotal = (item['lineTotal'] as num?)?.toDouble() ?? 0.0;
-      double lineTax = (item['taxAmount'] as num?)?.toDouble() ?? 0.0;
-      String durStr = '';
-
-      if (isVendorRental) {
-        final dur = RentalUtils.calculateBillingDuration(
-          po['orderDate'] as String?,
-          isReceived ? effRecDate : null,
-          isReceived ? 1 : 0,
-          unit,
-        );
-        durStr = (!isReceived && !isCancelled && eff.isDayZero) ? '0d' : dur.unitLabel;
-        if (!isReceived && !isCancelled) {
-          lineTotal = eff.isDayZero
-              ? 0.0
-              : RentalUtils.calculateLineRent({
-                  'qty': qty,
-                  'rentalRate': unitCost,
-                  'billingUnit': unit,
-                  'checkoutDate': po['orderDate'],
-                  'returnDate': null,
-                  'returned': 0,
-                });
-          lineTax = rate <= 0
-              ? 0.0
-              : (poTaxMode == 'inclusive' ? lineTotal - (lineTotal / (1.0 + rate / 100.0)) : lineTotal * (rate / 100.0));
-        }
-      }
-
-      if (rate > 0 || lineTax > 0) {
-        hasAnyLineTax = true;
-        slabMap[rate] = (slabMap[rate] ?? 0.0) + lineTax;
-      }
-
-      final recQty = item['receivedQty'] as int? ?? 0;
-      final dmgQty = item['damagedQty'] as int? ?? 0;
-      final hasPartialSplit = !isVendorRental && !isReceived && poItems.any((it) {
-        final q = it['qty'] as int? ?? 0;
-        final r = it['receivedQty'] as int? ?? 0;
-        final d = it['damagedQty'] as int? ?? 0;
-        return (r + d) >= q && q > 0;
-      });
-      final isLineDone = !isVendorRental && (isReceived || (recQty + dmgQty) >= qty);
-      final statusNote = isVendorRental
-          ? ''
-          : (isLineDone
-              ? [
-                  if (hasPartialSplit && effRecDate.isNotEmpty) 'Rec: ${formatDateString(effRecDate)}' else if (hasPartialSplit) 'Received',
-                  if (dmgQty > 0) '$dmgQty Rej',
-                ].join(', ')
-              : (hasPartialSplit ? 'Pending' : ''));
-      final nameWithCode = statusNote.isNotEmpty ? '$baseName\n($statusNote)' : baseName;
-      final title57mm = statusNote.isNotEmpty ? '$baseName [$statusNote]' : baseName;
-      final qtyStr = qty.toString();
-      final costStr = isVendorRental
-          ? '${formatMoney(unitCost)}${unit == 'month' ? '/mo' : '/d'}'
-          : formatMoney(unitCost);
-      final totalStr = formatMoney(lineTotal);
-      final rateStr = '${rate == rate.roundToDouble() ? rate.toStringAsFixed(0) : rate.toStringAsFixed(1)}%';
-
-      computedRows.add((
-        nameWithCode: nameWithCode,
-        title57mm: title57mm,
-        qtyStr: qtyStr,
-        costStr: costStr,
-        durStr: durStr,
-        rateStr: rateStr,
-        rate: rate,
-        totalStr: totalStr,
-      ));
-    }
-
-    final theme = await _preparePdfTheme(biz, tax, is57mm ? 7.5 : 10.0, is57mm, showTaxReg: hasAnyLineTax || taxAmount > 0);
-    final pw.TextStyle Function({num d, bool bold, bool italic, PdfColor color}) ts = theme['ts'];
-    final pw.Widget Function(String, String, {bool bold}) finRow = theme['finRow'];
-    final buildHeader = theme['buildDocumentHeader'] as List<pw.Widget> Function({
-      required String docTitle,
-      required List<String> metaLines,
-      required String partyLabel,
-      required String partyName,
-      String partyTaxLabel,
-      String partyTaxRegNo,
-      String partyPhone,
-      String partyEmail,
-      String partyAddress,
-      bool isCancelled,
-    });
-    final build57mmItemBlock = theme['build57mmItemBlock'] as pw.Widget Function({
-      required String title,
-      required List<String> headers,
-      required List<String> values,
-      required Map<int, pw.Alignment> alignments,
-      Map<int, pw.TableColumnWidth>? columnWidths,
-    });
-
-    final poNum = po['poNumber'] as String? ?? 'PO-$poId';
-    final billNum = po['billNumber'] as String? ?? '';
-    final partyTaxLabel = effectiveTaxType != 'none' ? _taxRegLabel(effectiveTaxType, countryCode: countryCode) : 'Tax ID';
-    final supplierTaxRegNo = (supplier['taxRegNo'] as String? ?? '').trim();
-    final supplierPhone = (supplier['phone'] as String? ?? '').trim();
-    final supplierEmail = (supplier['email'] as String? ?? '').trim();
-    final supplierAddress = (supplier['address'] as String? ?? '').trim();
-
-    final List<pw.Widget> items57mm = [];
-    final List<List<String>> tableRowsA4 = [];
-    for (final row in computedRows) {
-      if (is57mm) {
-        if (isVendorRental) {
-          items57mm.add(build57mmItemBlock(
-            title: hasAnyLineTax && row.rate > 0 ? '${row.title57mm}  |  Tax: ${row.rateStr}' : row.title57mm,
-            headers: const ['Qty', 'Rate', 'Dur', 'Amount'],
-            values: [row.qtyStr, row.costStr, row.durStr, row.totalStr],
-            alignments: const {0: pw.Alignment.center, 1: pw.Alignment.centerRight, 2: pw.Alignment.center, 3: pw.Alignment.centerRight},
-            columnWidths: const {0: pw.FlexColumnWidth(1.0), 1: pw.FlexColumnWidth(2.1), 2: pw.FlexColumnWidth(1.3), 3: pw.FlexColumnWidth(2.2)},
-          ));
-        } else {
-          items57mm.add(build57mmItemBlock(
-            title: hasAnyLineTax && row.rate > 0 ? '${row.title57mm}  |  Tax: ${row.rateStr}' : row.title57mm,
-            headers: const ['Qty', 'Cost', 'Total'],
-            values: [row.qtyStr, row.costStr, row.totalStr],
-            alignments: const {0: pw.Alignment.center, 1: pw.Alignment.centerRight, 2: pw.Alignment.centerRight},
-            columnWidths: const {0: pw.FlexColumnWidth(1.0), 1: pw.FlexColumnWidth(2.2), 2: pw.FlexColumnWidth(2.4)},
-          ));
-        }
-      } else {
-        if (isVendorRental) {
-          tableRowsA4.add([row.nameWithCode, row.qtyStr, row.costStr, row.durStr, if (hasAnyLineTax) row.rateStr, row.totalStr]);
-        } else {
-          tableRowsA4.add([row.nameWithCode, row.qtyStr, row.costStr, if (hasAnyLineTax) row.rateStr, row.totalStr]);
-        }
-      }
-    }
-
-    final List<pw.Widget> taxRows = [];
-    final modeTag = poTaxMode == 'inclusive' ? ' incl.' : '';
-    if (slabMap.isNotEmpty) {
-      final sortedRates = slabMap.keys.toList()..sort();
-      for (final sRate in sortedRates) {
-        final sTax = slabMap[sRate] ?? 0.0;
-        if (sTax <= 0) continue;
-        if (effectiveTaxType == 'gst' && countryCode == 'IN') {
-          final isInterState = bizTaxRegNo.length >= 2 && supplierTaxRegNo.length >= 2 &&
-              bizTaxRegNo.substring(0, 2) != supplierTaxRegNo.substring(0, 2);
-          if (isInterState) {
-            taxRows.add(finRow('IGST (${sRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(sTax)}'));
-          } else {
-            final halfRate = sRate / 2;
-            final halfTax = sTax / 2;
-            taxRows.add(finRow('CGST (${halfRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(halfTax)}'));
-            taxRows.add(finRow('SGST (${halfRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(halfTax)}'));
-          }
-        } else {
-          taxRows.add(finRow('${_taxLabel(effectiveTaxType)} (${sRate.toStringAsFixed(1)}%$modeTag):', '+ ${formatMoney(sTax)}'));
-        }
-      }
-    } else if (taxAmount > 0) {
-      taxRows.add(finRow('${_taxLabel(effectiveTaxType)}:', '+ ${formatMoney(taxAmount)}'));
-    }
-
-    final bool isRefundDue = balance < -0.001;
-    final String balanceLabel = isRefundDue ? 'REFUND DUE:' : 'BALANCE DUE:';
-    final String balanceValue = isRefundDue
-        ? formatMoney(balance, absolute: true)
-        : formatMoney(balance <= 0.001 ? 0.0 : balance);
-    final String statusStr = isCancelled
-        ? '*** VOIDED / CANCELLED ***'
-        : (isRefundDue
-            ? '*** REFUND PENDING ***'
-            : (balance <= 0.001 ? '*** SETTLED ***' : '*** PENDING ***'));
-    final notes = (po['notes'] as String? ?? '').trim();
-
-    final totalsList = <pw.Widget>[
-      finRow(isVendorRental ? 'Hire Subtotal:' : 'Taxable Subtotal:', formatMoney(subtotal)),
-      if (penalty > 0) finRow('Penalty:', '+ ${formatMoney(penalty)}'),
-      if (discount > 0) finRow('Discount:', '- ${formatMoney(discount)}'),
-      ...taxRows,
-      pw.Divider(height: 6, thickness: 0.5, borderStyle: is57mm ? pw.BorderStyle.dashed : pw.BorderStyle.solid),
-      finRow('GRAND TOTAL:', formatMoney(grandTotal), bold: true),
-      if (roundOff < -0.005) finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}'),
-      if (roundOff > 0.005) finRow('Overpayment Adj.:', '+ ${formatMoney(roundOff)}'),
-      if (initialAdvance > 0) finRow('Advance/Security:', '- ${formatMoney(initialAdvance)}'),
-      if (laterPayments > 0) finRow('Payment(s) Made:', '- ${formatMoney(laterPayments)}'),
-      if (totalRefunds > 0) finRow('Refund(s) Rcvd:', '+ ${formatMoney(totalRefunds)}'),
-    ];
-
-    final termDays = po['paymentTermDays'] as int?;
-    final dueDateStr = (po['dueDate'] as String? ?? '').trim();
-    final bool showBillTerms = showAsBill && ((termDays != null && termDays >= 0) || dueDateStr.isNotEmpty);
-    final String docTitle = isVendorRental
-        ? (showAsBill ? 'VENDOR RENTAL BILL' : 'HIRE-IN ORDER')
-        : (showAsBill ? 'VENDOR BILL' : 'PURCHASE ORDER');
-    final String footerRecordText = isVendorRental ? 'Equipment Hire Record — Rental Manager' : 'Procurement Record — Rental Manager';
-
-    final doc = pw.Document();
-    final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);
-    addDocPages(doc, isCancelled, [
-        ...buildHeader(
-          docTitle: docTitle,
-          metaLines: [
-            '${isVendorRental ? 'Hire Ref #' : 'PO #'}: $poNum',
-            if (billNum.isNotEmpty) 'Bill Ref: $billNum',
-            '${isVendorRental ? 'Hire Start' : 'Order Date'}: ${formatDateString(po['orderDate'] as String? ?? '')}',
-            if (!isReceived && (po['expectedDeliveryDate'] as String? ?? '').isNotEmpty)
-              '${isVendorRental ? 'Exp. Return' : 'Exp. Delivery'}: ${formatDateString(po['expectedDeliveryDate'] as String?)}',
-            if (isReceived && (po['receivedDate'] as String? ?? '').isNotEmpty)
-              '${isVendorRental ? 'Returned' : 'Received'}: ${formatDateString(po['receivedDate'] as String?)}',
-            if (showBillTerms && termDays != null && termDays >= 0)
-              'Payment Terms: ${formatPaymentTerms(termDays)}',
-            if (showBillTerms && dueDateStr.isNotEmpty)
-              'Due Date: ${formatDateString(dueDateStr)}',
-          ],
-          partyLabel: 'VENDOR',
-          partyName: supplier['name'] as String? ?? po['supplierName'] as String? ?? 'Unknown Supplier',
-          partyTaxLabel: partyTaxLabel,
-          partyTaxRegNo: supplierTaxRegNo,
-          partyPhone: supplierPhone,
-          partyEmail: supplierEmail,
-          partyAddress: supplierAddress,
-          isCancelled: isCancelled,
-        ),
-        if (is57mm)
-          ...items57mm
-        else
-          pw.TableHelper.fromTextArray(
-            border: pw.TableBorder.all(width: 0.4, color: PdfColors.grey400),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-            cellPadding: const pw.EdgeInsets.symmetric(vertical: 3.5, horizontal: 5),
-            headerStyle: ts(d: -0.5, bold: true),
-            cellStyle: ts(d: -0.5),
-            columnWidths: isVendorRental
-                ? {
-                    0: const pw.FlexColumnWidth(3.2),
-                    1: const pw.FixedColumnWidth(34),
-                    2: const pw.FixedColumnWidth(68),
-                    3: const pw.FixedColumnWidth(58),
-                    if (hasAnyLineTax) 4: const pw.FixedColumnWidth(44),
-                    if (hasAnyLineTax) 5: const pw.FixedColumnWidth(72) else 4: const pw.FixedColumnWidth(72),
-                  }
-                : {
-                    0: const pw.FlexColumnWidth(3.2),
-                    1: const pw.FixedColumnWidth(38),
-                    2: const pw.FixedColumnWidth(76),
-                    if (hasAnyLineTax) 3: const pw.FixedColumnWidth(46),
-                    if (hasAnyLineTax) 4: const pw.FixedColumnWidth(76) else 3: const pw.FixedColumnWidth(76),
-                  },
-            cellAlignments: isVendorRental
-                ? {
-                    0: pw.Alignment.centerLeft,
-                    1: pw.Alignment.center,
-                    2: pw.Alignment.centerRight,
-                    3: pw.Alignment.center,
-                    if (hasAnyLineTax) 4: pw.Alignment.centerRight,
-                    if (hasAnyLineTax) 5: pw.Alignment.centerRight else 4: pw.Alignment.centerRight,
-                  }
-                : {
-                    0: pw.Alignment.centerLeft,
-                    1: pw.Alignment.center,
-                    2: pw.Alignment.centerRight,
-                    if (hasAnyLineTax) 3: pw.Alignment.centerRight,
-                    if (hasAnyLineTax) 4: pw.Alignment.centerRight else 3: pw.Alignment.centerRight,
-                  },
-            headers: isVendorRental
-                ? ['Item', 'Qty', 'Rate', 'Duration', if (hasAnyLineTax) 'Tax %', 'Line Total']
-                : ['Item', 'Qty', 'Unit Cost', if (hasAnyLineTax) 'Tax %', 'Line Total'],
-            data: tableRowsA4,
-          ),
-        pw.Column(
-          mainAxisSize: pw.MainAxisSize.min,
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          children: [
-            if (is57mm) ...[
-              pw.Divider(height: 6, thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-              ...totalsList,
-              pw.Divider(height: 6, thickness: 0.8),
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Expanded(child: pw.Text(balanceLabel, style: ts(bold: true, d: 1.0))),
-                  pw.SizedBox(width: 4),
-                  pw.Text(balanceValue, style: ts(bold: true, d: 1.0)),
-                ],
-              ),
-              pw.SizedBox(height: 6),
-              pw.Center(child: pw.Text(statusStr, style: ts(bold: true))),
-              if (notes.isNotEmpty) ...[pw.SizedBox(height: 4), pw.Text('Note: $notes', style: ts(d: -0.5, italic: true))],
-              if (appSettingsNotifier.showInvoiceSignatures) ...[pw.SizedBox(height: 16), pw.Center(child: theme['sigLine']('Authorized Signature'))],
-              pw.SizedBox(height: 6),
-              pw.Center(child: pw.Text(footerRecordText, style: ts(d: -0.5, italic: true))),
-            ] else ...[
-              pw.SizedBox(height: 8),
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Expanded(
-                    flex: 11,
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(statusStr, style: ts(d: -0.5, bold: true)),
-                        if (notes.isNotEmpty) ...[pw.SizedBox(height: 4), pw.Text('Note: $notes', style: ts(d: -1.5, italic: true, color: PdfColors.grey700))],
-                        pw.SizedBox(height: 6),
-                        pw.Text(footerRecordText, style: ts(d: -1.5, italic: true, color: PdfColors.grey700)),
-                      ],
-                    ),
-                  ),
-                  pw.SizedBox(width: 14),
-                  pw.Expanded(
-                    flex: 10,
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                      children: [
-                        ...totalsList,
-                        (theme['balanceBoxA4'] as pw.Widget Function(String, String))(balanceLabel, balanceValue),
-                        if (appSettingsNotifier.showInvoiceSignatures) ...[
-                          pw.SizedBox(height: 22),
-                          pw.Align(alignment: pw.Alignment.centerRight, child: theme['sigLine']('Authorized Signature')),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-    ]);
-    return doc.save();
-  }
-
-  static Future<({Uint8List bytes, String fileName, int mediaCount})> _buildBackupBundle() async {
-    final biz = await getBusinessInfo();
-    final bizName = (biz['name'] as String? ?? '').trim().isEmpty
-        ? 'Rental_Manager'
-        : (biz['name'] as String).trim().replaceAll(RegExp(r'[^\w\s]+'), '').replaceAll(' ', '_');
-    final timeStamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-    final zipFileName = '${bizName}_Backup_$timeStamp.zip';
-
-    final prefs = await SharedPreferences.getInstance();
-    final currentDbName = prefs.getString('active_db_file') ?? _activeDbFile;
-
-    // Collect attachment metadata before closing DB
-    final db = await getDatabase();
-    final attRows = await db.query('attachments');
-
-    // Close DB to flush all SQLite WAL/journal frames before reading raw DB bytes
-    await closeDatabase();
-
-    final dir = await getApplicationDocumentsDirectory();
-    final dbFile = File('${dir.path}/$currentDbName');
-    if (!await dbFile.exists()) {
-      throw Exception('Source database not found.');
-    }
-
-    final dbBytes = await dbFile.readAsBytes();
-    final dbHash = sha256.convert(dbBytes).toString();
-
-    final archive = Archive();
-    archive.addFile(ArchiveFile.bytes('database.db', dbBytes));
-
-    final mediaDir = await getBusinessMediaDir(currentDbName);
-    final packedFiles = <String>{};
-    final manifestMedia = <Map<String, dynamic>>[];
-
-    // Pack all DB-referenced attachment files with checksums
-    for (final row in attRows) {
-      final rel = (row['storedRelPath'] as String? ?? '').trim();
-      if (rel.isEmpty || packedFiles.contains(rel)) continue;
-      final file = File('${mediaDir.path}/$rel');
-      if (await file.exists()) {
-        final fBytes = await file.readAsBytes();
-        final fHash = sha256.convert(fBytes).toString();
-        archive.addFile(ArchiveFile.bytes('media/$rel', fBytes));
-        packedFiles.add(rel);
-        manifestMedia.add({
-          'relPath': rel,
-          'sha256': fHash,
-          'byteSize': fBytes.length,
-          'entityType': row['entityType'] ?? '',
-          'entityId': row['entityId'] ?? 0,
-          'originalName': row['originalName'] ?? rel,
-        });
-      }
-    }
-
-    // Also include any unreferenced files in the business media folder for safety
-    if (await mediaDir.exists()) {
-      await for (final entity in mediaDir.list()) {
-        if (entity is! File) continue;
-        final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
-        if (name.endsWith('.tmp') || packedFiles.contains(name)) continue;
-        final fBytes = await entity.readAsBytes();
-        final fHash = sha256.convert(fBytes).toString();
-        archive.addFile(ArchiveFile.bytes('media/$name', fBytes));
-        packedFiles.add(name);
-        manifestMedia.add({
-          'relPath': name,
-          'sha256': fHash,
-          'byteSize': fBytes.length,
-        });
-      }
-    }
-
-    final manifest = {
-      'formatVersion': 1,
-      'dbVersion': _dbVersion,
-      'dbFile': currentDbName,
-      'createdAt': DateTime.now().toIso8601String(),
-      'databaseSha256': dbHash,
-      'databaseSize': dbBytes.length,
-      'media': manifestMedia,
-    };
-    archive.addFile(ArchiveFile.string('manifest.json', jsonEncode(manifest)));
-
-    final zipBytes = ZipEncoder().encodeBytes(archive);
-    return (bytes: zipBytes, fileName: zipFileName, mediaCount: packedFiles.length);
-  }
-
-  static Future<String> exportBackup() async {
-    try {
-      final bundle = await _buildBackupBundle();
-      final path = await FilePicker.platform.saveFile(
-          dialogTitle: 'Save Database & Media Backup (.zip)',
-          fileName: bundle.fileName,
-          type: FileType.any,
-          bytes: bundle.bytes,
-      );
-      return path == null
-          ? 'Backup cancelled'
-          : 'Backup saved (database + ${bundle.mediaCount} attachment/logo file${bundle.mediaCount == 1 ? '' : 's'})!';
-    } catch (e) {
-      return 'Backup failed: $e';
-    }
-  }
-
-  static bool _hasSqliteHeader(List<int> bytes) {
-    const header = 'SQLite format 3\x00';
-    if (bytes.length < header.length) return false;
-    return utf8.decode(bytes.sublist(0, header.length), allowMalformed: true) == header;
-  }
-
-  static bool _hasZipHeader(List<int> bytes) {
-    return bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
-  }
-
-  static Future<void> _deleteDbSidecars(String dbPath) async {
-    for (final suffix in ['-wal', '-shm', '-journal']) {
-      final sidecar = File('$dbPath$suffix');
-      if (await sidecar.exists()) {
-        await sidecar.delete();
-      }
-    }
-  }
-
-  static Future<String> importBackup() async {
-    try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.any);
-      if (result == null || result.files.single.path == null) return 'No file selected';
-
-      final pickedFile = File(result.files.single.path!);
-      final rawBytes = await pickedFile.readAsBytes();
-      final prefs = await SharedPreferences.getInstance();
-      final targetDbName = prefs.getString('active_db_file') ?? _activeDbFile;
-      final docsDir = await getApplicationDocumentsDirectory();
-      final dbTarget = File('${docsDir.path}/$targetDbName');
-
-      // Case 1: Legacy raw .db backup
-      if (_hasSqliteHeader(rawBytes)) {
-        await closeDatabase();
-        await _deleteDbSidecars(dbTarget.path);
-        final tmpDb = File('${dbTarget.path}.restore_tmp');
-        await tmpDb.writeAsBytes(rawBytes, flush: true);
-        await tmpDb.rename(dbTarget.path);
-        _cachedBizInfo = null;
-        final restoredBiz = await getBusinessInfo();
-        final restoredName = (restoredBiz['name'] as String? ?? '').trim();
-        if (restoredName.isNotEmpty) {
-          await prefs.setString('display_name_$targetDbName', restoredName);
-        }
-        return 'Legacy .db backup restored.';
-      }
-
-      // Case 2: Self-contained .zip bundle (DB + media + manifest)
-      if (!_hasZipHeader(rawBytes)) {
-        return 'Restore failed: Selected file is neither a valid .zip backup nor a SQLite .db file.';
-      }
-
-      final archive = ZipDecoder().decodeBytes(rawBytes);
-      final dbEntry = archive.findFile('database.db');
-      if (dbEntry == null) {
-        return 'Restore failed: Backup archive is missing database.db.';
-      }
-      final dbBytes = dbEntry.readBytes();
-      if (dbBytes == null || !_hasSqliteHeader(dbBytes)) {
-        return 'Restore failed: database.db inside backup is corrupted.';
-      }
-
-      // Verify manifest checksums if present
-      final manifestEntry = archive.findFile('manifest.json');
-      Map<String, String> expectedHashes = {};
-      if (manifestEntry != null) {
-        final mBytes = manifestEntry.readBytes();
-        if (mBytes != null) {
-          final mJson = jsonDecode(utf8.decode(mBytes)) as Map<String, dynamic>;
-          final expectedDbHash = mJson['databaseSha256'] as String? ?? '';
-          if (expectedDbHash.isNotEmpty && sha256.convert(dbBytes).toString() != expectedDbHash) {
-            return 'Restore aborted: database.db checksum mismatch (backup may be corrupted).';
-          }
-          final mediaList = mJson['media'] as List<dynamic>? ?? [];
-          for (final item in mediaList) {
-            if (item is Map<String, dynamic>) {
-              final rel = item['relPath'] as String? ?? '';
-              final h = item['sha256'] as String? ?? '';
-              if (rel.isNotEmpty && h.isNotEmpty) expectedHashes[rel] = h;
-            }
-          }
-        }
-      }
-
-      final mediaDir = await getBusinessMediaDir(targetDbName);
-      final stagingDir = Directory('${mediaDir.path}_staging_${DateTime.now().millisecondsSinceEpoch}');
-      await stagingDir.create(recursive: true);
-
-      int restoredMedia = 0;
-      try {
-        for (final entry in archive) {
-          if (!entry.isFile) continue;
-          final normalized = entry.name.replaceAll('\\', '/');
-          if (!normalized.startsWith('media/')) continue;
-          final relName = normalized.substring('media/'.length).split('/').last;
-          if (relName.isEmpty || relName == '.' || relName == '..') continue;
-          final fBytes = entry.readBytes();
-          if (fBytes == null) continue;
-          final expectedHash = expectedHashes[relName];
-          if (expectedHash != null && sha256.convert(fBytes).toString() != expectedHash) {
-            throw Exception('Checksum mismatch for attachment $relName');
-          }
-          await File('${stagingDir.path}/$relName').writeAsBytes(fBytes, flush: true);
-          restoredMedia++;
-        }
-
-        await closeDatabase();
-        await _deleteDbSidecars(dbTarget.path);
-        final tmpDb = File('${dbTarget.path}.restore_tmp');
-        await tmpDb.writeAsBytes(dbBytes, flush: true);
-        await tmpDb.rename(dbTarget.path);
-
-        if (await mediaDir.exists()) {
-          await mediaDir.delete(recursive: true);
-        }
-        await stagingDir.rename(mediaDir.path);
-        _cachedBizInfo = null;
-        final restoredBiz = await getBusinessInfo();
-        final restoredName = (restoredBiz['name'] as String? ?? '').trim();
-        if (restoredName.isNotEmpty) {
-          await prefs.setString('display_name_$targetDbName', restoredName);
-        }
-      } catch (e) {
-        try { if (await stagingDir.exists()) await stagingDir.delete(recursive: true); } catch (_) {}
-        rethrow;
-      }
-
-      return 'Restored database + $restoredMedia verified media file${restoredMedia == 1 ? '' : 's'}.';
-    } catch (e) {
-      return 'Restore failed: $e';
-    }
-  }
-
-  // ------------------------------------------
-  // ADVANCED ACCOUNTING: MAINTENANCE & REPAIRS (OPEX)
-  // ------------------------------------------
-
-  /// Safely creates the maintenance table dynamically to avoid
-  /// conflicting with your existing v26 schema migration logic.
-  static Future<void> _ensureMaintenanceTableExists(Database db) async {
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS maintenance_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        itemId INTEGER NOT NULL,
-        description TEXT NOT NULL,
-        cost REAL NOT NULL,
-        logDate TEXT NOT NULL,
-        FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE
-      )
-    ''');
-  }
-
-  /// Logs a repair against an item AND updates the general ledger (expenses)
-  static Future<void> logMaintenance(int itemId, String itemName, String description, double cost, String date) async {
-    final db = await getDatabase();
-    await _ensureMaintenanceTableExists(db);
-
-    // 1. Log against the specific inventory asset
-    await db.insert('maintenance_logs', {
-      'itemId': itemId,
-      'description': description,
-      'cost': cost,
-      'logDate': date,
-    });
-
-    // 2. Fiscal Link: Automatically inject into the general expenses table
-    // Note: Assumes your expense table is named 'expenses' with standard columns.
-    try {
-      await db.insert('expenses', {
-        'type': 'Expense',
-        'category': 'Repairs & Maintenance',
-        'amount': cost,
-        'paymentMethod': '',
-        'date': date,
-        'notes': 'Auto-logged: [$itemName] $description',
-      });
-    } catch (e) {
-      debugPrint('Warning: Expense ledger injection failed. Check expenses table schema. Error: $e');
-    }
-  }
-
-  /// Retrieves the repair history for a specific asset
-  static Future<List<Map<String, dynamic>>> getMaintenanceHistory(int itemId) async {
-    final db = await getDatabase();
-    await _ensureMaintenanceTableExists(db);
-    return await db.query('maintenance_logs', where: 'itemId = ?', whereArgs: [itemId], orderBy: 'logDate DESC');
-  }
-
-  static ({DateTime? start, DateTime? end}) _periodDateRange(
-    String period, {
-    int fyStartMonth = 4,
-    DateTime? customStart,
-    DateTime? customEnd,
-  }) {
-    final now = DateTime.now();
-    switch (period) {
-      case 'This Month':
-        return (start: DateTime(now.year, now.month, 1), end: DateTime(now.year, now.month + 1, 0));
-      case 'Last Month':
-        final prev = DateTime(now.year, now.month - 1, 1);
-        return (start: prev, end: DateTime(prev.year, prev.month + 1, 0));
-      case 'This Financial Year':
-        final startYear = now.month >= fyStartMonth ? now.year : now.year - 1;
-        return (start: DateTime(startYear, fyStartMonth, 1), end: DateTime(startYear + 1, fyStartMonth, 0));
-      case 'This Year':
-        return (start: DateTime(now.year, 1, 1), end: DateTime(now.year, 12, 31));
-      case 'Custom Range':
-        if (customStart != null && customEnd != null) {
-          return (
-            start: DateTime(customStart.year, customStart.month, customStart.day),
-            end: DateTime(customEnd.year, customEnd.month, customEnd.day),
-          );
-        }
-        return (start: null, end: null);
-      case 'All Time':
-      default:
-        return (start: null, end: null);
-    }
-  }
-
-  static bool _inDateRange(dynamic rawDate, ({DateTime? start, DateTime? end}) range) {
-    if (range.start == null || range.end == null) return true;
-    final d = _safeParseDate(rawDate);
-    if (d == null) return false;
-    final pure = DateTime(d.year, d.month, d.day);
-    return !pure.isBefore(range.start!) && !pure.isAfter(range.end!);
-  }
-
-  static String _groupAccrualDate(RentalGroup g) {
-    if (g.isFullyReturned) {
-      String latest = '';
-      for (final r in g.items) {
-        final rd = (r['returnDate'] as String? ?? '').trim();
-        if (rd.isNotEmpty && rd.compareTo(latest) > 0) latest = rd;
-      }
-      if (latest.isNotEmpty) return latest;
-    }
-    return g.checkoutDate;
-  }
-
-  // --- Analytical Reporting Endpoints ---
-  static Future<Map<String, dynamic>> getProfitAndLoss(String period, {DateTime? customStart, DateTime? customEnd}) async {
-    final db = await getDatabase();
-    int fyStartMonth = 4;
-    if (period == 'This Financial Year') {
-      final bizRows = await db.query('business_info', columns: ['fyStartMonth'], where: 'id=1');
-      if (bizRows.isNotEmpty) fyStartMonth = (bizRows.first['fyStartMonth'] as int? ?? 4).clamp(1, 12);
-    }
-    final range = _periodDateRange(period, fyStartMonth: fyStartMonth, customStart: customStart, customEnd: customEnd);
-    final lines = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE COALESCE(rentals.isCancelled, 0) = 0",
-    );
-    final groups = groupRentalsByInvoice(lines).where((g) => _inDateRange(_groupAccrualDate(g), range));
-    double rentalRev = 0.0, salesRev = 0.0, pen = 0.0, otherRev = 0.0, disc = 0.0, bd = 0.0, roundOffNet = 0.0;
-    for (final g in groups) {
-      if (g.isSale && !g.isFullyReturned) continue;
-      final fin = g.calculateFinancialBreakdown();
-      final base = (fin['rentalBase'] as num?)?.toDouble() ?? 0.0;
-      if (g.isSale) {
-        salesRev += base;
-      } else {
-        rentalRev += base;
-      }
-      pen += (fin['penaltyBase'] as num?)?.toDouble() ?? 0.0;
-      disc += g.discount;
-      bd += g.badDebt;
-      roundOffNet += g.roundOff;
-    }
-    final double rev = rentalRev + salesRev;
-
-    // Vendor Equipment Hire (A/P Rentals) is an operating expense (unlike Capital PO purchases).
-    final vendorRentalRows = await db.rawQuery('''
-      SELECT po.*, $_poItemsSummarySql
-      FROM purchase_orders po
-      WHERE COALESCE(po.isCancelled, 0) = 0
-        AND LOWER(COALESCE(po.orderType, 'purchase')) = 'rental'
-    ''');
-    double vendorRentalExp = 0.0;
-    for (final po in vendorRentalRows) {
-      final recStr = (po['receivedDate'] as String? ?? '').trim();
-      final accrualDate = recStr.isNotEmpty ? recStr : po['orderDate'];
-      if (!_inDateRange(accrualDate, range)) continue;
-      final eff = effectivePOFinancials(po);
-      final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-      final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
-      final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
-      vendorRentalExp += ((eff.subtotal + penalty - poDisc) - poRo).clamp(0.0, double.infinity);
-    }
-
-    final expRows = await db.query('expenses', where: "category != 'Asset Procurement (PO)'");
-    double exp = 0.0;
-    for (final e in expRows) {
-      if (!_inDateRange(e['date'], range)) continue;
-      final amt = (e['amount'] as num?)?.toDouble() ?? 0.0;
-      final isRev = (e['type'] as String? ?? 'Expense') == 'Revenue';
-      if (isRev) {
-        otherRev += amt;
-      } else {
-        exp += amt;
-      }
-    }
-    return {
-      'revenue': rev,
-      'rentalRevenue': rentalRev,
-      'salesRevenue': salesRev,
-      'penalties': pen,
-      'otherRevenue': otherRev,
-      'discounts': disc,
-      'badDebt': bd,
-      'roundOff': roundOffNet,
-      'expenses': exp,
-      'vendorRentals': vendorRentalExp,
-      'net': (rev + pen + otherRev + roundOffNet) - disc - exp - vendorRentalExp - bd,
-    };
-  }
-
-  static void _addAgingBucket(
-    Map<String, Map<String, dynamic>> byParty,
-    String partyName,
-    double bal,
-    int days,
-    bool hasDueDate,
-  ) {
-    final entry = byParty.putIfAbsent(partyName, () => {
-      'name': partyName,
-      'current': 0.0,
-      '1_30': 0.0,
-      '31_60': 0.0,
-      '61_90': 0.0,
-      '90_plus': 0.0,
-      'total': 0.0,
-      'oldest_inv': null as int?,
-      'hasDueDate': false,
-    });
-
-    if (days <= 0) {
-      entry['current'] = (entry['current'] as double) + bal;
-    } else if (days <= 30) {
-      entry['1_30'] = (entry['1_30'] as double) + bal;
-    } else if (days <= 60) {
-      entry['31_60'] = (entry['31_60'] as double) + bal;
-    } else if (days <= 90) {
-      entry['61_90'] = (entry['61_90'] as double) + bal;
-    } else {
-      entry['90_plus'] = (entry['90_plus'] as double) + bal;
-    }
-    entry['total'] = (entry['total'] as double) + bal;
-    final prevOldest = entry['oldest_inv'] as int?;
-    if (prevOldest == null || days > prevOldest) {
-      entry['oldest_inv'] = days;
-    }
-    if (hasDueDate) entry['hasDueDate'] = true;
-  }
-
-  static Future<List<Map<String, dynamic>>> getARAging() async {
-    final db = await getDatabase();
-    final lines = await db.rawQuery(
-      "SELECT rentals.*, items.name as itemName, "
-          "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-          "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
-          "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-          "FROM rentals JOIN items ON rentals.itemId=items.id "
-          "LEFT JOIN orders ON orders.id=rentals.orderId "
-          "WHERE COALESCE(rentals.isCancelled, 0) = 0",
-    );
-    final groups = groupRentalsByInvoice(lines)
-        .where((g) => g.isFullyReturned && !g.isSettled && g.balance > 0.01)
-        .toList();
-
-    final now = DateTime.now();
-    final pureNow = DateTime(now.year, now.month, now.day);
-    final byCustomer = <String, Map<String, dynamic>>{};
-
-    for (final g in groups) {
-      final bal = g.balance;
-      final dueParsed = g.dueDate.isNotEmpty ? _safeParseDate(g.dueDate) : null;
-      DateTime anchor;
-      bool hasDueDate = false;
-      if (dueParsed != null) {
-        anchor = DateTime(dueParsed.year, dueParsed.month, dueParsed.day);
-        hasDueDate = true;
-      } else {
-        DateTime? latestRet;
-        for (final r in g.items) {
-          final d = _safeParseDate(r['returnDate']);
-          if (d != null) {
-            final pd = DateTime(d.year, d.month, d.day);
-            if (latestRet == null || pd.isAfter(latestRet)) latestRet = pd;
-          }
-        }
-        anchor = latestRet ?? pureNow;
-      }
-      final days = pureNow.difference(anchor).inDays;
-      _addAgingBucket(byCustomer, g.contractor, bal, days, hasDueDate);
-    }
-
-    final result = byCustomer.values.toList();
-    result.sort((a, b) => (b['total'] as double).compareTo(a['total'] as double));
-    return result;
-  }
-
-  static Future<List<Map<String, dynamic>>> getAPAging() async {
-    final pos = await getPurchaseOrders(isReceived: true);
-    final now = DateTime.now();
-    final pureNow = DateTime(now.year, now.month, now.day);
-    final bySupplier = <String, Map<String, dynamic>>{};
-
-    for (final po in pos) {
-      final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
-      if (isCancelled) continue;
-
-      final bal = poBalance(po);
-      if (bal <= 0.01) continue;
-
-      final supplierName = po['supplierName'] as String? ?? 'Unknown Supplier';
-      final dueStr = (po['dueDate'] as String? ?? '').trim();
-      final dueParsed = dueStr.isNotEmpty ? _safeParseDate(dueStr) : null;
-      DateTime anchor;
-      bool hasDueDate = false;
-      if (dueParsed != null) {
-        anchor = DateTime(dueParsed.year, dueParsed.month, dueParsed.day);
-        hasDueDate = true;
-      } else {
-        final recStr = (po['receivedDate'] as String? ?? '').trim();
-        final ordStr = (po['orderDate'] as String? ?? '').trim();
-        final dtStr = recStr.isNotEmpty ? recStr : ordStr;
-        final d = _safeParseDate(dtStr) ?? pureNow;
-        anchor = DateTime(d.year, d.month, d.day);
-      }
-      final days = pureNow.difference(anchor).inDays;
-      _addAgingBucket(bySupplier, supplierName, bal, days, hasDueDate);
-    }
-
-    final res = bySupplier.values.toList()
-      ..sort((a, b) => (b['total'] as double).compareTo(a['total'] as double));
-    return res;
-  }
-
-  static Future<Map<String, dynamic>> getTaxLiability(String period, {DateTime? customStart, DateTime? customEnd}) async {
-    final db = await getDatabase();
-    int fyStartMonth = 4;
-    if (period == 'This Financial Year') {
-      final bizRows = await db.query('business_info', columns: ['fyStartMonth'], where: 'id=1');
-      if (bizRows.isNotEmpty) fyStartMonth = (bizRows.first['fyStartMonth'] as int? ?? 4).clamp(1, 12);
-    }
-    final range = _periodDateRange(period, fyStartMonth: fyStartMonth, customStart: customStart, customEnd: customEnd);
-
-    final lines = await db.rawQuery(
-        "SELECT rentals.*, items.name as itemName, "
-            "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-            "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-            "FROM rentals JOIN items ON rentals.itemId=items.id "
-            "LEFT JOIN orders ON orders.id=rentals.orderId "
-            "WHERE COALESCE(rentals.isCancelled, 0) = 0"
-    );
-
-    final patchedLines = lines.map((r) => {
-      ...r,
-      'taxType': (r['taxType'] as String?)?.isNotEmpty == true ? r['taxType'] : (r['orderTaxType'] ?? 'none'),
-      'taxRate': r['taxRate'] ?? (r['orderTaxRate'] ?? 0.0),
-      'taxMode': (r['taxMode'] as String?)?.isNotEmpty == true ? r['taxMode'] : (r['orderTaxMode'] ?? 'exclusive'),
-    }).toList();
-
-    final groups = groupRentalsByInvoice(patchedLines).where((g) => _inDateRange(_groupAccrualDate(g), range));
-    double totalBase = 0.0;
-    double totalTax = 0.0;
-    final slabTotals = <String, Map<String, dynamic>>{};
-
-    for (final g in groups) {
-      if (g.isSale && !g.isFullyReturned) continue;
-      final fin = g.calculateFinancialBreakdown();
-      totalBase += (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
-      totalTax += (fin['taxAmount'] as num?)?.toDouble() ?? 0.0;
-      for (final s in (fin['slabs'] as List<Map<String, dynamic>>)) {
-        final key = '${s['type']}|${(s['rate'] as num).toDouble().toStringAsFixed(2)}';
-        final cur = slabTotals.putIfAbsent(key, () => {
-          'type': s['type'],
-          'rate': s['rate'],
-          'base': 0.0,
-          'tax': 0.0,
-        });
-        cur['base'] = (cur['base'] as double) + (s['base'] as num).toDouble();
-        cur['tax'] = (cur['tax'] as double) + (s['tax'] as num).toDouble();
-      }
-    }
-
-    // Input Tax Credit from received, non-cancelled Vendor Bills only (statutory GST/VAT compliance)
-    final poRows = await db.rawQuery(
-      "SELECT id, subtotal, taxAmount, orderDate, receivedDate, taxType, taxMode FROM purchase_orders WHERE COALESCE(isCancelled, 0) = 0 AND COALESCE(isReceived, 0) = 1",
-    );
-    double inputTax = 0.0;
-    double inputBase = 0.0;
-    final Set<int> includedPoIds = {};
-    final Map<int, Map<String, dynamic>> poMetaMap = {};
-    for (final po in poRows) {
-      final dtStr = (po['receivedDate'] as String? ?? '').trim().isNotEmpty
-          ? po['receivedDate']
-          : po['orderDate'];
-      if (!_inDateRange(dtStr, range)) continue;
-      final poId = po['id'] as int;
-      includedPoIds.add(poId);
-      poMetaMap[poId] = po;
-      inputTax += (po['taxAmount'] as num?)?.toDouble() ?? 0.0;
-      inputBase += (po['subtotal'] as num?)?.toDouble() ?? 0.0;
-    }
-
-    final inputSlabTotals = <String, Map<String, dynamic>>{};
-    if (includedPoIds.isNotEmpty) {
-      final placeholders = List.filled(includedPoIds.length, '?').join(',');
-      final poItems = await db.rawQuery(
-        'SELECT poId, lineTotal, taxRate, taxAmount FROM purchase_order_items WHERE poId IN ($placeholders)',
-        includedPoIds.toList(),
-      );
-      for (final poi in poItems) {
-        final rate = (poi['taxRate'] as num?)?.toDouble() ?? 0.0;
-        final tAmt = (poi['taxAmount'] as num?)?.toDouble() ?? 0.0;
-        if (rate <= 0 && tAmt <= 0) continue;
-        final poMeta = poMetaMap[poi['poId'] as int];
-        final poType = (poMeta?['taxType'] as String? ?? 'tax').toLowerCase();
-        final effectiveType = poType == 'none' ? 'tax' : poType;
-        final isIncl = (poMeta?['taxMode'] as String? ?? 'exclusive').toLowerCase() == 'inclusive';
-        final rawLine = (poi['lineTotal'] as num?)?.toDouble() ?? 0.0;
-        final lineBase = isIncl ? (rawLine - tAmt).clamp(0.0, double.infinity) : rawLine;
-        final key = '$effectiveType|${rate.toStringAsFixed(2)}';
-        final cur = inputSlabTotals.putIfAbsent(key, () => {
-          'type': effectiveType,
-          'rate': rate,
-          'base': 0.0,
-          'tax': 0.0,
-        });
-        cur['base'] = (cur['base'] as double) + lineBase;
-        cur['tax'] = (cur['tax'] as double) + tAmt;
-      }
-    }
-
-    return {
-      'base': totalBase,
-      'collected': totalTax,
-      'inputBase': inputBase,
-      'inputTax': inputTax,
-      'netPayable': totalTax - inputTax,
-      'slabs': slabTotals.values.toList(),
-      'inputSlabs': inputSlabTotals.values.toList(),
-    };
-  }
-
-  static Future<List<Map<String, dynamic>>> getInventoryValuationReport({String method = 'SLM'}) async {
-    final db = await getDatabase();
-    final itemRows = await db.query('items');
-    final rentalRows = await db.rawQuery(
-      "SELECT rentals.*, "
-      "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
-      "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
-      "FROM rentals "
-      "LEFT JOIN orders ON orders.id=rentals.orderId "
-      "WHERE COALESCE(rentals.isCancelled, 0) = 0",
-    );
-    final groups = groupRentalsByInvoice(rentalRows);
-    final revenueMap = <int, double>{};
-    for (final g in groups) {
-      if (g.isSale && !g.isFullyReturned) continue;
-      final fin = g.calculateFinancialBreakdown();
-      final totalBase = (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
-      final gDisc = g.discount;
-      final activeItems = g.items.where((r) => (r['isCancelled'] as int? ?? 0) == 0).toList();
-      for (final r in activeItems) {
-        final itemId = r['itemId'] as int?;
-        if (itemId == null) continue;
-        final lineGross = RentalUtils.calculateLineRent(r) + ((r['penaltyFee'] as num?)?.toDouble() ?? 0.0);
-        final tType = g._lineTaxType(r);
-        final tMode = g._lineTaxMode(r);
-        final tRate = g._lineTaxRate(r);
-        final taxSettings = buildTaxSettings(tType, tMode, tRate, g.taxRegNo);
-        final lineBase = _taxBreakdown(lineGross, taxSettings)['taxableBase'] ?? lineGross;
-        final share = totalBase > 0.0001 ? (lineBase / totalBase) : (1.0 / activeItems.length);
-        final lineNetRev = (lineBase - (gDisc * share)).clamp(0.0, double.infinity);
-        revenueMap[itemId] = (revenueMap[itemId] ?? 0.0) + lineNetRev;
-      }
-    }
-
-    final now = DateTime.now();
-    final List<Map<String, dynamic>> report = [];
-
-    for (final item in itemRows) {
-      final unitPrice = (item['purchasePrice'] as num?)?.toDouble() ?? 0.0;
-      final totalUnits = (item['total'] as int?) ?? 0;
-      final lostUnits = (item['lostQty'] as int?) ?? 0;
-      final serviceableUnits = (totalUnits - lostUnits).clamp(0, totalUnits);
-      final totalCost = unitPrice * serviceableUnits;
-      if (totalCost <= 0) continue;
-      final name = item['name'] as String? ?? 'Unnamed Item';
-      final lifeMonths = (item['expectedLifeMonths'] as int?) ?? 0;
-      final effectiveLife = lifeMonths > 0 ? lifeMonths : 60;
-      final pDateStr = item['purchaseDate'] as String? ?? '';
-      final pDate = _safeParseDate(pDateStr);
-      int months = 0;
-      if (pDate != null) {
-        months = ((now.year - pDate.year) * 12 + (now.month - pDate.month)).clamp(0, 1200);
-      }
-      double dep = 0.0;
-      if (method == 'WDV') {
-        final monthlyRate = 1.0 - pow(0.05, 1.0 / effectiveLife);
-        final bookValue = totalCost * pow(1.0 - monthlyRate, months);
-        dep = (totalCost - bookValue).clamp(0.0, totalCost);
-      } else {
-        final monthlyDep = totalCost / effectiveLife;
-        dep = (monthlyDep * months).clamp(0.0, totalCost);
-      }
-      final bookValue = (totalCost - dep).clamp(0.0, totalCost);
-      final itemId = item['id'] as int;
-      final genRev = revenueMap[itemId] ?? 0.0;
-      final roi = totalCost > 0 ? (genRev / totalCost) * 100.0 : 0.0;
-
-      report.add({
-        'id': itemId,
-        'name': name,
-        'units': serviceableUnits,
-        'unitCost': unitPrice,
-        'initialCost': totalCost,
-        'bookValue': bookValue,
-        'accumulatedDepreciation': dep,
-        'generatedRevenue': genRev,
-        'roiPercentage': roi,
-      });
-    }
-
-    return report;
-  }
-}
+// DatabaseHelper lives in lib/database/database_helper.dart (backed by Drift AppDatabase).
 
 // ========Rental Group & Shared Models========
 class RentalGroup {
@@ -6669,6 +1164,7 @@ class RentalGroup {
   String get proformaNumber => items.first['proformaNumber'] as String? ?? '';
   String get invoiceNumber => items.first['invoiceNumber'] as String? ?? '';
   String get customerRefNo => items.first['customerRefNo'] as String? ?? '';
+  int? get customerId => items.first['customerId'] as int?;
   int? get paymentTermDays => items.first['orderPaymentTermDays'] as int?;
   String get dueDate => (items.first['orderDueDate'] as String? ?? '').trim();
 
@@ -6722,21 +1218,44 @@ class RentalGroup {
   String get taxMode => orderId != null ? ((items.first['orderTaxMode'] ?? items.first['taxMode']) as String? ?? 'exclusive') : 'exclusive';
   String get taxRegNo => orderId != null ? (items.first['taxRegNo'] as String? ?? '') : '';
 
-  String _lineTaxType(Map<String, dynamic> r) {
+  String lineTaxType(Map<String, dynamic> r) {
     final lt = (r['taxType'] as String? ?? '').trim();
     if (lt.isNotEmpty) return lt;
     return taxType;
   }
 
-  String _lineTaxMode(Map<String, dynamic> r) {
+  String lineTaxMode(Map<String, dynamic> r) {
     final lm = (r['taxMode'] as String? ?? '').trim();
     if (lm.isNotEmpty) return lm;
     return taxMode;
   }
 
-  double _lineTaxRate(Map<String, dynamic> r) {
+  double lineTaxRate(Map<String, dynamic> r) {
     if (r['taxRate'] != null) return (r['taxRate'] as num).toDouble();
     return taxRate;
+  }
+
+  static ({double baseRev, double taxRev, double grossDrop}) lineDeductionBreakdown(
+    Map<String, dynamic> r,
+    double grossBeforeDed,
+    Map<String, dynamic> taxSettings,
+  ) {
+    final rawDed = (r['deduction'] as num?)?.toDouble() ?? 0.0;
+    if (rawDed <= 0.0001 || grossBeforeDed <= 0.0001) {
+      return (baseRev: 0.0, taxRev: 0.0, grossDrop: 0.0);
+    }
+    final tb = DatabaseHelper.taxBreakdown(grossBeforeDed, taxSettings);
+    final lineBase = tb['taxableBase'] ?? grossBeforeDed;
+    final lineTax = tb['taxAmount'] ?? 0.0;
+    final lineGrand = tb['grandTotal'] ?? grossBeforeDed;
+    final effDed = rawDed.clamp(0.0, lineGrand);
+    final tRate = (taxSettings['enabled'] == true) ? ((taxSettings['rate'] as num?)?.toDouble() ?? 0.0) : 0.0;
+    final rawTaxRev = tRate > 0
+        ? double.parse((effDed - (effDed / (1.0 + tRate / 100.0))).toStringAsFixed(2))
+        : 0.0;
+    final taxRev = rawTaxRev.clamp(0.0, lineTax);
+    final baseRev = double.parse((effDed - taxRev).clamp(0.0, lineBase).toStringAsFixed(2));
+    return (baseRev: baseRev, taxRev: taxRev, grossDrop: effDed);
   }
 
   Map<String, dynamic> calculateFinancialBreakdown() {
@@ -6762,12 +1281,10 @@ class RentalGroup {
       if ((r['isCancelled'] as int? ?? 0) == 1) continue;
       final rent = RentalUtils.calculateLineRent(r);
       final pen = (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-      lineCostOnly += rent;
       totalPenalty += pen;
       activeLines.add((r: r, rent: rent, pen: pen, gross: rent + pen));
     }
 
-    final subtotal = lineCostOnly + totalPenalty;
     final totalDiscount = discount;
     double totalTaxableBase = 0.0;
     double totalRentalBase = 0.0;
@@ -6777,18 +1294,26 @@ class RentalGroup {
     final slabMap = <String, Map<String, dynamic>>{};
 
     for (final entry in activeLines) {
-      // Output tax is assessed on gross taxable supply (Rent + Penalty) before post-invoice settlement discounts/round-off.
-      final tType = _lineTaxType(entry.r);
-      final tMode = _lineTaxMode(entry.r);
-      final tRate = _lineTaxRate(entry.r);
+      // Output tax is assessed on gross taxable supply (Rent + Penalty - damaged/short deduction) before post-invoice settlement discounts/round-off.
+      final tType = lineTaxType(entry.r);
+      final tMode = lineTaxMode(entry.r);
+      final tRate = lineTaxRate(entry.r);
       final taxSettings = DatabaseHelper.buildTaxSettings(tType, tMode, tRate, taxRegNo);
-      final tb = DatabaseHelper._taxBreakdown(entry.gross, taxSettings);
+      final tb = DatabaseHelper.taxBreakdown(entry.gross, taxSettings);
+      final ded = lineDeductionBreakdown(entry.r, entry.gross, taxSettings);
+      final bool isInclusive = (taxSettings['mode'] as String? ?? 'exclusive') == 'inclusive';
 
-      final base = tb['taxableBase'] ?? entry.gross;
+      lineCostOnly += (entry.rent - (isInclusive ? ded.grossDrop : ded.baseRev)).clamp(0.0, double.infinity);
+
+      final rawBase = tb['taxableBase'] ?? entry.gross;
+      final rawTaxAmt = tb['taxAmount'] ?? 0.0;
+      final rawLineGrand = tb['grandTotal'] ?? entry.gross;
+
+      final base = (rawBase - ded.baseRev).clamp(0.0, double.infinity);
       final rentBase = entry.gross > 0.0001 ? base * (entry.rent / entry.gross) : 0.0;
       final penBase = base - rentBase;
-      final taxAmt = tb['taxAmount'] ?? 0.0;
-      final lineGrand = tb['grandTotal'] ?? entry.gross;
+      final taxAmt = (rawTaxAmt - ded.taxRev).clamp(0.0, double.infinity);
+      final lineGrand = (rawLineGrand - ded.grossDrop).clamp(0.0, double.infinity);
 
       totalTaxableBase += base;
       totalRentalBase += rentBase;
@@ -6810,6 +1335,7 @@ class RentalGroup {
       }
     }
 
+    final subtotal = lineCostOnly + totalPenalty;
     final double grandTotal = activeLines.isEmpty
         ? (subtotal - totalDiscount).clamp(0.0, double.infinity)
         : (preDiscountGrandTotal - totalDiscount).clamp(0.0, double.infinity);
@@ -6839,15 +1365,7 @@ class RentalGroup {
   double get balance => (grandTotal + roundOff) - advance - badDebt;
 
   double calculateTotalCost() {
-    if (isCancelled) return 0.0;
-    double total = 0.0;
-    for (final r in items) {
-      if ((r['isCancelled'] as int? ?? 0) == 1) continue;
-      final rent = RentalUtils.calculateLineRent(r);
-      final penalty = (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
-      total += rent + penalty;
-    }
-    return total;
+    return calculateFinancialBreakdown()['subtotal'] as double;
   }
 }
 
@@ -7950,38 +2468,50 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
                     overflow: TextOverflow.ellipsis,
                   )
                 : (group.orderId != null
-                    ? Text.rich(
-                        TextSpan(
-                          style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700),
-                          children: [
-                            TextSpan(
-                              text: group.invoiceNumber.isNotEmpty
-                                  ? group.invoiceNumber
-                                  : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}'),
+                    ? Wrap(
+                        spacing: 4,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          () {
+                            final docLabel = group.invoiceNumber.isNotEmpty
+                                ? group.invoiceNumber
+                                : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}');
+                            return AppUI.copyableInline(
+                              context,
+                              text: docLabel,
+                              copyValue: docLabel,
+                              copyLabel: 'Document No.',
+                              style: TextStyle(fontSize: compact ? 14.5 : 15.5, fontWeight: FontWeight.w700),
+                            );
+                          }(),
+                          if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty)
+                            AppUI.copyableInline(
+                              context,
+                              text: 'ref ${group.proformaNumber}',
+                              copyValue: group.proformaNumber,
+                              copyLabel: 'Proforma No.',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w400,
+                                fontStyle: FontStyle.italic,
+                                fontSize: 11.5,
+                                color: Theme.of(context).textTheme.bodySmall?.color,
+                              ),
                             ),
-                            if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty)
-                              TextSpan(
-                                text: ' ref ${group.proformaNumber}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w400,
-                                  fontStyle: FontStyle.italic,
-                                  fontSize: 11.5,
-                                  color: Theme.of(context).textTheme.bodySmall?.color,
-                                ),
+                          if (group.customerRefNo.isNotEmpty)
+                            AppUI.copyableInline(
+                              context,
+                              text: '•  PO: ${group.customerRefNo}',
+                              copyValue: group.customerRefNo,
+                              copyLabel: 'Customer PO',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w400,
+                                fontStyle: FontStyle.italic,
+                                fontSize: 11.5,
+                                color: Theme.of(context).textTheme.bodySmall?.color,
                               ),
-                            if (group.customerRefNo.isNotEmpty)
-                              TextSpan(
-                                text: '  •  PO: ${group.customerRefNo}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w400,
-                                  fontStyle: FontStyle.italic,
-                                  fontSize: 11.5,
-                                  color: Theme.of(context).textTheme.bodySmall?.color,
-                                ),
-                              ),
-                          ],
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                            ),
+                        ],
                       )
                     : Text(
                         isSale
@@ -8003,6 +2533,15 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
               tooltip: 'Options',
               onSelected: (val) async {
                 if (val == 'call') { await AppUI.callParty(context, phone1: group.phone, phone2: group.phone2, partyName: group.contractor); }
+                else if (val == 'profile') {
+                  await AppUI.openPartyProfile(
+                    context,
+                    partyType: 'Customer',
+                    partyId: group.customerId,
+                    partyName: group.contractor,
+                    onReturn: onReload,
+                  );
+                }
                 else if (val == 'edit') { onEdit?.call(); }
                 else if (val == 'ledger') { onViewPayments?.call(); }
                 else if (val == 'cancel') { onCancel?.call(); }
@@ -8018,8 +2557,9 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
               },
               itemBuilder: (_) => [
                 if (hasPhone) const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.phone_outlined, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call', style: TextStyle(color: Colors.green))])),
+                if (showCustomerName && group.contractor.trim().isNotEmpty) PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.person_outline, size: 18, color: cs.primary), const SizedBox(width: 8), Text('Customer Profile', style: TextStyle(color: cs.primary))])),
                 if (onEdit != null && !group.isCancelled) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
-                if (isActiveCard && onViewPayments != null) AppUI.ledgerMenuItem(context),
+                if (onViewPayments != null) AppUI.ledgerMenuItem(context),
                 if (group.orderId != null) PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                 if (onProforma != null && group.orderId != null) PopupMenuItem(value: 'proforma', child: Row(children: [const Icon(Icons.description_outlined, size: 18, color: Colors.blueAccent), const SizedBox(width: 8), Text(isSale ? 'Sales Order PDF' : 'Proforma PDF', style: const TextStyle(color: Colors.blueAccent))])),
                 if (onPdf != null && group.orderId != null) PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text('Invoice PDF', style: TextStyle(color: cs.primary))])),
@@ -8028,15 +2568,47 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
               child: const Align(alignment: Alignment.centerRight, child: Icon(Icons.more_vert, size: 20)),
             )),
           ]),
-          if (showCustomerName || group.address.isNotEmpty) Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
-            if (showCustomerName && group.orderId != null) ...[
-              TextSpan(text: group.invoiceNumber.isNotEmpty ? group.invoiceNumber : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}'), style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
-              if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty) TextSpan(text: ' ref ${group.proformaNumber}', style: const TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5)),
-              if (group.customerRefNo.isNotEmpty) TextSpan(text: '  •  PO: ${group.customerRefNo}', style: const TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5)),
-              if (group.address.isNotEmpty) const TextSpan(text: '  •  '),
+          if (showCustomerName || group.address.isNotEmpty) Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Wrap(
+            spacing: 4,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (showCustomerName && group.orderId != null) ...[
+                () {
+                  final docLabel = group.invoiceNumber.isNotEmpty
+                      ? group.invoiceNumber
+                      : (group.proformaNumber.isNotEmpty ? group.proformaNumber : 'ORD-${group.orderId}');
+                  return AppUI.copyableInline(
+                    context,
+                    text: docLabel,
+                    copyValue: docLabel,
+                    copyLabel: 'Document No.',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: cs.primary),
+                  );
+                }(),
+                if (group.invoiceNumber.isNotEmpty && group.proformaNumber.isNotEmpty)
+                  AppUI.copyableInline(
+                    context,
+                    text: 'ref ${group.proformaNumber}',
+                    copyValue: group.proformaNumber,
+                    copyLabel: 'Proforma No.',
+                    style: TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
+                  ),
+                if (group.customerRefNo.isNotEmpty)
+                  AppUI.copyableInline(
+                    context,
+                    text: '•  PO: ${group.customerRefNo}',
+                    copyValue: group.customerRefNo,
+                    copyLabel: 'Customer PO',
+                    style: TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
+                  ),
+                if (group.address.isNotEmpty)
+                  Text('•', style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color)),
+              ],
+              if (group.address.isNotEmpty)
+                Text('Site: ${group.address}', style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color)),
             ],
-            if (group.address.isNotEmpty) TextSpan(text: 'Site: ${group.address}'),
-          ]))),
+          )),
           Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: compact ? 13 : 13.5), children: [
             TextSpan(text: isSale ? (group.isFullyReturned ? 'Sale Date: ${DatabaseHelper.formatDateString(group.checkoutDate)}' : 'Order Date: ${DatabaseHelper.formatDateString(group.checkoutDate)}') : 'Checkout: ${DatabaseHelper.formatDateString(group.checkoutDate)}'),
             if (!isSale && !group.isCancelled) ...[
@@ -8078,10 +2650,22 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
             final taxSuffix = lineTaxRate > 0 ? ' (${lineTaxRate == lineTaxRate.roundToDouble() ? lineTaxRate.toStringAsFixed(0) : lineTaxRate.toStringAsFixed(1)}% tax)' : '';
             final isRet = r['returned'] == 1;
             if (isSale) {
-              final lineTotal = RentalUtils.calculateLineRent(r);
+              final rawLineTotal = RentalUtils.calculateLineRent(r);
+              final penAmt = (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
+              final lineTaxSettings = DatabaseHelper.buildTaxSettings(
+                group.lineTaxType(r),
+                group.lineTaxMode(r),
+                group.lineTaxRate(r),
+                group.taxRegNo,
+              );
+              final ded = RentalGroup.lineDeductionBreakdown(r, rawLineTotal + penAmt, lineTaxSettings);
+              final isInclusive = (lineTaxSettings['mode'] as String? ?? 'exclusive') == 'inclusive';
+              final lineTotal = (rawLineTotal - (isInclusive ? ded.grossDrop : ded.baseRev)).clamp(0.0, double.infinity);
+              final dmgQty = (r['damagedQty'] as int?) ?? 0;
+              final rejTag = dmgQty > 0 ? ' (Rej: $dmgQty)' : '';
               return AppUI.transactionItemRow(
                 context,
-                label: '${r['itemName']} x ${r['qty']} @ ${formatMoney(lineRate)}$taxSuffix',
+                label: '${r['itemName']} x ${r['qty']} @ ${formatMoney(lineRate)}$taxSuffix$rejTag',
                 isDone: isRet,
                 isCancelled: group.isCancelled,
                 trailingAmount: formatMoney(lineTotal),
@@ -8151,10 +2735,11 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
                   final basePart = isDayZero
                       ? 'Day 0 (${formatMoney(0)})'
                       : '${isSale ? 'Order Total' : 'Est. Total'}: ${formatMoney(displayGrandTotal)}${taxAmount > 0 ? ' (Tax: ${formatMoney(taxAmount)})' : ''}';
+                  final discPart = group.discount > 0 ? ' • Disc: -${formatMoney(group.discount)}' : '';
                   final advPart = group.advance > 0
                       ? ' • ${isSale ? 'Paid' : 'Adv'}: ${formatMoney(group.advance)}'
                       : (group.advance < 0 ? ' • Refund: ${formatMoney(group.advance.abs())}' : '');
-                  summaryText = '$basePart$advPart';
+                  summaryText = '$basePart$discPart$advPart';
                 } else if (group.isCancelled) {
                   summaryText = 'Voided / Cancelled${totalRefunds > 0 ? ' • Refund: ${formatMoney(totalRefunds)}' : (advancePaid > 0 ? ' • Adv: ${formatMoney(advancePaid)}' : '')}';
                 } else {
@@ -8181,13 +2766,14 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
                     if (!group.isFullyReturned && !group.isCancelled) ...[
                       AppUI.finRow(isSale ? 'Order Total:' : 'Estimated Total:', formatMoney(displayGrandTotal), bold: true),
                       if (taxAmount > 0) AppUI.finRow(isSale ? 'Includes Tax:' : 'Includes Est. Tax:', formatMoney(taxAmount), color: Theme.of(context).textTheme.bodySmall?.color),
+                      if (group.discount > 0) AppUI.finRow('Deduction / Discount:', '- ${formatMoney(group.discount)}'),
                       if (group.advance > 0) Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Row(children: [Text(isSale ? 'Advance / Paid:' : 'Adv/Security:', style: const TextStyle(fontSize: 12.5)), _PaymentLabel(group.paymentMethod)]), Text(formatMoney(group.advance), style: kTabularStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500))]),
                       if (group.advance < 0) Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Row(children: [const Text('Refund Issued:', style: TextStyle(fontSize: 12.5)), _PaymentLabel(group.paymentMethod)]), Text(formatMoney(group.advance.abs()), style: kTabularStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500))]),
                     ] else ...[
                       AppUI.finRow(isSale ? 'Items Subtotal:' : 'Total Billed:', formatMoney(lineCostOnly), strike: group.isCancelled),
                       if (penalty > 0) AppUI.finRow('Penalty:', '+ ${formatMoney(penalty)}', color: Colors.redAccent),
                       if (taxAmount > 0) AppUI.finRow('Total Tax:', '+ ${formatMoney(taxAmount)}'),
-                      if (group.discount > 0) AppUI.finRow('Discount:', '- ${formatMoney(group.discount)}'),
+                      if (group.discount > 0) AppUI.finRow('Deduction / Discount:', '- ${formatMoney(group.discount)}'),
                       if (group.roundOff < -0.005) AppUI.finRow('Underpayment Adj.:', '- ${formatMoney(-group.roundOff)}', color: Colors.orange),
                       if (group.roundOff > 0.005) AppUI.finRow('Overpayment Adj.:', '+ ${formatMoney(group.roundOff)}', color: Colors.teal),
                       if (group.badDebt > 0) AppUI.finRow('Written Off:', '- ${formatMoney(group.badDebt)}', color: Colors.redAccent),
@@ -8257,6 +2843,7 @@ class UniversalVendorOrderCard extends StatefulWidget {
   final Map<String, dynamic> po;
   final List<Map<String, dynamic>>? paymentLogs;
   final int attachmentCount;
+  final bool showSupplierName;
   final VoidCallback? onReload;
   final VoidCallback? onViewPayments;
 
@@ -8265,6 +2852,7 @@ class UniversalVendorOrderCard extends StatefulWidget {
     required this.po,
     this.paymentLogs,
     this.attachmentCount = 0,
+    this.showSupplierName = true,
     this.onReload,
     this.onViewPayments,
   });
@@ -8461,6 +3049,14 @@ class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
                     onSelected: (val) async {
                       if (val == 'call') {
                         await AppUI.callParty(context, phone1: phone, phone2: phone2, partyName: supplierName);
+                      } else if (val == 'profile') {
+                        await AppUI.openPartyProfile(
+                          context,
+                          partyType: 'Supplier',
+                          partyId: po['supplierId'] as int?,
+                          partyName: supplierName,
+                          onReturn: onReload,
+                        );
                       } else if (val == 'edit') {
                         await TransactionDialogs.editPO(context, po, () => onReload?.call());
                       } else if (val == 'ledger') {
@@ -8505,8 +3101,10 @@ class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
                     itemBuilder: (_) => [
                       if (phone.trim().isNotEmpty || phone2.trim().isNotEmpty)
                         const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.phone_outlined, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call', style: TextStyle(color: Colors.green))])),
+                      if (widget.showSupplierName && supplierName.trim().isNotEmpty && supplierName != 'Unknown Supplier')
+                        PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.domain_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text('Supplier Profile', style: TextStyle(color: cs.primary))])),
                       if (!isCancelled) PopupMenuItem(value: 'edit', child: Row(children: [const Icon(Icons.edit_outlined, size: 18), const SizedBox(width: 8), Text(isVendorRental ? 'Edit Hire-In' : 'Edit PO')])),
-                      if (!isReceived && !isCancelled && onViewPayments != null) AppUI.ledgerMenuItem(context),
+                      if (onViewPayments != null) AppUI.ledgerMenuItem(context),
                       PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 18, color: cs.primary), const SizedBox(width: 8), Text(isVendorRental ? (isReceived ? 'Rental Bill PDF' : 'Hire-In PDF') : (isReceived ? 'Vendor Bill PDF' : 'PO PDF'), style: TextStyle(color: cs.primary))])),
                       PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 18, color: Colors.teal), const SizedBox(width: 8), Text(attachmentCount > 0 ? 'Attachments ($attachmentCount)' : 'Attachments')])),
                       if (!isCancelled) PopupMenuItem(value: 'cancel', child: Row(children: [const Icon(Icons.cancel_outlined, size: 18, color: Colors.orange), const SizedBox(width: 8), Text(isVendorRental ? 'Cancel Hire-In' : 'Cancel PO', style: const TextStyle(color: Colors.orange))])),
@@ -8516,10 +3114,28 @@ class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
                 ),
               ],
             ),
-            Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
-              TextSpan(text: poNum, style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
-              if (billNum.isNotEmpty) TextSpan(text: ' ref $billNum', style: const TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5)),
-            ]))),
+            Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Wrap(
+              spacing: 4,
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                AppUI.copyableInline(
+                  context,
+                  text: poNum.isNotEmpty ? poNum : 'PO-#$poId',
+                  copyValue: poNum.isNotEmpty ? poNum : 'PO-#$poId',
+                  copyLabel: 'PO No.',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: cs.primary),
+                ),
+                if (billNum.isNotEmpty)
+                  AppUI.copyableInline(
+                    context,
+                    text: 'ref $billNum',
+                    copyValue: billNum,
+                    copyLabel: 'Vendor Bill No.',
+                    style: TextStyle(fontWeight: FontWeight.w400, fontStyle: FontStyle.italic, fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
+                  ),
+              ],
+            )),
             Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
               TextSpan(text: isVendorRental ? 'Hire Start: $date' : 'Date: $date'),
               if (isVendorRental && !isCancelled) ...[
@@ -9881,6 +4497,7 @@ class TransactionDialogs {
         final s = AppProvider.of(ctx);
         final cs = Theme.of(ctx).colorScheme;
         final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+        bool submitting = false;
 
         return StatefulBuilder(
           builder: (bCtx, setSt) {
@@ -10007,41 +4624,36 @@ class TransactionDialogs {
                                           ],
                                         ),
                                         SizedBox(height: s.gapSm),
-                                        if (isSale)
-                                          AppUI.buildTextField(
-                                            controller: goodC[r['id']]!,
-                                            label: 'Deliver Qty',
-                                            type: TextInputType.number,
-                                          )
-                                        else
-                                          Row(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Expanded(
-                                                child: AppUI.buildTextField(
-                                                  controller: goodC[r['id']]!,
-                                                  label: 'Good Qty',
-                                                  type: TextInputType.number,
-                                                ),
+                                        Row(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Expanded(
+                                              child: AppUI.buildTextField(
+                                                controller: goodC[r['id']]!,
+                                                label: isSale ? 'Accepted' : 'Good Qty',
+                                                type: TextInputType.number,
                                               ),
-                                              const SizedBox(width: 6),
-                                              Expanded(
-                                                child: AppUI.buildTextField(
-                                                  controller: lostC[r['id']]!,
-                                                  label: 'Lost Qty',
-                                                  type: TextInputType.number,
-                                                ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: AppUI.buildTextField(
+                                                controller: lostC[r['id']]!,
+                                                label: isSale ? 'Damaged/Rej' : 'Lost Qty',
+                                                type: TextInputType.number,
                                               ),
-                                              const SizedBox(width: 6),
-                                              Expanded(
-                                                child: AppUI.buildTextField(
-                                                  controller: penC[r['id']]!,
-                                                  label: 'Penalty (${appSettingsNotifier.currencySymbol})',
-                                                  type: const TextInputType.numberWithOptions(decimal: true),
-                                                ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: AppUI.buildTextField(
+                                                controller: penC[r['id']]!,
+                                                label: isSale
+                                                    ? 'Deduct (${appSettingsNotifier.currencySymbol})'
+                                                    : 'Penalty (${appSettingsNotifier.currencySymbol})',
+                                                type: const TextInputType.numberWithOptions(decimal: true),
                                               ),
-                                            ],
-                                          ),
+                                            ),
+                                          ],
+                                        ),
                                       ],
                                     ),
                                   ),
@@ -10061,56 +4673,72 @@ class TransactionDialogs {
                             ? (returnMode == 'Full' ? 'Confirm Full Delivery' : 'Confirm Partial Delivery')
                             : (returnMode == 'Full' ? 'Confirm Full Return' : 'Confirm Partial Return')),
                         style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
-                        onPressed: () async {
-                          final refText = g.orderId != null ? custRefC.text.trim() : null;
-                          if (returnMode == 'Full') {
-                            await DatabaseHelper.returnOrderGroup(activeItems, DatabaseHelper.isoDate(retDt), customerRefNo: refText);
-                            FocusManager.instance.primaryFocus?.unfocus();
-                            if (bCtx.mounted) Navigator.pop(bCtx);
-                            onSuccess();
-                            messenger.showSnackBar(SnackBar(content: Text(isSale
-                                ? (g.balance > 0 ? 'Items delivered & Invoice issued. Balance sent to Ledger.' : 'Items delivered & Invoice issued.')
-                                : (g.balance > 0 ? 'Items returned. Balance sent to Ledger.' : 'All items returned successfully.'))));
-                          } else {
-                            final returns = <Map<String, dynamic>>[];
-                            for (final r in activeItems) {
-                              final id = r['id'] as int;
-                              final goodTxt = goodC[id]!.text.trim();
-                              final lostTxt = isSale ? '0' : lostC[id]!.text.trim();
-                              final penTxt = isSale ? '0' : penC[id]!.text.trim();
-                              final good = goodTxt.isEmpty ? 0 : int.tryParse(goodTxt);
-                              final lost = lostTxt.isEmpty ? 0 : int.tryParse(lostTxt);
-                              final pen = penTxt.isEmpty ? 0.0 : double.tryParse(penTxt);
-                              if (good == null || lost == null || pen == null || good < 0 || lost < 0 || pen < 0) {
-                                messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Delivery quantity must be a valid non-negative number.' : 'Quantities and penalty must be valid non-negative numbers.')));
-                                return;
-                              }
-                              if (good + lost > (r['qty'] as int)) {
-                                messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Cannot deliver > ordered for ${r['itemName']}' : 'Cannot return > rented for ${r['itemName']}')));
-                                return;
-                              }
-                              if (good + lost > 0) {
-                                returns.add({'rental': r, 'goodQty': good, 'damagedQty': lost, 'penalty': pen});
-                              } else if (pen > 0) {
-                                messenger.showSnackBar(const SnackBar(content: Text('Must return >= 1 item to apply penalty.')));
-                                return;
-                              }
-                            }
-                            if (returns.isEmpty) {
-                              messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Enter at least 1 quantity to deliver.' : 'Enter at least 1 quantity to return.')));
-                              return;
-                            }
-                            try {
-                              await DatabaseHelper.returnMultiplePartial(returns, DatabaseHelper.isoDate(retDt), customerRefNo: refText);
-                              FocusManager.instance.primaryFocus?.unfocus();
-                              if (bCtx.mounted) Navigator.pop(bCtx);
-                              onSuccess();
-                              messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Partial delivery recorded successfully.' : 'Partial return recorded successfully.')));
-                            } catch (e) {
-                              messenger.showSnackBar(SnackBar(content: Text('${isSale ? 'Delivery' : 'Return'} failed: $e')));
-                            }
-                          }
-                        },
+                        onPressed: submitting
+                            ? null
+                            : () async {
+                                final refText = g.orderId != null ? custRefC.text.trim() : null;
+                                if (returnMode == 'Full') {
+                                  setSt(() => submitting = true);
+                                  try {
+                                    await DatabaseHelper.returnOrderGroup(activeItems, DatabaseHelper.isoDate(retDt), customerRefNo: refText);
+                                    FocusManager.instance.primaryFocus?.unfocus();
+                                    if (bCtx.mounted) Navigator.pop(bCtx);
+                                    onSuccess();
+                                    messenger.showSnackBar(SnackBar(content: Text(isSale
+                                        ? (g.balance > 0 ? 'Items delivered & Invoice issued. Balance sent to Ledger.' : 'Items delivered & Invoice issued.')
+                                        : (g.balance > 0 ? 'Items returned. Balance sent to Ledger.' : 'All items returned successfully.'))));
+                                  } catch (e) {
+                                    if (bCtx.mounted) setSt(() => submitting = false);
+                                    messenger.showSnackBar(SnackBar(content: Text('${isSale ? 'Delivery' : 'Return'} failed: $e')));
+                                  }
+                                } else {
+                                  final returns = <Map<String, dynamic>>[];
+                                  for (final r in activeItems) {
+                                    final id = r['id'] as int;
+                                    final goodTxt = goodC[id]!.text.trim();
+                                    final lostTxt = lostC[id]!.text.trim();
+                                    final penTxt = penC[id]!.text.trim();
+                                    final good = goodTxt.isEmpty ? 0 : int.tryParse(goodTxt);
+                                    final lost = lostTxt.isEmpty ? 0 : int.tryParse(lostTxt);
+                                    final pen = penTxt.isEmpty ? 0.0 : double.tryParse(penTxt);
+                                    if (good == null || lost == null || pen == null || good < 0 || lost < 0 || pen < 0) {
+                                      messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Quantities and deduction must be valid non-negative numbers.' : 'Quantities and penalty must be valid non-negative numbers.')));
+                                      return;
+                                    }
+                                    if (good + lost > (r['qty'] as int)) {
+                                      messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Cannot accept + reject > ${r['qty']} for ${r['itemName']}' : 'Cannot return > rented for ${r['itemName']}')));
+                                      return;
+                                    }
+                                    if (good + lost > 0) {
+                                      returns.add({
+                                        'rental': r,
+                                        'goodQty': good,
+                                        'damagedQty': lost,
+                                        'penalty': isSale ? 0.0 : pen,
+                                        'deduction': isSale ? pen : 0.0,
+                                      });
+                                    } else if (pen > 0) {
+                                      messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Must accept or reject >= 1 item to apply deduction.' : 'Must return >= 1 item to apply penalty.')));
+                                      return;
+                                    }
+                                  }
+                                  if (returns.isEmpty) {
+                                    messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Enter at least 1 accepted or rejected quantity.' : 'Enter at least 1 quantity to return.')));
+                                    return;
+                                  }
+                                  setSt(() => submitting = true);
+                                  try {
+                                    await DatabaseHelper.returnMultiplePartial(returns, DatabaseHelper.isoDate(retDt), customerRefNo: refText);
+                                    FocusManager.instance.primaryFocus?.unfocus();
+                                    if (bCtx.mounted) Navigator.pop(bCtx);
+                                    onSuccess();
+                                    messenger.showSnackBar(SnackBar(content: Text(isSale ? 'Partial delivery recorded successfully.' : 'Partial return recorded successfully.')));
+                                  } catch (e) {
+                                    if (bCtx.mounted) setSt(() => submitting = false);
+                                    messenger.showSnackBar(SnackBar(content: Text('${isSale ? 'Delivery' : 'Return'} failed: $e')));
+                                  }
+                                }
+                              },
                       ),
                     ),
                   ],
@@ -10703,9 +5331,7 @@ class TransactionDialogs {
     }
 
     final poId = po['id'] as int;
-    final db = await DatabaseHelper.getDatabase();
-    await DatabaseHelper._ensureVendorPaymentLogsTableExists(db);
-    final firstVLog = (await db.query('vendor_payment_logs', columns: ['method'], where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC', limit: 1)).firstOrNull;
+    final recordedMeth = await DatabaseHelper.getFirstVendorPaymentMethod(poId);
     if (!context.mounted) return;
 
     final initialPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
@@ -10716,7 +5342,6 @@ class TransactionDialogs {
     final billNumC = TextEditingController(text: po['billNumber'] as String? ?? '');
     final advC = TextEditingController(text: initialPaid.abs() > 0.0001 ? initialPaid.toStringAsFixed(2) : '');
     final noteC = TextEditingController(text: po['notes'] as String? ?? '');
-    final recordedMeth = firstVLog?['method'] as String?;
     final methodOptions = availablePaymentMethods(recordedMeth);
     String meth = (recordedMeth != null && recordedMeth.isNotEmpty) ? recordedMeth : methodOptions.first;
     if (!methodOptions.contains(meth)) meth = methodOptions.first;
@@ -10728,60 +5353,23 @@ class TransactionDialogs {
       title: isVendorRental ? 'Edit Hire-In #${po['poNumber'] ?? poId}' : 'Edit PO #${po['poNumber'] ?? poId}',
       onSave: () async {
         try {
-          final db = await DatabaseHelper.getDatabase();
           final newAmountPaid = isNegativePaid ? initialPaid : (double.tryParse(advC.text.trim()) ?? 0.0);
           final newTermDays = isReceivedBill ? AppUI.resolvePaymentTermDays(termPreset, customTermC) : null;
-          await db.transaction((txn) async {
-            final freshPo = (await txn.query('purchase_orders', columns: ['isReceived', 'isCancelled', 'receivedDate'], where: 'id = ?', whereArgs: [poId])).firstOrNull;
-            if (freshPo != null && (freshPo['isCancelled'] as int? ?? 0) == 1) {
-              throw Exception('Cannot edit a cancelled/voided ${isVendorRental ? 'hire-in' : 'PO'}.');
-            }
-            if (freshPo != null && (freshPo['isReceived'] as int? ?? 1) == 1 && !appSettingsNotifier.allowFinalInvoiceEditing) {
-              throw Exception('Cannot edit: Vendor Bill has already been finalized. Change the lock setting in Settings.');
-            }
-
-            await DatabaseHelper._ensureVendorPaymentLogsTableExists(txn);
-            final logs = await txn.query('vendor_payment_logs', where: 'poId = ?', whereArgs: [poId], orderBy: 'id ASC');
-            final laterSum = logs.length > 1
-                ? logs.skip(1).fold<double>(0.0, (s, l) => s + ((l['amount'] as num?)?.toDouble() ?? 0.0))
-                : 0.0;
-            final firstTarget = newAmountPaid - laterSum;
-            if (logs.length > 1 && laterSum > 0.0001 && firstTarget < -0.0001) {
-              throw Exception('Advance/Paid cannot be less than subsequent recorded payments (${formatMoney(laterSum)}). Delete later payment logs first.');
-            }
-
-            final poUpdates = <String, dynamic>{
-              'billNumber': billNumC.text.trim(),
-              'orderDate': DatabaseHelper.isoDate(dt),
-              'expectedDeliveryDate': expDt != null ? DatabaseHelper.isoDate(expDt!) : '',
-              'notes': noteC.text.trim(),
-              'amountPaid': newAmountPaid,
-            };
-            if (isReceivedBill) {
-              final recDateStr = (freshPo?['receivedDate'] as String? ?? po['receivedDate'] as String? ?? '').trim();
-              final baseIso = recDateStr.isNotEmpty ? recDateStr : DatabaseHelper.isoDate(dt);
-              poUpdates['paymentTermDays'] = (newTermDays != null && newTermDays >= 0) ? newTermDays : null;
-              poUpdates['dueDate'] = DatabaseHelper.computeDueDate(baseIso, newTermDays);
-            }
-            await txn.update('purchase_orders', poUpdates, where: 'id = ?', whereArgs: [poId]);
-
-            if (logs.isNotEmpty) {
-              final firstLogId = logs.first['id'] as int;
-              final firstDisc = (logs.first['discount'] as num?)?.toDouble() ?? 0.0;
-              if (firstTarget.abs() < 0.0001 && firstDisc <= 0.0001) {
-                await txn.delete('vendor_payment_logs', where: 'id = ?', whereArgs: [firstLogId]);
-              } else {
-                await txn.update('vendor_payment_logs', {'amount': firstTarget, 'method': meth}, where: 'id = ?', whereArgs: [firstLogId]);
-              }
-            } else if (newAmountPaid.abs() > 0.0001) {
-              await txn.insert('vendor_payment_logs', {
-                'poId': poId,
-                'amount': newAmountPaid,
-                'method': meth,
-                'paidAt': DatabaseHelper.isoDate(dt),
-              });
-            }
-          });
+          await DatabaseHelper.updatePurchaseOrder(
+            poId: poId,
+            isVendorRental: isVendorRental,
+            isReceivedBill: isReceivedBill,
+            allowFinalInvoiceEditing: appSettingsNotifier.allowFinalInvoiceEditing,
+            billNumber: billNumC.text,
+            orderDateIso: DatabaseHelper.isoDate(dt),
+            expectedDeliveryIso: expDt != null ? DatabaseHelper.isoDate(expDt!) : '',
+            notes: noteC.text,
+            newAmountPaid: newAmountPaid,
+            paymentMethod: meth,
+            fallbackReceivedDate: po['receivedDate'] as String? ?? '',
+            newTermDays: newTermDays,
+            formatMoneyFn: (v) => formatMoney(v),
+          );
           onSuccess();
         } catch (e) {
           if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Save failed: $e')));
@@ -10848,8 +5436,22 @@ class SearchablePickerSheet<T> extends StatefulWidget {
   final List<T> items;
   final bool Function(T, String) filter;
   final Widget Function(T) itemBuilder;
+  final String searchHint;
+  final T? Function(String query)? createValue;
+  final String Function(String query)? createLabel;
+  final bool Function(T item, String query)? exactMatch;
 
-  const SearchablePickerSheet({super.key, required this.title, required this.items, required this.filter, required this.itemBuilder});
+  const SearchablePickerSheet({
+    super.key,
+    required this.title,
+    required this.items,
+    required this.filter,
+    required this.itemBuilder,
+    this.searchHint = 'Search...',
+    this.createValue,
+    this.createLabel,
+    this.exactMatch,
+  });
 
   @override
   State<SearchablePickerSheet<T>> createState() => _SearchablePickerSheetState<T>();
@@ -10880,6 +5482,12 @@ class _SearchablePickerSheetState<T> extends State<SearchablePickerSheet<T>> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final query = _searchCtrl.text;
+    final T? creatable = widget.createValue?.call(query);
+    final bool hasExact = creatable != null && widget.exactMatch != null && widget.items.any((i) => widget.exactMatch!(i, query));
+    final bool showCreate = creatable != null && !hasExact;
+    final int totalRows = _filtered.length + (showCreate ? 1 : 0);
+
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom + bottomInset, left: 16, right: 16, top: 16),
       child: Column(
@@ -10891,7 +5499,7 @@ class _SearchablePickerSheetState<T> extends State<SearchablePickerSheet<T>> {
             controller: _searchCtrl,
             autofocus: true,
             decoration: InputDecoration(
-              hintText: 'Search...',
+              hintText: widget.searchHint,
               prefixIcon: const Icon(Icons.search, size: 20),
               suffixIcon: _searchCtrl.text.isNotEmpty ? IconButton(icon: const Icon(Icons.clear, size: 18), tooltip: 'Clear', onPressed: () { _searchCtrl.clear(); _filter(''); }) : null,
             ),
@@ -10899,13 +5507,26 @@ class _SearchablePickerSheetState<T> extends State<SearchablePickerSheet<T>> {
           ),
           const SizedBox(height: 8),
           Expanded(
-            child: _filtered.isEmpty
+            child: totalRows == 0
                 ? const Center(child: Text('No results found.'))
                 : Scrollbar(
                     child: ListView.builder(
                       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                      itemCount: _filtered.length,
+                      itemCount: totalRows,
                       itemBuilder: (context, index) {
+                        if (showCreate && index == _filtered.length) {
+                          final cs = Theme.of(context).colorScheme;
+                          final label = widget.createLabel?.call(query) ?? 'Create "$creatable"';
+                          return ListTile(
+                            leading: CircleAvatar(
+                              radius: 16,
+                              backgroundColor: cs.primary.withValues(alpha: 0.14),
+                              child: Icon(Icons.add, size: 18, color: cs.primary),
+                            ),
+                            title: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary)),
+                            onTap: () => Navigator.pop(context, creatable),
+                          );
+                        }
                         final item = _filtered[index];
                         return InkWell(
                           onTap: () => Navigator.pop(context, item),
@@ -10933,6 +5554,164 @@ class TransactionLineItem {
     qtyC.dispose();
     priceC.dispose();
     taxRateC.dispose();
+  }
+}
+
+class _UpdateProgressDialog extends StatefulWidget {
+  final AppUpdateRelease release;
+  final ({String name, String url}) apk;
+
+  const _UpdateProgressDialog({required this.release, required this.apk});
+
+  @override
+  State<_UpdateProgressDialog> createState() => _UpdateProgressDialogState();
+}
+
+class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
+  double _progress = 0.0;
+  int _received = 0;
+  int _total = 0;
+  double _speedMBs = 0.0;
+  String _status = 'Initializing...';
+  bool _isError = false;
+  bool _cancelled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _startDownload();
+  }
+
+  Future<void> _startDownload() async {
+    final expectedSha = AppUpdateService.resolveExpectedSha256(widget.release, widget.apk.name);
+    try {
+      await AppUpdateService.downloadAndInstallApk(
+        url: widget.apk.url,
+        fileName: widget.apk.name,
+        expectedSha256: expectedSha,
+        onProgress: (received, total, speed, progress) {
+          if (mounted) {
+            setState(() {
+              _received = received;
+              _total = total;
+              _speedMBs = speed;
+              _progress = progress;
+            });
+          }
+        },
+        onStatus: (status) {
+          if (mounted) {
+            setState(() => _status = status);
+          }
+        },
+        isCancelled: () => _cancelled,
+      );
+      if (mounted && !_cancelled) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted && !_cancelled) {
+        setState(() {
+          _isError = true;
+          _status = e.toString().replaceFirst(RegExp(r'^(Exception|UnsupportedError):\s*'), '');
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppProvider.of(context);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final recMB = (_received / (1024 * 1024)).toStringAsFixed(1);
+    final totMB = _total > 0 ? (_total / (1024 * 1024)).toStringAsFixed(1) : '?';
+    final pctText = (_progress * 100).toStringAsFixed(0);
+
+    return PopScope(
+      canPop: _isError,
+      child: AlertDialog(
+        contentPadding: s.cardPadding,
+        title: Row(
+          children: [
+            Icon(
+              _isError ? Icons.error_outline_rounded : Icons.system_update_rounded,
+              color: _isError ? cs.error : cs.primary,
+            ),
+            SizedBox(width: s.gapSm),
+            Expanded(
+              child: Text(
+                _isError ? 'Update Failed' : 'Downloading v${widget.release.version}',
+                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.apk.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+              SizedBox(height: s.gapMd),
+              if (!_isError) ...[
+                LinearProgressIndicator(
+                  value: _total > 0 && _progress > 0 ? _progress : null,
+                  borderRadius: BorderRadius.circular(6),
+                  minHeight: 8,
+                ),
+                SizedBox(height: s.gapSm),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      _total > 0 ? '$pctText% ($recMB / $totMB MB)' : '$recMB MB',
+                      style: kTabularStyle.merge(theme.textTheme.labelMedium).copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      '${_speedMBs.toStringAsFixed(1)} MB/s',
+                      style: kTabularStyle.merge(theme.textTheme.labelMedium).copyWith(
+                        color: cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: s.gapSm),
+              ],
+              Text(
+                _status,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _isError ? cs.error : cs.onSurfaceVariant,
+                  fontWeight: _isError ? FontWeight.w600 : FontWeight.normal,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (_isError)
+            ElevatedButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            )
+          else
+            TextButton(
+              onPressed: () {
+                _cancelled = true;
+                Navigator.pop(context);
+              },
+              child: const Text('Cancel'),
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -11386,13 +6165,26 @@ class AppUI {
     required List<T> items,
     required bool Function(T, String) filter,
     required Widget Function(T) itemBuilder,
+    String searchHint = 'Search...',
+    T? Function(String query)? createValue,
+    String Function(String query)? createLabel,
+    bool Function(T item, String query)? exactMatch,
   }) {
     return showModalBottomSheet<T>(
       context: context,
       isScrollControlled: true,
       builder: (ctx) => FractionallySizedBox(
         heightFactor: 0.75,
-        child: SearchablePickerSheet<T>(title: title, items: items, filter: filter, itemBuilder: itemBuilder),
+        child: SearchablePickerSheet<T>(
+          title: title,
+          items: items,
+          filter: filter,
+          itemBuilder: itemBuilder,
+          searchHint: searchHint,
+          createValue: createValue,
+          createLabel: createLabel,
+          exactMatch: exactMatch,
+        ),
       ),
     );
   }
@@ -11551,9 +6343,9 @@ class AppUI {
     isDense: true,
   );
 
-  static Widget buildTextField({required TextEditingController controller, required String label, IconData? icon, TextInputType? type, String? prefix, int maxLines = 1, bool readOnly = false, Widget? suffixIcon, String? helperText, String? Function(String?)? validator}) => Padding(
+  static Widget buildTextField({required TextEditingController controller, required String label, IconData? icon, TextInputType? type, String? prefix, int maxLines = 1, bool readOnly = false, Widget? suffixIcon, String? helperText, VoidCallback? onTap, String? Function(String?)? validator}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
-    child: TextFormField(controller: controller, decoration: inputDecoration(label, i: icon, p: prefix, suffixIcon: suffixIcon, helperText: helperText), keyboardType: type, maxLines: maxLines, readOnly: readOnly, validator: validator),
+    child: TextFormField(controller: controller, decoration: inputDecoration(label, i: icon, p: prefix, suffixIcon: suffixIcon, helperText: helperText), keyboardType: type, maxLines: maxLines, readOnly: readOnly, onTap: onTap, validator: validator),
   );
 
   static void disposeAfterDialog(Iterable<ChangeNotifier> disposables) {
@@ -11696,7 +6488,20 @@ class AppUI {
     bool? isFdroid,
   }) {
     final fdroid = isFdroid ?? kIsFdroidBuild;
-    final preferredApk = fdroid ? null : AppUpdateService.pickPreferredApk(latest.apkAssets);
+    if (fdroid) {
+      return showInfoDialog(
+        context,
+        title: 'Updates via F-Droid',
+        icon: Icons.system_update_alt_rounded,
+        content: const Text(
+          'This F-Droid build removes the in-app updater and package installer.\n\n'
+          'Please open the F-Droid app on your device to check for and install updates for Rental Manager.',
+        ),
+      );
+    }
+    final preferredApk = AppUpdateService.pickPreferredApk(latest.apkAssets);
+    final cs = Theme.of(context).colorScheme;
+    final bodySmall = Theme.of(context).textTheme.bodySmall;
     return showInfoDialog(
       context,
       title: 'Update Available: v${latest.version}',
@@ -11716,13 +6521,19 @@ class AppUI {
               const SizedBox(height: 4),
               Text(
                 'Source: ${latest.source}',
-                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
+                style: bodySmall?.copyWith(color: cs.onSurfaceVariant),
               ),
               if (preferredApk != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  'Recommended package: ${preferredApk.name}',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  'Package: ${preferredApk.name}',
+                  style: bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                Text(
+                  'No downloadable APK asset was found for this release yet.',
+                  style: bodySmall?.copyWith(color: cs.error, fontWeight: FontWeight.w600),
                 ),
               ],
               if (latest.notes.isNotEmpty) ...[
@@ -11736,24 +6547,28 @@ class AppUI {
         ),
       ),
       extraActions: [
-        if (!fdroid)
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              await launchUrl(Uri.parse(latest.releaseUrl), mode: LaunchMode.externalApplication);
-            },
-            child: const Text('View Release'),
-          ),
         if (preferredApk != null)
           ElevatedButton.icon(
             icon: const Icon(Icons.download_rounded, size: 18),
-            label: const Text('Download APK'),
-            onPressed: () async {
+            label: const Text('Download & Install'),
+            onPressed: () {
               Navigator.pop(context);
-              await launchUrl(Uri.parse(preferredApk.url), mode: LaunchMode.externalApplication);
+              showUpdateProgressDialog(context, latest, preferredApk);
             },
           ),
       ],
+    );
+  }
+
+  static Future<void> showUpdateProgressDialog(
+    BuildContext context,
+    AppUpdateRelease release,
+    ({String name, String url}) apk,
+  ) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _UpdateProgressDialog(release: release, apk: apk),
     );
   }
 
@@ -11879,6 +6694,105 @@ class AppUI {
       clipBehavior: Clip.antiAlias,
       child: onTap != null ? InkWell(onTap: onTap, child: body) : body,
     );
+  }
+
+  static Future<void> copyText(BuildContext context, String value, {String? label}) async {
+    final clean = value.trim();
+    if (clean.isEmpty) return;
+    await HapticFeedback.selectionClick();
+    await Clipboard.setData(ClipboardData(text: clean));
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(label != null && label.isNotEmpty ? '$label copied: $clean' : 'Copied: $clean'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  static Widget copyableInline(
+    BuildContext context, {
+    required String text,
+    required String copyValue,
+    String? copyLabel,
+    TextStyle? style,
+    int? maxLines = 1,
+    TextOverflow? overflow = TextOverflow.ellipsis,
+  }) {
+    final txt = Text(text, style: style, maxLines: maxLines, overflow: overflow);
+    if (copyValue.trim().isEmpty) return txt;
+    return Tooltip(
+      message: 'Tap to copy${copyLabel != null && copyLabel.isNotEmpty ? ' $copyLabel' : ''}',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => copyText(context, copyValue, label: copyLabel),
+        child: txt,
+      ),
+    );
+  }
+
+  static Widget copyableTag(
+    BuildContext context,
+    String text,
+    Color color, {
+    required String copyValue,
+    String? copyLabel,
+    bool bordered = true,
+    double fontSize = 10.5,
+    double radius = 6,
+    EdgeInsetsGeometry padding = const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    EdgeInsetsGeometry? margin,
+  }) {
+    final chip = tag(
+      text,
+      color,
+      bordered: bordered,
+      fontSize: fontSize,
+      radius: radius,
+      padding: padding,
+      margin: margin,
+    );
+    if (copyValue.trim().isEmpty) return chip;
+    return Tooltip(
+      message: 'Tap to copy${copyLabel != null && copyLabel.isNotEmpty ? ' $copyLabel' : ''}',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => copyText(context, copyValue, label: copyLabel),
+        child: chip,
+      ),
+    );
+  }
+
+  static Future<void> openPartyProfile(
+    BuildContext context, {
+    required String partyType,
+    int? partyId,
+    required String partyName,
+    VoidCallback? onReturn,
+  }) async {
+    final parties = await DatabaseHelper.getCustomers(partyType: partyType);
+    if (!context.mounted) return;
+    Map<String, dynamic>? match;
+    if (partyId != null) {
+      match = parties.where((p) => p['id'] == partyId).firstOrNull;
+    }
+    final cleanName = partyName.trim().toLowerCase();
+    if (match == null && cleanName.isNotEmpty) {
+      match = parties.where((p) => (p['name'] as String? ?? '').trim().toLowerCase() == cleanName).firstOrNull;
+    }
+    if (match == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$partyType profile not found${partyName.trim().isNotEmpty ? ' for "${partyName.trim()}"' : ''}.')),
+      );
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => PartyProfileScreen(party: match!, partyType: partyType)),
+    );
+    onReturn?.call();
   }
 
   static Widget tag(
@@ -12159,6 +7073,7 @@ class AppUI {
   static void showOrderModePicker(
     BuildContext context, {
     required bool isVendor,
+    int? initialPartyId,
     VoidCallback? onDone,
   }) {
     final s = appSettingsNotifier;
@@ -12234,7 +7149,7 @@ class AppUI {
                   optSubtitle: 'Rent items out (daily/monthly, tracks return)',
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const NewCustomerOrderScreen(orderMode: 'rental'))).then((_) => onDone?.call());
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => NewCustomerOrderScreen(orderMode: 'rental', initialCustomerId: initialPartyId))).then((_) => onDone?.call());
                   },
                 ),
                 Card(
@@ -12251,7 +7166,7 @@ class AppUI {
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
                       Navigator.pop(ctx);
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => const NewCustomerOrderScreen(orderMode: 'sale'))).then((_) => onDone?.call());
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => NewCustomerOrderScreen(orderMode: 'sale', initialCustomerId: initialPartyId))).then((_) => onDone?.call());
                     },
                   ),
                 ),
@@ -12263,7 +7178,7 @@ class AppUI {
                   optSubtitle: 'Buy stock permanently (adds to inventory)',
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const NewVendorOrderScreen(orderMode: 'purchase'))).then((_) => onDone?.call());
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => NewVendorOrderScreen(orderMode: 'purchase', initialSupplierId: initialPartyId))).then((_) => onDone?.call());
                   },
                 ),
                 Card(
@@ -12280,7 +7195,7 @@ class AppUI {
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
                       Navigator.pop(ctx);
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => const NewVendorOrderScreen(orderMode: 'rental'))).then((_) => onDone?.call());
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => NewVendorOrderScreen(orderMode: 'rental', initialSupplierId: initialPartyId))).then((_) => onDone?.call());
                     },
                   ),
                 ),
@@ -12478,6 +7393,9 @@ class AppUI {
     required String partyName,
     required String docNumber,
     String refNumber = '',
+    String? copyDocValue,
+    String? copyRefValue,
+    String? copyRefLabel,
     required String dateText,
     required String amountText,
     Color? amountColor,
@@ -12487,6 +7405,9 @@ class AppUI {
     required VoidCallback onPdf,
     required VoidCallback onShare,
     required VoidCallback onAttachments,
+    VoidCallback? onOpenLedger,
+    VoidCallback? onOpenParty,
+    String partyType = 'Customer',
   }) {
     final s = AppProvider.of(context);
     final cs = Theme.of(context).colorScheme;
@@ -12524,22 +7445,27 @@ class AppUI {
                   Row(
                     children: [
                       Flexible(
-                        child: Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: docNumber,
-                                style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary),
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 2,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            copyableInline(
+                              context,
+                              text: docNumber,
+                              copyValue: copyDocValue ?? docNumber,
+                              copyLabel: 'Document No.',
+                              style: TextStyle(fontWeight: FontWeight.w700, color: cs.primary, fontSize: 12.5),
+                            ),
+                            if (refNumber.isNotEmpty)
+                              copyableInline(
+                                context,
+                                text: 'ref $refNumber',
+                                copyValue: copyRefValue ?? '',
+                                copyLabel: copyRefLabel ?? 'Reference',
+                                style: TextStyle(fontStyle: FontStyle.italic, fontWeight: FontWeight.normal, fontSize: 11.5, color: bodySmallColor),
                               ),
-                              if (refNumber.isNotEmpty)
-                                TextSpan(
-                                  text: ' ref $refNumber',
-                                  style: const TextStyle(fontStyle: FontStyle.italic, fontWeight: FontWeight.normal, fontSize: 11.5),
-                                ),
-                            ],
-                          ),
-                          style: TextStyle(color: bodySmallColor, fontSize: 12.5),
-                          overflow: TextOverflow.ellipsis,
+                          ],
                         ),
                       ),
                       if (isCancelled)
@@ -12567,25 +7493,63 @@ class AppUI {
                 IconButton(
                   icon: Icon(Icons.picture_as_pdf_outlined, size: 20, color: cs.primary),
                   tooltip: 'Print/View PDF',
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  padding: const EdgeInsets.all(5),
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
                   onPressed: onPdf,
                 ),
                 IconButton(
                   icon: Icon(Icons.share_outlined, size: 20, color: cs.secondary),
                   tooltip: 'Share PDF',
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  padding: const EdgeInsets.all(5),
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
                   onPressed: onShare,
                 ),
                 attachmentIconButton(
                   context,
                   count: attachmentCount,
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  padding: const EdgeInsets.all(5),
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
                   badgeOffset: 2,
                   onPressed: onAttachments,
                 ),
+                if (onOpenLedger != null || onOpenParty != null)
+                  SizedBox(
+                    width: 28,
+                    height: 34,
+                    child: PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Options',
+                      icon: const Icon(Icons.more_vert, size: 19),
+                      onSelected: (v) {
+                        if (v == 'ledger') onOpenLedger?.call();
+                        if (v == 'party') onOpenParty?.call();
+                      },
+                      itemBuilder: (_) => [
+                        if (onOpenLedger != null)
+                          PopupMenuItem(
+                            value: 'ledger',
+                            child: Row(
+                              children: [
+                                Icon(Icons.account_balance_wallet_outlined, size: 18, color: cs.primary),
+                                const SizedBox(width: 8),
+                                Text('Open in Payment Ledger', style: TextStyle(color: cs.primary)),
+                              ],
+                            ),
+                          ),
+                        if (onOpenParty != null)
+                          PopupMenuItem(
+                            value: 'party',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.person_outline, size: 18),
+                                const SizedBox(width: 8),
+                                Text('$partyType Profile'),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ],
@@ -13161,7 +8125,7 @@ class AppUI {
       },
       children: [
         buildTextField(controller: nC, label: 'Name *', validator: (v) => v?.trim().isEmpty == true ? 'Required' : null),
-        if (isTax) buildTextField(controller: tC, label: '${DatabaseHelper._taxRegLabel(biz['taxType'])} (Optional)', icon: Icons.badge_outlined),
+        if (isTax) buildTextField(controller: tC, label: '${DatabaseHelper.taxRegLabel(biz['taxType'])} (Optional)', icon: Icons.badge_outlined),
         StatefulBuilder(
           builder: (ctx, setSt) => Column(
             mainAxisSize: MainAxisSize.min,
@@ -14177,13 +9141,114 @@ class _InventoryTabState extends State<InventoryTab> {
     );
   }
 
+  Future<void> _pickCategory(BuildContext ctx, TextEditingController categoryC) async {
+    final dbCats = await DatabaseHelper.getCategories();
+    if (!ctx.mounted) return;
+    final deduped = <String, String>{};
+    void addCat(String raw) {
+      final norm = DatabaseHelper.normalizeCategory(raw);
+      deduped.putIfAbsent(norm.toLowerCase(), () => norm);
+    }
+    addCat('General');
+    for (final c in dbCats) {
+      addCat(c);
+    }
+    final currentText = categoryC.text.trim();
+    if (currentText.isNotEmpty) {
+      addCat(currentText);
+    }
+    final options = deduped.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+
+    final selectedKey = DatabaseHelper.normalizeCategory(categoryC.text).toLowerCase();
+    final cs = Theme.of(ctx).colorScheme;
+
+    final picked = await AppUI.showSearchablePicker<String>(
+      context: ctx,
+      title: 'Select or Create Category',
+      searchHint: 'Search or type new category...',
+      items: options,
+      filter: (c, q) {
+        final rawQ = q.trim();
+        if (rawQ.isEmpty) return true;
+        final normQ = DatabaseHelper.normalizeCategory(rawQ).toLowerCase();
+        return c.toLowerCase().contains(normQ) || c.toLowerCase().contains(rawQ.toLowerCase());
+      },
+      exactMatch: (c, q) {
+        if (q.trim().isEmpty) return false;
+        return DatabaseHelper.normalizeCategory(c).toLowerCase() ==
+            DatabaseHelper.normalizeCategory(q).toLowerCase();
+      },
+      createValue: (q) => q.trim().isEmpty ? null : DatabaseHelper.normalizeCategory(q),
+      createLabel: (q) => 'Create "${DatabaseHelper.normalizeCategory(q)}"',
+      itemBuilder: (c) {
+        final isSel = c.toLowerCase() == selectedKey;
+        return ListTile(
+          leading: Icon(Icons.label_outline, size: 20, color: isSel ? cs.primary : null),
+          title: Text(c, style: TextStyle(fontWeight: isSel ? FontWeight.bold : FontWeight.w500)),
+          trailing: isSel ? Icon(Icons.check, size: 18, color: cs.primary) : null,
+        );
+      },
+    );
+    if (picked != null && ctx.mounted) {
+      categoryC.text = picked;
+    }
+  }
+
+  Future<void> _showRenameCategoryDialog(String oldCat) async {
+    final newCatC = TextEditingController(text: oldCat);
+    await AppUI.showFormDialog(
+      context,
+      title: 'Rename / Merge Category',
+      saveLabel: 'Apply',
+      onSave: () async {
+        final target = DatabaseHelper.normalizeCategory(newCatC.text);
+        final updated = await DatabaseHelper.renameItemCategory(oldCat, target);
+        if (!mounted) return;
+        if (_selectedCategory.toLowerCase() == oldCat.toLowerCase()) {
+          _selectedCategory = target;
+        }
+        await _load();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Updated $updated ${updated == 1 ? 'item' : 'items'} to "$target".')),
+        );
+      },
+      children: [
+        Text(
+          'Rename "$oldCat" or type an existing category name to merge items cleanly.',
+          style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color),
+        ),
+        const SizedBox(height: 10),
+        Builder(
+          builder: (fCtx) => AppUI.buildTextField(
+            controller: newCatC,
+            label: 'Category Name *',
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.arrow_drop_down),
+              tooltip: 'Pick existing category',
+              onPressed: () => _pickCategory(fCtx, newCatC),
+            ),
+            validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+          ),
+        ),
+      ],
+    );
+    AppUI.disposeAfterDialog([newCatC]);
+  }
+
   Future<void> _showItemDialog({Map<String, dynamic>? item}) async {
     final isEdit    = item != null;
     final editData  = item ?? {};
     final nameC     = TextEditingController(text: (editData['name']     ?? '') as String);
     final totalC    = TextEditingController(text: isEdit ? (editData['total'] ?? '').toString() : '');
     final lostC     = TextEditingController(text: (editData['lostQty'] ?? 0).toString());
-    final categoryC = TextEditingController(text: (editData['category'] ?? 'General') as String);
+    final initialCat = DatabaseHelper.normalizeCategory(
+      (editData['category'] as String?)?.trim().isNotEmpty == true
+          ? editData['category'] as String
+          : (_selectedCategory != 'All' ? _selectedCategory : 'General'),
+    );
+    final categoryC = TextEditingController(text: initialCat);
     final notesC    = TextEditingController(text: (editData['notes']    ?? '') as String);
 
     final priceC    = TextEditingController(text: (editData['purchasePrice'] ?? 0.0).toString());
@@ -14200,7 +9265,7 @@ class _InventoryTabState extends State<InventoryTab> {
     await AppUI.showFormDialog(context,
       title: isEdit ? 'Edit Material' : 'Add Material',
       onSave: () async {
-        final cat = categoryC.text.trim().isEmpty ? 'General' : categoryC.text.trim();
+        final cat = DatabaseHelper.normalizeCategory(categoryC.text);
         final args = [nameC.text.trim(), int.parse(totalC.text), cat, notesC.text.trim()];
         final rawDefTax = taxRateC.text.trim().isEmpty ? null : double.tryParse(taxRateC.text.trim());
         final defTax = rawDefTax?.clamp(0.0, 100.0).toDouble();
@@ -14250,7 +9315,17 @@ class _InventoryTabState extends State<InventoryTab> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: AppUI.buildTextField(controller: categoryC, label: 'Category')),
+            Expanded(
+              child: Builder(
+                builder: (fieldCtx) => AppUI.buildTextField(
+                  controller: categoryC,
+                  label: 'Category',
+                  readOnly: true,
+                  suffixIcon: const Icon(Icons.arrow_drop_down, size: 22),
+                  onTap: () => _pickCategory(fieldCtx, categoryC),
+                ),
+              ),
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: StatefulBuilder(builder: (ctx, setSt) => Padding(
@@ -14370,7 +9445,19 @@ class _InventoryTabState extends State<InventoryTab> {
             padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 4 : 6),
             scrollDirection: Axis.horizontal, itemCount: _categories.length,
             separatorBuilder: (_, __) => const SizedBox(width: 6),
-            itemBuilder: (_, i) { final cat = _categories[i]; return FilterChip(label: Text(cat), selected: cat == _selectedCategory, onSelected: (_) { setState(() => _selectedCategory = cat); _load(); }); },
+            itemBuilder: (_, i) {
+              final cat = _categories[i];
+              final chip = FilterChip(
+                label: Text(cat),
+                selected: cat == _selectedCategory,
+                onSelected: (_) { setState(() => _selectedCategory = cat); _load(); },
+              );
+              if (cat == 'All' || cat == 'General') return chip;
+              return GestureDetector(
+                onLongPress: () => _showRenameCategoryDialog(cat),
+                child: chip,
+              );
+            },
           )),
         Expanded(child: _items.isEmpty
             ? const Center(child: Text('No items found.\nTap + to add materials.', textAlign: TextAlign.center))
@@ -14636,15 +9723,13 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
       onReturn: () => _handleReturn(g),
       onCancel: !g.isCancelled ? () => _cancel(g) : null,
       onProforma: g.orderId != null ? () => _openProformaPdf(g.orderId!, isSale: g.isSale, docNum: docNum) : null,
-      onViewPayments: (g.advance.abs() > 0.01 || g.discount > 0.01 || g.roundOff.abs() > 0.01)
-          ? () => AppUI.showLedgerViewPicker(
-                context,
-                orderId: g.orderId,
-                fallbackRentalId: g.orderId == null ? (g.fallbackId ?? (g.items.firstOrNull?['id'] as int?)) : null,
-                displayDocNumber: docNum,
-                onReturn: _load,
-              )
-          : null,
+      onViewPayments: () => AppUI.showLedgerViewPicker(
+        context,
+        orderId: g.orderId,
+        fallbackRentalId: g.orderId == null ? (g.fallbackId ?? (g.items.firstOrNull?['id'] as int?)) : null,
+        displayDocNumber: docNum,
+        onReturn: _load,
+      ),
     );
   }
 
@@ -14886,7 +9971,7 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
     }
   }
 
-  String _taxRegLabel(String type) => DatabaseHelper._taxRegLabel(type, countryCode: _countryCode);
+  String _taxRegLabel(String type) => DatabaseHelper.taxRegLabel(type, countryCode: _countryCode);
 
   String _formatRateText(double value) {
     if (value == value.roundToDouble()) return value.toStringAsFixed(0);
@@ -15309,7 +10394,18 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _taxRegNoC,
-                decoration: AppUI.inputDecoration(_taxRegLabel(_taxType), i: Icons.badge_outlined),
+                decoration: AppUI.inputDecoration(_taxRegLabel(_taxType), i: Icons.badge_outlined).copyWith(
+                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _taxRegNoC,
+                    builder: (ctx, val, _) => val.text.trim().isEmpty
+                        ? const SizedBox.shrink()
+                        : IconButton(
+                            icon: const Icon(Icons.copy_outlined, size: 18),
+                            tooltip: 'Copy ${_taxRegLabel(_taxType)}',
+                            onPressed: () => AppUI.copyText(ctx, val.text, label: _taxRegLabel(_taxType)),
+                          ),
+                  ),
+                ),
               ),
             ],
             const SizedBox(height: 8),
@@ -15495,10 +10591,17 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             if (partyNum.isNotEmpty)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(4)),
-                                child: Text(partyNum, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.onPrimaryContainer)),
+                              Tooltip(
+                                message: 'Tap to copy ${widget.partyType} No.',
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => AppUI.copyText(context, partyNum, label: '${widget.partyType} No.'),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(color: Theme.of(context).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(4)),
+                                    child: Text(partyNum, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.onPrimaryContainer)),
+                                  ),
+                                ),
                               ),
                             if (hasTerms)
                               AppUI.tag(
@@ -15530,7 +10633,17 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                         tooltip: 'Options',
                         padding: EdgeInsets.zero,
                         onSelected: (v) async {
-                          if (v == 'call') {
+                          if (v == 'new_order') {
+                            AppUI.showOrderModePicker(
+                              context,
+                              isVendor: widget.partyType == 'Supplier',
+                              initialPartyId: c['id'] as int,
+                              onDone: _load,
+                            );
+                          } else if (v == 'profile') {
+                            await Navigator.push(context, MaterialPageRoute(builder: (_) => PartyProfileScreen(party: c, partyType: widget.partyType)));
+                            if (mounted) _load();
+                          } else if (v == 'call') {
                             _makePhoneCall(c['phone'] ?? '', c['phone2'] ?? '');
                           } else if (v == 'edit') {
                             _showPartyDialog(existing: c);
@@ -15542,12 +10655,26 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                               title: 'Docs — $name',
                             );
                             if (mounted) _load();
+                          } else if (v == 'blacklist') {
+                            final ok = await _confirmDialog(
+                              context,
+                              title: isBl ? 'Remove Flag' : 'Blacklist',
+                              message: isBl ? 'Remove blacklist flag for $name?' : 'Flag $name as blacklisted / high risk?',
+                              confirmLabel: isBl ? 'Remove' : 'Flag',
+                            );
+                            if (ok && mounted) {
+                              await DatabaseHelper.toggleBlacklist(c['id'] as int, !isBl);
+                              if (mounted) _load();
+                            }
                           }
                         },
                         itemBuilder: (_) => [
+                          PopupMenuItem(value: 'new_order', child: Row(children: [Icon(widget.partyType == 'Supplier' ? Icons.add_shopping_cart : Icons.playlist_add, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(widget.partyType == 'Supplier' ? 'New PO' : 'New Order', style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
+                          const PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.receipt_long_outlined, size: 18), SizedBox(width: 8), Text('Statement / History')])),
                           const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.call, size: 18, color: Colors.green), SizedBox(width: 8), Text('Call')])),
                           const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('Edit')])),
                           PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(attCount > 0 ? 'Documents ($attCount)' : 'Documents')])),
+                          PopupMenuItem(value: 'blacklist', child: Row(children: [Icon(isBl ? Icons.check_circle_outline : Icons.block, size: 18, color: isBl ? Colors.green : Colors.red), const SizedBox(width: 8), Text(isBl ? 'Remove Flag' : 'Flag / Blacklist', style: TextStyle(color: isBl ? Colors.green : Colors.red))])),
                         ],
                       ),
                     ),
@@ -15711,15 +10838,13 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
       onProforma: !g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: false, isSale: g.isSale) : null,
       onPdf: g.isFullyReturned && g.orderId != null ? () => _openInvoicePdf(g.orderId!, finalInvoice: true, isSale: g.isSale) : null,
       onCancel: !g.isCancelled ? () async { final label = g.isSale ? (g.isFullyReturned ? 'Direct Sale' : 'Sales Order') : (g.isFullyReturned ? 'Invoice' : 'Order'); final confirmed = await _confirmDialog(context, title: 'Cancel $label', message: 'Cancel $label?'); if (!mounted) return; if (confirmed) { await DatabaseHelper.cancelRentalGroup(g.items.map((i) => i['id'] as int).toList()); _load(); } } : null,
-      onViewPayments: (g.isFullyReturned || g.isCancelled || g.advance.abs() > 0.01 || g.discount > 0.01 || g.roundOff.abs() > 0.01)
-          ? () => AppUI.showLedgerViewPicker(
-                context,
-                orderId: g.orderId,
-                fallbackRentalId: g.orderId == null ? (g.fallbackId ?? g.items.firstOrNull?['id']) : null,
-                displayDocNumber: docNum,
-                onReturn: _load,
-              )
-          : null,
+      onViewPayments: () => AppUI.showLedgerViewPicker(
+        context,
+        orderId: g.orderId,
+        fallbackRentalId: g.orderId == null ? (g.fallbackId ?? g.items.firstOrNull?['id']) : null,
+        displayDocNumber: docNum,
+        onReturn: _load,
+      ),
     );
   }
 
@@ -15729,7 +10854,10 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final isSupplier = widget.partyType == 'Supplier';
     final name = _customer['name'] as String? ?? '', isBl = (_customer['isBlacklisted'] as int? ?? 0) == 1, owed = (_stats['owedBalance'] as double?) ?? 0.0, ref = (_stats['refundBalance'] as double?) ?? 0.0;
+    final partyNum = (_customer['customerNumber'] as String? ?? '').trim();
+    final taxRegNo = (_customer['taxRegNo'] as String? ?? '').trim();
     final rMeta = regionMeta(s.activeCountryCode);
+    final taxRegLabel = (rMeta['taxRegLabel'] as String? ?? 'Tax Reg No.').trim();
     final termDays = _customer['paymentTermDays'] as int?;
     final hasTerms = termDays != null && termDays >= 0;
     final bankName = (_customer['bankName'] as String? ?? '').trim();
@@ -15786,9 +10914,54 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
             padding: EdgeInsets.fromLTRB(s.pagePadding.left, s.pagePadding.top, s.pagePadding.right, 48 + bottomInset),
             children: [
               Card(child: Padding(padding: s.cardPadding, child: Column(children: [
-                Row(children: [CircleAvatar(radius: s.isCompact ? 24 : 28, backgroundColor: isBl ? Colors.red.withValues(alpha: 0.15) : cs.primary.withValues(alpha: 0.18), child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?', style: TextStyle(fontSize: s.isCompact ? 20 : 24, fontWeight: FontWeight.bold, color: isBl ? Colors.red : cs.primary))), const SizedBox(width: 14), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(children: [Expanded(child: Text(name, style: TextStyle(fontSize: s.isCompact ? 18 : 20, fontWeight: FontWeight.bold))), if (isBl) AppUI.tag('FLAGGED / BLACKLISTED', Colors.red, fontSize: 10, radius: 4)]), if ((_customer['joinedDate'] ?? '').isNotEmpty) Text('Since ${DatabaseHelper.formatDateString(_customer['joinedDate'])}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color))]))]),
-                if ((_customer['phone']??'').isNotEmpty || (_customer['email']??'').isNotEmpty || (_customer['address']??'').isNotEmpty || (_customer['notes']??'').isNotEmpty || hasTerms) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
+                Row(children: [CircleAvatar(radius: s.isCompact ? 24 : 28, backgroundColor: isBl ? Colors.red.withValues(alpha: 0.15) : cs.primary.withValues(alpha: 0.18), child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?', style: TextStyle(fontSize: s.isCompact ? 20 : 24, fontWeight: FontWeight.bold, color: isBl ? Colors.red : cs.primary))), const SizedBox(width: 14), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [Expanded(child: Text(name, style: TextStyle(fontSize: s.isCompact ? 18 : 20, fontWeight: FontWeight.bold))), if (isBl) AppUI.tag('FLAGGED / BLACKLISTED', Colors.red, fontSize: 10, radius: 4)]),
+                  if (partyNum.isNotEmpty || (_customer['joinedDate'] ?? '').isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (partyNum.isNotEmpty)
+                            AppUI.copyableTag(
+                              context,
+                              partyNum,
+                              cs.primary,
+                              copyValue: partyNum,
+                              copyLabel: '${widget.partyType} No.',
+                              fontSize: 10.5,
+                              radius: 4,
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            ),
+                          if ((_customer['joinedDate'] ?? '').isNotEmpty)
+                            Text('Since ${DatabaseHelper.formatDateString(_customer['joinedDate'])}', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+                        ],
+                      ),
+                    ),
+                ]))]),
+                if ((_customer['phone']??'').isNotEmpty || (_customer['email']??'').isNotEmpty || (_customer['address']??'').isNotEmpty || (_customer['notes']??'').isNotEmpty || taxRegNo.isNotEmpty || hasTerms) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
                 if ((_customer['phone']??'').isNotEmpty) _InfoRow(icon: Icons.phone, text: '${_customer['phone']}${(_customer['phone2']??'').isNotEmpty ? ' / ${_customer['phone2']}' : ''}'), if ((_customer['email']??'').isNotEmpty) _InfoRow(icon: Icons.email, text: _customer['email']), if ((_customer['address']??'').isNotEmpty) _InfoRow(icon: Icons.location_on, text: _customer['address']), if ((_customer['notes']??'').isNotEmpty) _InfoRow(icon: Icons.notes, text: _customer['notes']),
+                if (taxRegNo.isNotEmpty)
+                  Tooltip(
+                    message: 'Tap to copy $taxRegLabel',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => AppUI.copyText(context, taxRegNo, label: taxRegLabel),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          children: [
+                            Icon(Icons.badge_outlined, size: 16, color: cs.primary),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text('$taxRegLabel: $taxRegNo', style: const TextStyle(fontSize: 13))),
+                            Icon(Icons.copy_outlined, size: 14, color: Theme.of(context).textTheme.bodySmall?.color),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 if (hasTerms) _InfoRow(icon: Icons.event_repeat_outlined, text: 'Payment Terms: ${DatabaseHelper.formatPaymentTerms(termDays)}'),
                 if (hasBank) ...[
                   const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
@@ -15975,26 +11148,20 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                 if (_supplierPOs.isEmpty) Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('No procurement history matches.', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color))))
                 else ..._supplierPOs.map((po) {
                   final poId = po['id'] as int;
-                  final isRec = (po['isReceived'] as int? ?? 1) == 1;
-                  final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-                  final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
-                  final ro = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
                   final poNum = po['poNumber'] as String? ?? '';
-                  final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                   return UniversalVendorOrderCard(
                     po: po,
                     paymentLogs: _paymentLogsByPO[poId],
                     attachmentCount: _attachmentCounts[poId] ?? 0,
+                    showSupplierName: false,
                     onReload: _load,
-                    onViewPayments: (isRec || isCanc || ap.abs() > 0.01 || disc > 0.01 || ro.abs() > 0.01)
-                        ? () => AppUI.showLedgerViewPicker(
-                              context,
-                              ledgerType: 'Vendor Ledger (A/P)',
-                              orderId: poId,
-                              displayDocNumber: poNum.isNotEmpty ? poNum : null,
-                              onReturn: _load,
-                            )
-                        : null,
+                    onViewPayments: () => AppUI.showLedgerViewPicker(
+                      context,
+                      ledgerType: 'Vendor Ledger (A/P)',
+                      orderId: poId,
+                      displayDocNumber: poNum.isNotEmpty ? poNum : null,
+                      onReturn: _load,
+                    ),
                   );
                 }),
               ] else ...[
@@ -16034,7 +11201,8 @@ class _InfoRow extends StatelessWidget {
 
 class NewCustomerOrderScreen extends StatefulWidget {
   final String orderMode;
-  const NewCustomerOrderScreen({super.key, this.orderMode = 'rental'});
+  final int? initialCustomerId;
+  const NewCustomerOrderScreen({super.key, this.orderMode = 'rental', this.initialCustomerId});
   @override State<NewCustomerOrderScreen> createState() => _NewCustomerOrderScreenState();
 }
 
@@ -16188,6 +11356,11 @@ class _NewCustomerOrderScreenState extends State<NewCustomerOrderScreen> {
     setState(() {
       _items = items;
       _customers = customers;
+      if (_selectedCustomerId == null &&
+          widget.initialCustomerId != null &&
+          customers.any((c) => c['id'] == widget.initialCustomerId)) {
+        _selectedCustomerId = widget.initialCustomerId;
+      }
       _bizTaxType = tType;
       _bizDefaultTaxRate = tRate;
       _taxMode = tMode;
@@ -16570,26 +11743,19 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
                   itemBuilder: (context, index) {
                     final po = _pos[index];
                     final poId = po['id'] as int;
-                    final isReceived = (po['isReceived'] as int? ?? 1) == 1;
-                    final ap = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-                    final disc = (po['discount'] as num?)?.toDouble() ?? 0.0;
-                    final ro = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
                     final poNum = po['poNumber'] as String? ?? '';
-                    final isCanc = (po['isCancelled'] as int? ?? 0) == 1;
                     return UniversalVendorOrderCard(
                       po: po,
                       paymentLogs: _paymentLogsByPO[poId],
                       attachmentCount: _attachmentCounts[poId] ?? 0,
                       onReload: _loadData,
-                      onViewPayments: (isReceived || isCanc || ap.abs() > 0.01 || disc > 0.01 || ro.abs() > 0.01)
-                          ? () => AppUI.showLedgerViewPicker(
-                                context,
-                                ledgerType: 'Vendor Ledger (A/P)',
-                                orderId: poId,
-                                displayDocNumber: poNum.isNotEmpty ? poNum : null,
-                                onReturn: _loadData,
-                              )
-                          : null,
+                      onViewPayments: () => AppUI.showLedgerViewPicker(
+                        context,
+                        ledgerType: 'Vendor Ledger (A/P)',
+                        orderId: poId,
+                        displayDocNumber: poNum.isNotEmpty ? poNum : null,
+                        onReturn: _loadData,
+                      ),
                     );
                   },
                 ),
@@ -16611,7 +11777,8 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
 
 class NewVendorOrderScreen extends StatefulWidget {
   final String orderMode;
-  const NewVendorOrderScreen({super.key, this.orderMode = 'purchase'});
+  final int? initialSupplierId;
+  const NewVendorOrderScreen({super.key, this.orderMode = 'purchase', this.initialSupplierId});
 
   @override
   State<NewVendorOrderScreen> createState() => _NewVendorOrderScreenState();
@@ -16675,6 +11842,11 @@ class _NewVendorOrderScreenState extends State<NewVendorOrderScreen> {
     setState(() {
       _suppliers = suppliers;
       _inventoryItems = items;
+      if (_selectedSupplierId == null &&
+          widget.initialSupplierId != null &&
+          suppliers.any((s) => s['id'] == widget.initialSupplierId)) {
+        _selectedSupplierId = widget.initialSupplierId;
+      }
       _bizTaxType = tType;
       _bizDefaultTaxRate = tRate;
       _taxMode = tMode;
@@ -17068,8 +12240,11 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
           if (!isScoped && !isReceived && !isCancelled) continue;
           final bal = DatabaseHelper.poBalance(po);
 
-          if (_displayDocNumber != null && po['poNumber'] != _displayDocNumber) continue;
-          if (_displayDocNumber == null && _scopedOrderId != null && po['id'] != _scopedOrderId) continue;
+          if (_scopedOrderId != null) {
+            if (po['id'] != _scopedOrderId) continue;
+          } else if (_displayDocNumber != null && po['poNumber'] != _displayDocNumber) {
+            continue;
+          }
 
           // If it's cancelled and fully refunded/unpaid (balance is 0), ignore it.
           // We only care if there is an orphaned advance we need to refund.
@@ -17123,7 +12298,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
         byParty.putIfAbsent(name, () => []).add(po);
       }
     } else {
-      final groups = await DatabaseHelper._getFilteredLedgerGroups(filterMode: 'Amount Due', search: '');
+      final groups = await DatabaseHelper.getFilteredLedgerGroups(filterMode: 'Amount Due', search: '');
       for (final g in groups) {
         if (g.balance <= 0.01) continue;
         final name = g.contractor.trim().isEmpty ? 'Walk-in' : g.contractor.trim();
@@ -17273,6 +12448,11 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
             final poId = g['id'] as int?;
             final attCount = poId != null ? (_docAttachmentCounts[poId] ?? 0) : 0;
             final billNum = (g['billNumber'] as String? ?? '').trim();
+            final supplierName = (g['supplierName'] as String? ?? 'Unknown').trim();
+            final phone = (g['phone'] as String? ?? '').trim();
+            final phone2 = (g['phone2'] as String? ?? '').trim();
+            final hasPhone = phone.isNotEmpty || phone2.isNotEmpty;
+            final isReceived = (g['isReceived'] as int? ?? 1) == 1;
             final isCancelled = (g['isCancelled'] as int? ?? 0) == 1;
             final isVendorRental = (g['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
             final eff = DatabaseHelper.effectivePOFinancials(g);
@@ -17284,12 +12464,90 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
             final isRef = bal < 0;
             final col = isCancelled ? Colors.redAccent : (isRef ? Colors.green : Colors.redAccent);
             final poLabel = (g['poNumber'] as String? ?? '').isNotEmpty ? g['poNumber'] as String : 'PO-#$poId';
+            final pdfLabel = isVendorRental
+                ? (isReceived ? 'Rental Bill PDF' : 'Hire-In PDF')
+                : (isReceived ? 'Vendor Bill PDF' : 'PO PDF');
 
             return AppUI.accentCard(
               context,
               accentColor: isCancelled ? Colors.redAccent : (isRef ? Colors.green : null),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(g['supplierName'] ?? 'Unknown', style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)), Text(billNum.isNotEmpty ? '$poLabel • $billNum' : poLabel, style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500))]),
+                Row(children: [
+                  Expanded(child: Text(supplierName.isEmpty ? 'Unknown' : supplierName, style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    flex: 0,
+                    child: Wrap(
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        AppUI.copyableInline(
+                          context,
+                          text: poLabel,
+                          copyValue: poLabel,
+                          copyLabel: 'PO No.',
+                          style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                        if (billNum.isNotEmpty)
+                          AppUI.copyableInline(
+                            context,
+                            text: '• $billNum',
+                            copyValue: billNum,
+                            copyLabel: 'Vendor Bill No.',
+                            style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500),
+                          ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.more_vert, size: 18),
+                      tooltip: 'Options',
+                      onSelected: (v) async {
+                        if (v == 'pdf' && poId != null) {
+                          final docLabel = billNum.isNotEmpty ? billNum : poLabel;
+                          await AppUI.openPdfDocument(
+                            context,
+                            buildPdf: (size) => DatabaseHelper.generatePdfPurchaseOrder(poId, isVendorBill: isReceived, pageSize: size),
+                            previewTitle: isVendorRental
+                                ? (isReceived ? 'Vendor Rental Bill Preview' : 'Hire-In Order Preview')
+                                : (isReceived ? 'Vendor Bill Preview' : 'Purchase Order Preview'),
+                            shareFilename: isVendorRental
+                                ? (isReceived ? 'vendor_rental_bill_$docLabel.pdf' : 'hire_in_$docLabel.pdf')
+                                : (isReceived ? 'vendor_bill_$docLabel.pdf' : 'purchase_order_$docLabel.pdf'),
+                            loadingMessage: 'Generating PDF...',
+                          );
+                        } else if (v == 'call') {
+                          await AppUI.callParty(context, phone1: phone, phone2: phone2, partyName: supplierName);
+                        } else if (v == 'attachments' && poId != null) {
+                          await AttachmentSheet.show(context, entityType: 'purchase_order', entityId: poId, title: 'PO Docs — $poLabel');
+                          if (mounted) _load();
+                        } else if (v == 'profile') {
+                          await AppUI.openPartyProfile(
+                            context,
+                            partyType: 'Supplier',
+                            partyId: g['supplierId'] as int?,
+                            partyName: supplierName,
+                            onReturn: _load,
+                          );
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (poId != null)
+                          PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 17, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(pdfLabel, style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
+                        if (poId != null)
+                          PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 17, color: attCount > 0 ? Colors.teal : Colors.blueGrey), const SizedBox(width: 8), Text(attCount > 0 ? 'PO Docs ($attCount)' : 'Attach / View PO Docs')])),
+                        if (hasPhone)
+                          const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.phone_outlined, size: 17, color: Colors.green), SizedBox(width: 8), Text('Call', style: TextStyle(color: Colors.green))])),
+                        if (supplierName.isNotEmpty && supplierName != 'Unknown' && supplierName != 'Unknown Supplier')
+                          PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.domain_outlined, size: 17, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text('Supplier Profile', style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
+                      ],
+                    ),
+                  ),
+                ]),
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                   Text('${isVendorRental ? 'Hire Start' : 'Date'}: ${DatabaseHelper.formatDateString(g['orderDate'] as String?)}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12)),
                   Row(mainAxisSize: MainAxisSize.min, children: [
@@ -17305,21 +12563,6 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                 const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(bal, absolute: true), bld: true, c: col),
                 SizedBox(height: s.gapSm),
                 Row(children: [
-                  if (poId != null) ...[
-                    IconButton(
-                      tooltip: attCount > 0 ? 'PO Docs ($attCount)' : 'Attach / View PO Docs',
-                      onPressed: () async {
-                        await AttachmentSheet.show(context, entityType: 'purchase_order', entityId: poId, title: 'PO Docs — $poLabel');
-                        _load();
-                      },
-                      icon: Badge(
-                        isLabelVisible: attCount > 0,
-                        label: Text('$attCount', style: const TextStyle(fontSize: 10)),
-                        child: Icon(Icons.attach_file, size: 20, color: attCount > 0 ? Colors.teal : Theme.of(context).iconTheme.color),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
                   Expanded(child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settlePO(g))),
                 ]),
               ]),
@@ -17330,11 +12573,88 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
           final orderAttCount = g.orderId != null ? (_docAttachmentCounts[g.orderId!] ?? 0) : 0;
           final orderLabel = g.orderId != null ? (g.invoiceNumber.isNotEmpty ? g.invoiceNumber : (g.proformaNumber.isNotEmpty ? g.proformaNumber : 'ORD-${g.orderId}')) : '';
           final preDiscBilled = g.isCancelled ? 0.0 : (g.grandTotal + g.discount);
+          final hasPhone = g.phone.trim().isNotEmpty || g.phone2.trim().isNotEmpty;
+          final useFinalPdf = g.invoiceNumber.isNotEmpty || g.isFullyReturned;
+          final arPdfLabel = useFinalPdf ? 'Invoice PDF' : (g.isSale ? 'Sales Order PDF' : 'Proforma PDF');
           return AppUI.accentCard(
             context,
             accentColor: g.isCancelled ? Colors.redAccent : (isRef ? Colors.orange : null),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(g.contractor, style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)), if (g.orderId != null) Text(g.customerRefNo.isNotEmpty ? '$orderLabel • PO: ${g.customerRefNo}' : orderLabel, style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500))]),
+              Row(children: [
+                Expanded(child: Text(g.contractor, style: TextStyle(fontWeight: FontWeight.w700, fontSize: s.isCompact ? 14.5 : 15.5), overflow: TextOverflow.ellipsis)),
+                if (g.orderId != null) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    flex: 0,
+                    child: Wrap(
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        AppUI.copyableInline(
+                          context,
+                          text: orderLabel,
+                          copyValue: orderLabel,
+                          copyLabel: 'Document No.',
+                          style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                        if (g.customerRefNo.isNotEmpty)
+                          AppUI.copyableInline(
+                            context,
+                            text: '• PO: ${g.customerRefNo}',
+                            copyValue: g.customerRefNo,
+                            copyLabel: 'Customer PO',
+                            style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: PopupMenuButton<String>(
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.more_vert, size: 18),
+                    tooltip: 'Options',
+                    onSelected: (v) async {
+                      if (v == 'pdf' && g.orderId != null) {
+                        await AppUI.openPdfDocument(
+                          context,
+                          buildPdf: (size) => useFinalPdf
+                              ? DatabaseHelper.generatePdfFinalInvoiceForOrder(g.orderId!, pageSize: size)
+                              : DatabaseHelper.generatePdfProformaForOrder(g.orderId!, pageSize: size),
+                          previewTitle: useFinalPdf ? 'Invoice Preview ($orderLabel)' : 'Proforma Preview ($orderLabel)',
+                          shareFilename: useFinalPdf ? 'final_invoice_order_${g.orderId}.pdf' : 'proforma_order_${g.orderId}.pdf',
+                          loadingMessage: 'Generating PDF...',
+                        );
+                      } else if (v == 'call') {
+                        await AppUI.callParty(context, phone1: g.phone, phone2: g.phone2, partyName: g.contractor);
+                      } else if (v == 'attachments' && g.orderId != null) {
+                        await AttachmentSheet.show(context, entityType: 'order', entityId: g.orderId!, title: 'Attachments — $orderLabel');
+                        if (mounted) _load();
+                      } else if (v == 'profile') {
+                        await AppUI.openPartyProfile(
+                          context,
+                          partyType: 'Customer',
+                          partyId: g.customerId,
+                          partyName: g.contractor,
+                          onReturn: _load,
+                        );
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (g.orderId != null)
+                        PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 17, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(arPdfLabel, style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
+                      if (g.orderId != null)
+                        PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 17, color: orderAttCount > 0 ? Colors.teal : Colors.blueGrey), const SizedBox(width: 8), Text(orderAttCount > 0 ? 'Order Docs ($orderAttCount)' : 'Attach / View Order Docs')])),
+                      if (hasPhone)
+                        const PopupMenuItem(value: 'call', child: Row(children: [Icon(Icons.phone_outlined, size: 17, color: Colors.green), SizedBox(width: 8), Text('Call', style: TextStyle(color: Colors.green))])),
+                      if (g.contractor.trim().isNotEmpty)
+                        PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.person_outline, size: 17, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text('Customer Profile', style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
+                    ],
+                  ),
+                ),
+              ]),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 Text('${g.isSale ? 'Sale Date' : 'Out'}: ${DatabaseHelper.formatDateString(g.checkoutDate)}', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12)),
                 Row(mainAxisSize: MainAxisSize.min, children: [
@@ -17351,21 +12671,6 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
               const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(g.balance, absolute: true), bld: true, c: col),
               SizedBox(height: s.gapSm),
               Row(children: [
-                if (g.orderId != null) ...[
-                  IconButton(
-                    tooltip: orderAttCount > 0 ? 'Order Docs ($orderAttCount)' : 'Attach / View Order Docs',
-                    onPressed: () async {
-                      await AttachmentSheet.show(context, entityType: 'order', entityId: g.orderId!, title: 'Attachments — $orderLabel');
-                      _load();
-                    },
-                    icon: Badge(
-                      isLabelVisible: orderAttCount > 0,
-                      label: Text('$orderAttCount', style: const TextStyle(fontSize: 10)),
-                      child: Icon(Icons.attach_file, size: 20, color: orderAttCount > 0 ? Colors.teal : Theme.of(context).iconTheme.color),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
                 Expanded(child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund/Discount' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settleGroup(g))),
               ]),
             ]),
@@ -17389,7 +12694,8 @@ class PaymentHistoryScreen extends StatefulWidget {
   final int? initialOrderId, initialFallbackRentalId; final String? initialDisplayDocNumber; final bool isTab;
   final String ledgerType;
   final VoidCallback? onPaymentMutated;
-  const PaymentHistoryScreen({super.key, this.initialOrderId, this.initialFallbackRentalId, this.initialDisplayDocNumber, this.isTab = false, this.ledgerType = 'Customer Ledger (A/R)', this.onPaymentMutated});
+  @visibleForTesting final List<Map<String, dynamic>>? debugTestRows;
+  const PaymentHistoryScreen({super.key, this.initialOrderId, this.initialFallbackRentalId, this.initialDisplayDocNumber, this.isTab = false, this.ledgerType = 'Customer Ledger (A/R)', this.onPaymentMutated, this.debugTestRows});
   @override State<PaymentHistoryScreen> createState() => _PaymentHistoryScreenState();
 }
 
@@ -17398,9 +12704,33 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0, _totalDiscounts = 0.0, _totalRoundOff = 0.0;
   Map<int, int> _paymentAttCounts = {};
   Map<int, int> _parentDocAttCounts = {};
+  final Set<String> _expandedBatches = {};
   late final int? _scopedOrderId, _scopedFallbackRentalId; late final String? _displayDocNumber;
 
-  @override void initState() { super.initState(); _scopedOrderId = widget.initialOrderId; _scopedFallbackRentalId = widget.initialFallbackRentalId; _displayDocNumber = widget.initialDisplayDocNumber; _load(); }
+  @override void initState() {
+    super.initState();
+    _scopedOrderId = widget.initialOrderId;
+    _scopedFallbackRentalId = widget.initialFallbackRentalId;
+    _displayDocNumber = widget.initialDisplayDocNumber;
+    if (widget.debugTestRows != null) {
+      _rows = List<Map<String, dynamic>>.from(widget.debugTestRows!);
+      for (final r in _rows) {
+        final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
+        final d = (r['discount'] as num?)?.toDouble() ?? 0.0;
+        final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
+        if (widget.ledgerType == 'Vendor Ledger (A/P)') {
+          if (a >= 0) { _totalRefunds += a; } else { _totalPayments += a.abs(); }
+        } else {
+          if (a >= 0) { _totalPayments += a; } else { _totalRefunds += a.abs(); }
+        }
+        if (d > 0) _totalDiscounts += d;
+        _totalRoundOff += ro;
+      }
+      _loading = false;
+    } else {
+      _load();
+    }
+  }
   @override void dispose() { _debounce?.cancel(); _searchCtrl.dispose(); super.dispose(); }
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
@@ -17432,7 +12762,10 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       });
     } else {
       // Fetch directly from the dedicated Vendor Payment Logs table
-      final vendorLogs = await DatabaseHelper.getVendorPaymentHistory(poNumber: _displayDocNumber, poId: _scopedOrderId);
+      final vendorLogs = await DatabaseHelper.getVendorPaymentHistory(
+        poNumber: _scopedOrderId == null ? _displayDocNumber : null,
+        poId: _scopedOrderId,
+      );
       final payAtt = await DatabaseHelper.getAttachmentCountsByEntity('vendor_payment_log');
       final poAtt = await DatabaseHelper.getAttachmentCountsByEntity('purchase_order');
       List<Map<String, dynamic>> apLogs = [];
@@ -17479,6 +12812,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           'proformaNumber': poNum,
           'billNumber': billNum,
           'isCancelled': v['isCancelled'] as int? ?? 0,
+          'isReceived': v['isReceived'] as int? ?? 1,
+          'orderType': v['orderType'] as String? ?? 'purchase',
           'firstLogId': v['firstLogId'],
           'batchId': batchId,
           'referenceNo': referenceNo,
@@ -17566,10 +12901,451 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   String _fmtTm(String p, String f) { final raw = p.trim().isNotEmpty ? p.trim() : f.trim(); return raw.isEmpty ? '' : (DateTime.tryParse(raw) != null ? formatTimeByPreference(DateTime.parse(raw)) : ''); }
   String _fmtDt(String p, String f) { final raw = p.trim().isNotEmpty ? p.trim() : f.trim(); return raw.isEmpty ? '-' : (DateTime.tryParse(raw) != null ? DatabaseHelper.formatDateFromDt(DateTime.parse(raw)) : DatabaseHelper.formatDateString(raw)); }
 
-  @override Widget build(BuildContext context) {
+  String _historyDocLabel(Map<String, dynamic> r, bool isVendor, {bool includeBillSuffix = false}) {
+    final oId = r['orderId'] as int?;
+    final fId = r['fallbackRentalId'] as int?;
+    final poId = r['poId'] as int?;
+    final inv = (r['invoiceNumber'] as String? ?? '').trim();
+    final prf = (r['proformaNumber'] as String? ?? '').trim();
+    final billNum = (r['billNumber'] as String? ?? '').trim();
+    if (isVendor) {
+      final base = prf.isNotEmpty ? prf : (poId != null ? 'PO #$poId' : 'PO');
+      if (includeBillSuffix && billNum.isNotEmpty && billNum != base) return '$base ($billNum)';
+      return base;
+    }
+    if (oId != null) return inv.isNotEmpty ? inv : (prf.isNotEmpty ? prf : 'Invoice #$oId');
+    return fId != null ? 'Record #$fId' : 'Record';
+  }
+
+  Widget _buildSingleHistoryCard(BuildContext context, Map<String, dynamic> r, {required bool isVendor}) {
     final s = AppProvider.of(context);
     final cs = Theme.of(context).colorScheme;
+    final int logId = r['id'] as int;
+    final amt = (r['amount'] as num?)?.toDouble() ?? 0.0, disc = (r['discount'] as num?)?.toDouble() ?? 0.0, ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
+    final isRef = amt < 0, isDiscOnly = amt.abs() <= 0.0001 && disc > 0.0001;
+    final cust = (r['customerName'] as String? ?? '').trim(), mth = (r['method'] as String? ?? '').trim(), oId = r['orderId'] as int?, inv = r['invoiceNumber'] as String? ?? '', prf = r['proformaNumber'] as String? ?? '';
+    final billNum = (r['billNumber'] as String? ?? '').trim();
+    final custRef = (r['customerRefNo'] as String? ?? '').trim();
+    final batchId = (r['batchId'] as String? ?? '').trim();
+    final refNo = (r['referenceNo'] as String? ?? '').trim();
+    final ref = _historyDocLabel(r, isVendor);
+    final tm = _fmtTm(r['paidAt'] ?? '', r['baseDate'] ?? ''), dt = _fmtDt(r['paidAt'] ?? '', r['baseDate'] ?? ''), isCan = (r['isCancelled'] as int? ?? 0) == 1;
+    final col = isDiscOnly ? Colors.teal : (isVendor ? (isRef ? Colors.green : Colors.redAccent) : (isRef ? Colors.orange : Colors.green));
+    final pDate = (r['paidAt'] as String? ?? '').split('T')[0];
+    final cDate = (r['baseDate'] as String? ?? '').split('T')[0];
+    final isAdv = !isRef && !isDiscOnly && (r['id'] == r['firstLogId']) && (pDate == cDate);
+    final int attCount = _paymentAttCounts[logId] ?? 0;
+    final int? parentId = isVendor ? (r['poId'] as int?) : oId;
+    final int parentAttCount = parentId != null ? (_parentDocAttCounts[parentId] ?? 0) : 0;
+    final bool isPoReceived = (r['isReceived'] as int? ?? 1) == 1;
+    final bool isVendorRental = (r['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
+    final bool canOpenPdf = parentId != null && (isVendor || oId != null);
+    final String pdfMenuLabel = isVendor
+        ? (isVendorRental ? (isPoReceived ? 'Rental Bill PDF' : 'Hire-In PDF') : (isPoReceived ? 'Vendor Bill PDF' : 'PO PDF'))
+        : (inv.isNotEmpty ? 'Invoice PDF' : 'Proforma PDF');
+    final String dateTail = s.showPaymentHistoryTime && tm.isNotEmpty ? '$dt  |  $tm' : dt;
+
+    final String secondaryDocRef = isVendor ? billNum : custRef;
+    final String secondaryDocPrefix = isVendor ? 'Bill' : 'PO';
+    final String secondaryDocCopyLabel = isVendor ? 'Vendor Bill No.' : 'Customer PO';
+    final Color? bodySmallColor = Theme.of(context).textTheme.bodySmall?.color;
+    final Widget docRefWrap = Wrap(
+      spacing: 6,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        AppUI.copyableInline(
+          context,
+          text: ref,
+          copyValue: (oId != null || isVendor) ? ref : '',
+          copyLabel: 'Document No.',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: bodySmallColor),
+        ),
+        if (secondaryDocRef.isNotEmpty) ...[
+          Text('|', style: TextStyle(fontSize: 13, color: bodySmallColor)),
+          AppUI.copyableInline(
+            context,
+            text: '$secondaryDocPrefix: $secondaryDocRef',
+            copyValue: secondaryDocRef,
+            copyLabel: secondaryDocCopyLabel,
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: bodySmallColor),
+          ),
+        ],
+      ],
+    );
+
+    return AppUI.accentCard(
+      context,
+      accentColor: isCan ? Colors.redAccent : (batchId.isNotEmpty ? cs.primary : null),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isDiscOnly ? Icons.discount_outlined : (isVendor ? (isRef ? Icons.undo : Icons.payment) : (isRef ? Icons.undo : Icons.payments)), color: col, size: 14.5)), const SizedBox(width: 6),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(cust.isEmpty ? 'Unknown' : cust, style: const TextStyle(fontWeight: FontWeight.w700)),
+            if (secondaryDocRef.isNotEmpty) ...[
+              docRefWrap,
+              const SizedBox(height: 1),
+              Text(dateTail, style: TextStyle(fontSize: 13, color: bodySmallColor)),
+            ] else
+              Wrap(
+                spacing: 8,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  docRefWrap,
+                  Text(dateTail, style: TextStyle(fontSize: 13, color: bodySmallColor)),
+                ],
+              ),
+          ])),
+          const SizedBox(width: 8),
+          Text(isDiscOnly ? 'Disc ${formatMoney(disc)}' : '${isVendor ? (isRef ? '+' : '-') : (isRef ? '-' : '+')}${formatMoney(amt, absolute: true)}', style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col)),
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: PopupMenuButton<String>(
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.more_vert, size: 18),
+              tooltip: 'Options',
+              onSelected: (v) async {
+                if (v == 'pdf' && parentId != null) {
+                  if (isVendor) {
+                    final docLabel = billNum.isNotEmpty ? billNum : (prf.isNotEmpty ? prf : 'PO-$parentId');
+                    await AppUI.openPdfDocument(
+                      context,
+                      buildPdf: (size) => DatabaseHelper.generatePdfPurchaseOrder(parentId, isVendorBill: isPoReceived, pageSize: size),
+                      previewTitle: isVendorRental
+                          ? (isPoReceived ? 'Vendor Rental Bill Preview' : 'Hire-In Order Preview')
+                          : (isPoReceived ? 'Vendor Bill Preview' : 'Purchase Order Preview'),
+                      shareFilename: isVendorRental
+                          ? (isPoReceived ? 'vendor_rental_bill_$docLabel.pdf' : 'hire_in_$docLabel.pdf')
+                          : (isPoReceived ? 'vendor_bill_$docLabel.pdf' : 'purchase_order_$docLabel.pdf'),
+                      loadingMessage: 'Generating PDF...',
+                    );
+                  } else if (oId != null) {
+                    await AppUI.openPdfDocument(
+                      context,
+                      buildPdf: (size) => inv.isNotEmpty
+                          ? DatabaseHelper.generatePdfFinalInvoiceForOrder(oId, pageSize: size)
+                          : DatabaseHelper.generatePdfProformaForOrder(oId, pageSize: size),
+                      previewTitle: inv.isNotEmpty ? 'Invoice Preview ($ref)' : 'Proforma Preview ($ref)',
+                      shareFilename: inv.isNotEmpty ? 'final_invoice_order_$oId.pdf' : 'proforma_order_$oId.pdf',
+                      loadingMessage: 'Generating PDF...',
+                    );
+                  }
+                }
+                if (v == 'attachments') _openPaymentAttachments(logId, ref, cust);
+                if (v == 'parent_attachments' && parentId != null) _openParentDocAttachments(parentId, ref);
+                if (v == 'reverse') _reverseLog(r);
+                if (v == 'reverse_batch') _reverseLog(r, wholeBatch: true);
+              },
+              itemBuilder: (_) => [
+                if (canOpenPdf)
+                  PopupMenuItem(value: 'pdf', child: Row(children: [Icon(Icons.picture_as_pdf_outlined, size: 17, color: cs.primary), const SizedBox(width: 8), Text(pdfMenuLabel, style: TextStyle(color: cs.primary))])),
+                PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 17, color: Colors.teal), const SizedBox(width: 8), Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attach Proof')])),
+                if (parentId != null)
+                  PopupMenuItem(value: 'parent_attachments', child: Row(children: [const Icon(Icons.folder_open_outlined, size: 17, color: Colors.blueGrey), const SizedBox(width: 8), Text('${isVendor ? 'PO' : 'Order'} Docs${parentAttCount > 0 ? ' ($parentAttCount)' : ''}')])),
+                const PopupMenuItem(value: 'reverse', child: Row(children: [Icon(Icons.undo, size: 17, color: Colors.redAccent), SizedBox(width: 8), Text('Reverse Entry', style: TextStyle(color: Colors.redAccent))])),
+                if (batchId.isNotEmpty)
+                  PopupMenuItem(value: 'reverse_batch', child: Row(children: [const Icon(Icons.layers_clear_outlined, size: 17, color: Colors.red), const SizedBox(width: 8), Text('Reverse Batch ($batchId)', style: const TextStyle(color: Colors.red))])),
+              ],
+            ),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          AppUI.tag(
+            isDiscOnly
+                ? (isVendor ? 'Vendor Discount' : 'Discount')
+                : (isVendor ? (isRef ? 'Vendor Refund' : (isAdv ? 'Adv/Security' : 'Vendor Payment')) : (isRef ? 'Refund' : (isAdv ? 'Adv/Security' : 'Payment'))),
+            col,
+          ),
+          if (!isDiscOnly || mth.isNotEmpty)
+            AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
+          if (!isDiscOnly && disc > 0.0001)
+            AppUI.tag('Disc: ${formatMoney(disc)}', Colors.teal),
+          if (ro < -0.005)
+            AppUI.tag('Underpayment: -${formatMoney(-ro)}', Colors.orange),
+          if (ro > 0.005)
+            AppUI.tag('Overpayment: +${formatMoney(ro)}', Colors.teal),
+          if (batchId.isNotEmpty) AppUI.copyableTag(context, 'Batch: $batchId', cs.primary, copyValue: batchId, copyLabel: 'Batch ID'),
+          if (refNo.isNotEmpty) AppUI.copyableTag(context, 'Ref: $refNo', Colors.indigoAccent, copyValue: refNo, copyLabel: 'Reference No.'),
+          if (attCount > 0)
+            GestureDetector(
+              onTap: () => _openPaymentAttachments(logId, ref, cust),
+              child: AppUI.tag('Proof: $attCount', Colors.teal),
+            ),
+          if (isAdv && parentId != null && parentAttCount > 0)
+            GestureDetector(
+              onTap: () => _openParentDocAttachments(parentId, ref),
+              child: AppUI.tag('${isVendor ? 'PO' : 'Order'} Docs: $parentAttCount', Colors.cyan),
+            ),
+          if (isCan) AppUI.tag(isVendor ? 'Cancelled PO' : 'Cancelled Invoice', Colors.redAccent),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _buildBatchGroupCard(BuildContext context, List<Map<String, dynamic>> rawGroup, {required bool isVendor}) {
+    final s = AppProvider.of(context);
+    final cs = Theme.of(context).colorScheme;
+    final bodySmallColor = Theme.of(context).textTheme.bodySmall?.color;
+    final sortedGroup = List<Map<String, dynamic>>.from(rawGroup)
+      ..sort((a, b) => ((a['id'] as int?) ?? 0).compareTo((b['id'] as int?) ?? 0));
+    final first = sortedGroup.first;
+    final batchId = (first['batchId'] as String? ?? '').trim();
+    final canExpand = s.expandOrderCardBreakdown;
+    final isExpanded = _expandedBatches.contains(batchId);
+    final showBreakout = !canExpand || isExpanded;
+
+    double sumAmt = 0.0, sumDisc = 0.0, sumRo = 0.0;
+    bool anyCancelled = false;
+    for (final r in sortedGroup) {
+      sumAmt += (r['amount'] as num?)?.toDouble() ?? 0.0;
+      sumDisc += (r['discount'] as num?)?.toDouble() ?? 0.0;
+      sumRo += (r['roundOff'] as num?)?.toDouble() ?? 0.0;
+      if ((r['isCancelled'] as int? ?? 0) == 1) anyCancelled = true;
+    }
+
+    final isRef = sumAmt < 0;
+    final isDiscOnly = sumAmt.abs() <= 0.0001 && sumDisc > 0.0001;
+    final col = isDiscOnly ? Colors.teal : (isVendor ? (isRef ? Colors.green : Colors.redAccent) : (isRef ? Colors.orange : Colors.green));
+    final cust = (first['customerName'] as String? ?? '').trim();
+    final mth = (first['method'] as String? ?? '').trim();
+    final refNo = (first['referenceNo'] as String? ?? '').trim();
+    final tm = _fmtTm(first['paidAt'] ?? '', first['baseDate'] ?? '');
+    final dt = _fmtDt(first['paidAt'] ?? '', first['baseDate'] ?? '');
+    final dateTail = s.showPaymentHistoryTime && tm.isNotEmpty ? '$dt  |  $tm' : dt;
+    final docWord = isVendor ? (sortedGroup.length == 1 ? 'PO' : 'POs') : (sortedGroup.length == 1 ? 'invoice' : 'invoices');
+    final heroAmt = isDiscOnly
+        ? 'Disc ${formatMoney(sumDisc)}'
+        : '${isVendor ? (isRef ? '+' : '-') : (isRef ? '-' : '+')}${formatMoney(sumAmt, absolute: true)}';
+
+    final attLogRow = sortedGroup.firstWhere(
+      (r) => (_paymentAttCounts[r['id'] as int] ?? 0) > 0,
+      orElse: () => first,
+    );
+    final int attLogId = attLogRow['id'] as int;
+    final int attCount = _paymentAttCounts[attLogId] ?? 0;
+
+    final String hintText = sortedGroup.map((r) => _historyDocLabel(r, isVendor, includeBillSuffix: true)).join(', ');
+
+    return AppUI.accentCard(
+      context,
+      accentColor: anyCancelled ? Colors.redAccent : cs.primary,
+      onTap: canExpand
+          ? () => setState(() {
+                if (isExpanded) {
+                  _expandedBatches.remove(batchId);
+                } else {
+                  _expandedBatches.add(batchId);
+                }
+              })
+          : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          CircleAvatar(
+            radius: 13.5,
+            backgroundColor: col.withValues(alpha: 0.15),
+            child: Icon(
+              isDiscOnly ? Icons.discount_outlined : (isVendor ? (isRef ? Icons.undo : Icons.payment) : (isRef ? Icons.undo : Icons.payments)),
+              color: col,
+              size: 14.5,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(cust.isEmpty ? 'Unknown' : cust, style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text(
+                'Bulk ${isVendor ? 'Pay' : 'Payment'} (${sortedGroup.length} $docWord)',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: bodySmallColor),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                dateTail,
+                style: TextStyle(fontSize: 13, color: bodySmallColor),
+              ),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          Text(heroAmt, style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col)),
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: PopupMenuButton<String>(
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.more_vert, size: 18),
+              tooltip: 'Options',
+              onSelected: (v) {
+                if (v == 'attachments') _openPaymentAttachments(attLogId, 'Batch $batchId', cust);
+                if (v == 'reverse_batch') _reverseLog(first, wholeBatch: true);
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'attachments',
+                  child: Row(children: [
+                    const Icon(Icons.attach_file, size: 17, color: Colors.teal),
+                    const SizedBox(width: 8),
+                    Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attach Proof'),
+                  ]),
+                ),
+                PopupMenuItem(
+                  value: 'reverse_batch',
+                  child: Row(children: [
+                    const Icon(Icons.layers_clear_outlined, size: 17, color: Colors.red),
+                    const SizedBox(width: 8),
+                    Text('Reverse Batch ($batchId)', style: const TextStyle(color: Colors.red)),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        ]),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeInOut,
+          alignment: Alignment.topCenter,
+          child: showBreakout
+              ? Padding(
+                  padding: EdgeInsets.only(top: s.isCompact ? 6 : 8),
+                  child: AppUI.finSummaryBox(
+                    context,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'APPLIED ACROSS ${sortedGroup.length} ${isVendor ? 'POS' : 'INVOICES'}',
+                              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 0.4, color: cs.primary),
+                            ),
+                            if (canExpand)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('Tap to hide', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: cs.primary)),
+                                  Icon(Icons.keyboard_arrow_up, size: 15, color: cs.primary),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 6, color: cs.outlineVariant.withValues(alpha: 0.5)),
+                      ...sortedGroup.map((item) {
+                        final rowAmt = (item['amount'] as num?)?.toDouble() ?? 0.0;
+                        final rowDisc = (item['discount'] as num?)?.toDouble() ?? 0.0;
+                        final rowRo = (item['roundOff'] as num?)?.toDouble() ?? 0.0;
+                        final rowCancelled = (item['isCancelled'] as int? ?? 0) == 1;
+                        final rowLabel = _historyDocLabel(item, isVendor, includeBillSuffix: true);
+                        final copyDocNo = _historyDocLabel(item, isVendor);
+                        final rowVal = (rowAmt.abs() <= 0.0001 && rowDisc > 0.0001)
+                            ? 'Disc ${formatMoney(rowDisc)}'
+                            : '${rowAmt < 0 ? '-' : ''}${formatMoney(rowAmt, absolute: true)}';
+                        final extras = <String>[
+                          if (rowAmt.abs() > 0.0001 && rowDisc > 0.0001) 'Disc ${formatMoney(rowDisc)}',
+                          if (rowRo.abs() > 0.005) '${rowRo > 0 ? '+' : '-'}${formatMoney(rowRo, absolute: true)} rnd',
+                          if (rowCancelled) 'Cancelled',
+                        ];
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 5,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    AppUI.copyableInline(
+                                      context,
+                                      text: rowLabel,
+                                      copyValue: copyDocNo,
+                                      copyLabel: 'Document No.',
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                    if (extras.isNotEmpty)
+                                      Text(
+                                        '(${extras.join(', ')})',
+                                        style: TextStyle(fontSize: 10.5, color: rowCancelled ? Colors.redAccent : bodySmallColor),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(rowVal, style: kTabularStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                )
+              : Padding(
+                  padding: EdgeInsets.only(top: s.isCompact ? 6 : 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          hintText,
+                          style: kTabularStyle.copyWith(fontSize: 11.5, color: bodySmallColor),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text('Breakout', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: cs.primary)),
+                      Icon(Icons.keyboard_arrow_down, size: 16, color: cs.primary),
+                    ],
+                  ),
+                ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          AppUI.tag(
+            isDiscOnly
+                ? (isVendor ? 'Vendor Discount' : 'Discount')
+                : (isVendor ? (isRef ? 'Bulk Vendor Refund' : 'Bulk Vendor Pay') : (isRef ? 'Bulk Refund' : 'Bulk Payment')),
+            col,
+          ),
+          if (!isDiscOnly || mth.isNotEmpty)
+            AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
+          if (!isDiscOnly && sumDisc > 0.0001)
+            AppUI.tag('Disc: ${formatMoney(sumDisc)}', Colors.teal),
+          if (sumRo < -0.005)
+            AppUI.tag('Underpayment: -${formatMoney(-sumRo)}', Colors.orange),
+          if (sumRo > 0.005)
+            AppUI.tag('Overpayment: +${formatMoney(sumRo)}', Colors.teal),
+          AppUI.copyableTag(context, 'Batch: $batchId', cs.primary, copyValue: batchId, copyLabel: 'Batch ID'),
+          if (refNo.isNotEmpty) AppUI.copyableTag(context, 'Ref: $refNo', Colors.indigoAccent, copyValue: refNo, copyLabel: 'Reference No.'),
+          if (attCount > 0)
+            GestureDetector(
+              onTap: () => _openPaymentAttachments(attLogId, 'Batch $batchId', cust),
+              child: AppUI.tag('Proof: $attCount', Colors.teal),
+            ),
+          if (anyCancelled) AppUI.tag(isVendor ? 'Cancelled PO' : 'Cancelled Invoice', Colors.redAccent),
+        ]),
+      ]),
+    );
+  }
+
+  @override Widget build(BuildContext context) {
+    final s = AppProvider.of(context);
     final isVendor = widget.ledgerType == 'Vendor Ledger (A/P)';
+    final List<List<Map<String, dynamic>>> groupedRows = [];
+    final Map<String, int> batchGroupIndex = {};
+    for (final r in _rows) {
+      final bId = (r['batchId'] as String? ?? '').trim();
+      if (bId.isNotEmpty) {
+        final idx = batchGroupIndex[bId];
+        if (idx != null) {
+          groupedRows[idx].add(r);
+          continue;
+        }
+        batchGroupIndex[bId] = groupedRows.length;
+      }
+      groupedRows.add([r]);
+    }
     return Scaffold(
       appBar: widget.isTab ? null : AppBar(title: const Text('Payment History')),
       body: Column(children: [
@@ -17589,7 +13365,10 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Payments Sent' : 'Total Payments', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalRefunds : _totalPayments), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.redAccent : Colors.green, fontSize: s.isCompact ? 15 : 16))])),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Refunds Rcvd' : 'Total Refunds', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalPayments : _totalRefunds), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.green : Colors.orange, fontSize: s.isCompact ? 15 : 16))])),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text('${_rows.length} txn', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+              Text(
+                groupedRows.length < _rows.length ? '${groupedRows.length} entries • ${_rows.length} txn' : '${_rows.length} txn',
+                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
+              ),
               if (_totalDiscounts > 0.005)
                 Text('Disc: ${formatMoney(_totalDiscounts)}', style: kTabularStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.teal)),
               if (_totalRoundOff.abs() > 0.005)
@@ -17599,93 +13378,9 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                 ),
             ]),
           ]))),
-          ..._rows.map((r) {
-            final int logId = r['id'] as int;
-            final amt = (r['amount'] as num?)?.toDouble() ?? 0.0, disc = (r['discount'] as num?)?.toDouble() ?? 0.0, ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
-            final isRef = amt < 0, isDiscOnly = amt.abs() <= 0.0001 && disc > 0.0001;
-            final cust = (r['customerName'] as String? ?? '').trim(), mth = (r['method'] as String? ?? '').trim(), oId = r['orderId'] as int?, fId = r['fallbackRentalId'] as int?, inv = r['invoiceNumber'] as String? ?? '', prf = r['proformaNumber'] as String? ?? '';
-            final billNum = (r['billNumber'] as String? ?? '').trim();
-            final custRef = (r['customerRefNo'] as String? ?? '').trim();
-            final batchId = (r['batchId'] as String? ?? '').trim();
-            final refNo = (r['referenceNo'] as String? ?? '').trim();
-            final ref = isVendor ? prf : (oId != null ? (inv.isNotEmpty ? inv : (prf.isNotEmpty ? prf : 'Invoice #$oId')) : (fId != null ? 'Record #$fId' : 'Record'));
-            final tm = _fmtTm(r['paidAt'] ?? '', r['baseDate'] ?? ''), dt = _fmtDt(r['paidAt'] ?? '', r['baseDate'] ?? ''), isCan = (r['isCancelled'] as int? ?? 0) == 1;
-            final col = isDiscOnly ? Colors.teal : (isVendor ? (isRef ? Colors.green : Colors.redAccent) : (isRef ? Colors.orange : Colors.green));
-            final pDate = (r['paidAt'] as String? ?? '').split('T')[0];
-            final cDate = (r['baseDate'] as String? ?? '').split('T')[0];
-            final isAdv = !isRef && !isDiscOnly && (r['id'] == r['firstLogId']) && (pDate == cDate);
-            final int attCount = _paymentAttCounts[logId] ?? 0;
-            final int? parentId = isVendor ? (r['poId'] as int?) : oId;
-            final int parentAttCount = parentId != null ? (_parentDocAttCounts[parentId] ?? 0) : 0;
-
-            return AppUI.accentCard(
-              context,
-              accentColor: isCan ? Colors.redAccent : (batchId.isNotEmpty ? cs.primary : null),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isDiscOnly ? Icons.discount_outlined : (isVendor ? (isRef ? Icons.undo : Icons.payment) : (isRef ? Icons.undo : Icons.payments)), color: col, size: 14.5)), const SizedBox(width: 6),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(cust.isEmpty ? 'Unknown' : cust, style: const TextStyle(fontWeight: FontWeight.w700)), Text(s.showPaymentHistoryTime && tm.isNotEmpty ? '$ref  |  $dt  |  $tm' : '$ref  |  $dt', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color))])),
-                  const SizedBox(width: 8),
-                  Text(isDiscOnly ? 'Disc ${formatMoney(disc)}' : '${isVendor ? (isRef ? '+' : '-') : (isRef ? '-' : '+')}${formatMoney(amt, absolute: true)}', style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col)),
-                  SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: PopupMenuButton<String>(
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(Icons.more_vert, size: 18),
-                      tooltip: 'Options',
-                      onSelected: (v) {
-                        if (v == 'attachments') _openPaymentAttachments(logId, ref, cust);
-                        if (v == 'parent_attachments' && parentId != null) _openParentDocAttachments(parentId, ref);
-                        if (v == 'reverse') _reverseLog(r);
-                        if (v == 'reverse_batch') _reverseLog(r, wholeBatch: true);
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(value: 'attachments', child: Row(children: [const Icon(Icons.attach_file, size: 17, color: Colors.teal), const SizedBox(width: 8), Text(attCount > 0 ? 'Attachments ($attCount)' : 'Attach Proof')])),
-                        if (parentId != null)
-                          PopupMenuItem(value: 'parent_attachments', child: Row(children: [const Icon(Icons.folder_open_outlined, size: 17, color: Colors.blueGrey), const SizedBox(width: 8), Text('${isVendor ? 'PO' : 'Order'} Docs${parentAttCount > 0 ? ' ($parentAttCount)' : ''}')])),
-                        const PopupMenuItem(value: 'reverse', child: Row(children: [Icon(Icons.undo, size: 17, color: Colors.redAccent), SizedBox(width: 8), Text('Reverse Entry', style: TextStyle(color: Colors.redAccent))])),
-                        if (batchId.isNotEmpty)
-                          PopupMenuItem(value: 'reverse_batch', child: Row(children: [const Icon(Icons.layers_clear_outlined, size: 17, color: Colors.red), const SizedBox(width: 8), Text('Reverse Batch ($batchId)', style: const TextStyle(color: Colors.red))])),
-                      ],
-                    ),
-                  ),
-                ]),
-                const SizedBox(height: 8),
-                Wrap(spacing: 6, runSpacing: 6, children: [
-                  AppUI.tag(
-                    isDiscOnly
-                        ? (isVendor ? 'Vendor Discount' : 'Discount')
-                        : (isVendor ? (isRef ? 'Vendor Refund' : (isAdv ? 'Adv/Security' : 'Vendor Payment')) : (isRef ? 'Refund' : (isAdv ? 'Adv/Security' : 'Payment'))),
-                    col,
-                  ),
-                  if (!isDiscOnly || mth.isNotEmpty)
-                    AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
-                  if (!isDiscOnly && disc > 0.0001)
-                    AppUI.tag('Disc: ${formatMoney(disc)}', Colors.teal),
-                  if (ro < -0.005)
-                    AppUI.tag('Underpayment: -${formatMoney(-ro)}', Colors.orange),
-                  if (ro > 0.005)
-                    AppUI.tag('Overpayment: +${formatMoney(ro)}', Colors.teal),
-                  if (isVendor && billNum.isNotEmpty) AppUI.tag('Vendor Bill: $billNum', Colors.blueGrey),
-                  if (!isVendor && custRef.isNotEmpty) AppUI.tag('Cust PO: $custRef', Colors.blueGrey),
-                  if (batchId.isNotEmpty) AppUI.tag('Batch: $batchId', cs.primary),
-                  if (refNo.isNotEmpty) AppUI.tag('Ref: $refNo', Colors.indigoAccent),
-                  if (attCount > 0)
-                    GestureDetector(
-                      onTap: () => _openPaymentAttachments(logId, ref, cust),
-                      child: AppUI.tag('Proof: $attCount', Colors.teal),
-                    ),
-                  if (isAdv && parentId != null && parentAttCount > 0)
-                    GestureDetector(
-                      onTap: () => _openParentDocAttachments(parentId, ref),
-                      child: AppUI.tag('${isVendor ? 'PO' : 'Order'} Docs: $parentAttCount', Colors.cyan),
-                    ),
-                  if (isCan) AppUI.tag(isVendor ? 'Cancelled PO' : 'Cancelled Invoice', Colors.redAccent),
-                ]),
-              ]),
-            );
-          }),
+          ...groupedRows.map((group) => group.length > 1
+              ? _buildBatchGroupCard(context, group, isVendor: isVendor)
+              : _buildSingleHistoryCard(context, group.first, isVendor: isVendor)),
         ]))),
       ]),
     );
@@ -19152,9 +14847,16 @@ enum DocumentListKind { proforma, finalInvoice, purchaseOrder, vendorBill }
 
 class _DocEntry {
   final int id;
+  final int? partyId;
+  final String partyType;
   final String partyName;
   final String docNumber;
   final String refNumber;
+  final String copyRefValue;
+  final String copyRefLabel;
+  final String ledgerType;
+  final String ledgerDocNumber;
+  final int ledgerTabIndex;
   final String dateText;
   final String amountText;
   final Color? statusColor;
@@ -19169,9 +14871,16 @@ class _DocEntry {
 
   const _DocEntry({
     required this.id,
+    this.partyId,
+    required this.partyType,
     required this.partyName,
     required this.docNumber,
     this.refNumber = '',
+    this.copyRefValue = '',
+    this.copyRefLabel = 'Reference',
+    required this.ledgerType,
+    required this.ledgerDocNumber,
+    this.ledgerTabIndex = 0,
     required this.dateText,
     required this.amountText,
     this.statusColor,
@@ -19317,11 +15026,19 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
             if (isSaleOrder) 'Sales Order',
             if (custRef.isNotEmpty) 'PO: $custRef',
           ].join(' • ');
+          final hasOpenDue = group != null && ((group.isFullyReturned && !group.isSettled && group.balance.abs() > 0.01) || (group.isCancelled && group.balance < -0.01));
           entries.add(_DocEntry(
             id: orderId,
+            partyId: (o['customerId'] as int?) ?? group?.customerId,
+            partyType: 'Customer',
             partyName: name,
             docNumber: docNum,
             refNumber: refText,
+            copyRefValue: custRef,
+            copyRefLabel: 'Customer PO',
+            ledgerType: 'Customer Ledger (A/R)',
+            ledgerDocNumber: docNum,
+            ledgerTabIndex: hasOpenDue ? 0 : 1,
             dateText: 'Order Date: ${DatabaseHelper.formatDateString(o['createdDate'] as String? ?? '')}',
             amountText: '${isSaleOrder ? 'Order Total' : 'Est. Total'}: ${formatMoney(estTotal, decimals: 0)}',
             isCancelled: isCancelled,
@@ -19369,11 +15086,25 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
             if (!g.isSale && g.proformaNumber.isNotEmpty) g.proformaNumber,
             if (g.customerRefNo.isNotEmpty) 'PO: ${g.customerRefNo}',
           ].join(' • ');
+          final copyRefVal = (!g.isSale && g.proformaNumber.isNotEmpty)
+              ? g.proformaNumber
+              : g.customerRefNo;
+          final copyRefLbl = (!g.isSale && g.proformaNumber.isNotEmpty)
+              ? 'Proforma No.'
+              : 'Customer PO';
+          final hasOpenDue = !g.isSettled && (g.isCancelled ? balance < -0.01 : balance.abs() > 0.01);
           entries.add(_DocEntry(
             id: orderId,
+            partyId: g.customerId,
+            partyType: 'Customer',
             partyName: name,
             docNumber: docNum,
             refNumber: invRefs,
+            copyRefValue: copyRefVal,
+            copyRefLabel: copyRefLbl,
+            ledgerType: 'Customer Ledger (A/R)',
+            ledgerDocNumber: docNum,
+            ledgerTabIndex: hasOpenDue ? 0 : 1,
             dateText: g.isSale
                 ? 'Sale Date: ${DatabaseHelper.formatDateString(g.checkoutDate)}'
                 : 'Out: ${DatabaseHelper.formatDateString(g.checkoutDate)}  |  In: ${_lastReturnDate(g)}',
@@ -19459,12 +15190,20 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
           final rawDate = isVendorBill && (po['receivedDate'] as String? ?? '').isNotEmpty
               ? po['receivedDate'] as String
               : po['orderDate'] as String?;
+          final hasOpenDue = isCancelled ? bal < -0.01 : (isVendorBill && bal.abs() > 0.01);
 
           entries.add(_DocEntry(
             id: poId,
+            partyId: po['supplierId'] as int?,
+            partyType: 'Supplier',
             partyName: name,
             docNumber: docNum,
             refNumber: refNum,
+            copyRefValue: baseRef,
+            copyRefLabel: 'PO No.',
+            ledgerType: 'Vendor Ledger (A/P)',
+            ledgerDocNumber: poNum.isNotEmpty ? poNum : docNum,
+            ledgerTabIndex: hasOpenDue ? 0 : 1,
             dateText: isVendorBill
                 ? '${isVendorRental ? 'Returned' : 'Date'}: ${DatabaseHelper.formatDateString(rawDate)}'
                 : '${isVendorRental ? 'Hire Start' : 'Order Date'}: ${DatabaseHelper.formatDateString(rawDate)}',
@@ -19543,12 +15282,15 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
                               partyName: e.partyName,
                               docNumber: e.docNumber,
                               refNumber: e.refNumber,
+                              copyRefValue: e.copyRefValue,
+                              copyRefLabel: e.copyRefLabel,
                               dateText: e.dateText,
                               amountText: e.amountText,
                               amountColor: e.statusColor,
                               statusColor: e.statusColor,
                               isCancelled: e.isCancelled,
                               attachmentCount: e.attachmentCount,
+                              partyType: e.partyType,
                               onPdf: () => AppUI.openPdfDocument(
                                 context,
                                 buildPdf: e.buildPdf,
@@ -19568,6 +15310,27 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
                                 await AttachmentSheet.show(context, entityType: e.entityType, entityId: e.id, title: 'Attachments - ${e.docNumber}');
                                 _load();
                               },
+                              onOpenLedger: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => PaymentLedgerScreen(
+                                      initialLedgerType: e.ledgerType,
+                                      initialOrderId: e.id,
+                                      initialDisplayDocNumber: e.ledgerDocNumber,
+                                      initialTabIndex: e.ledgerTabIndex,
+                                    ),
+                                  ),
+                                );
+                                if (mounted) _load();
+                              },
+                              onOpenParty: () => AppUI.openPartyProfile(
+                                context,
+                                partyType: e.partyType,
+                                partyId: e.partyId,
+                                partyName: e.partyName,
+                                onReturn: _load,
+                              ),
                             );
                           },
                         ),
@@ -19727,6 +15490,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool get _isFdroid => widget.isFdroid ?? kIsFdroidBuild;
 
+  Future<void> _showFdroidUpdateAdviceDialog() => AppUI.showInfoDialog(
+    context,
+    title: 'Updates via F-Droid',
+    icon: Icons.system_update_alt_rounded,
+    content: const Text(
+      'This F-Droid build removes the in-app updater and package installer.\n\n'
+      'Please open the F-Droid app on your device to check for and install updates for Rental Manager.',
+    ),
+  );
+
   void _showPrivacyDialog() => AppUI.showInfoDialog(
     context,
     title: 'Privacy & Terms',
@@ -19735,7 +15508,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'Offline-First & Data Handling:\n'
         '• All business records (inventory, orders, ledgers, attachments) are stored locally in SQLite on your device.\n'
         '• No cloud sync, analytics, ads, or background network activity.\n'
-        '• ${_isFdroid ? 'This F-Droid build disables in-app update checks; updates are managed directly by F-Droid.' : 'Internet permission is used ONLY when you manually tap "Check for Updates", making a read-only request to public GitHub/GitLab release APIs (no business data is sent).'}\n\n'
+        '• ${_isFdroid ? 'This F-Droid build removes the in-app updater and package installer; updates are managed directly by F-Droid.' : 'Internet permission is used ONLY when you manually tap "Check for Updates", making read-only HTTPS requests to public GitHub/GitLab releases and downloading the verified APK inside the app (no business data is sent).'}\n\n'
         'Terms & Disclaimer:\n'
         '• Open-source under GNU GPL v3.0-or-later, provided "AS IS" without warranty.\n'
         '• You are responsible for safeguarding local .zip backups and verifying tax rates/compliance with a qualified accountant/CPA.',
@@ -19760,6 +15533,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _checkForUpdates() async {
+    if (_isFdroid) {
+      await _showFdroidUpdateAdviceDialog();
+      return;
+    }
     if (_checkingUpdate) return;
     setState(() => _checkingUpdate = true);
     final messenger = ScaffoldMessenger.of(context);
@@ -19833,7 +15610,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _tile(compact: compact, i: tm == ThemeMode.light ? Icons.light_mode : tm == ThemeMode.dark ? Icons.dark_mode : Icons.brightness_auto, t: 'Theme', s: tm == ThemeMode.light ? 'Light' : tm == ThemeMode.dark ? 'Dark' : 'System', onTap: () => themeModeNotifier.setMode(tm == ThemeMode.system ? ThemeMode.light : tm == ThemeMode.light ? ThemeMode.dark : ThemeMode.system)),
             _tile(compact: compact, i: Icons.app_shortcut, t: 'App Icon', s: 'Change home screen icon', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Choose App Icon', currentValue: s.appIcon, options: const [(value: 'icon1', title: 'Icon Variant 1', subtitle: null, icon: null, iconColor: null), (value: 'icon2', title: 'Icon Variant 2 (Default)', subtitle: null, icon: null, iconColor: null), (value: 'icon3', title: 'Icon Variant 3', subtitle: null, icon: null, iconColor: null)], onSelected: _changeAppIcon)),
             _tile(compact: compact, i: Icons.density_medium, t: 'UI Density', s: s.isCompact ? 'Compact (Default)' : 'Comfortable', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'UI Density', currentValue: s.cardDensity, options: const [(value: 'compact', title: 'Compact (Default)', subtitle: 'High-density layout for menus, dashboard & cards', icon: null, iconColor: null), (value: 'comfortable', title: 'Comfortable', subtitle: 'Relaxed padding & taller controls', icon: null, iconColor: null)], onSelected: s.setCardDensity)),
-            _swt(compact: compact, i: Icons.unfold_more_outlined, t: 'Tap-to-Expand Card Breakdown', s: 'Tap order & PO cards to expand or collapse financial details', v: s.expandOrderCardBreakdown, onChange: s.setExpandOrderCardBreakdown),
+            _swt(compact: compact, i: Icons.unfold_more_outlined, t: 'Tap-to-Expand Card Breakdown', s: 'Tap order, PO & bulk payment cards to expand or collapse details', v: s.expandOrderCardBreakdown, onChange: s.setExpandOrderCardBreakdown),
             _tile(compact: compact, i: Icons.text_fields, t: 'Font Size', s: s.fontSize == 'small' ? 'Small (90%)' : s.fontSize == 'large' ? 'Large (115%)' : 'Medium (100% Default)', onTap: () => AppUI.showSelectionDialog<String>(context, title: 'Font Size', currentValue: s.fontSize, options: const [(value: 'small', title: 'Small', subtitle: '90%', icon: null, iconColor: null), (value: 'medium', title: 'Medium (Default)', subtitle: '100%', icon: null, iconColor: null), (value: 'large', title: 'Large', subtitle: '115%', icon: null, iconColor: null)], onSelected: s.setFontSize)),
             _tile(compact: compact, i: Icons.font_download_outlined, t: 'Font Style', s: _fontSubtitle(s), onTap: () => AppUI.showSelectionDialog<String>(context, title: 'App & PDF Font Style', currentValue: s.fontFamily, options: const [(value: 'IBMPlexSansCondensed', title: 'Aptos Narrow (Default)', subtitle: 'Condensed high-density typography', icon: null, iconColor: null), (value: 'Roboto', title: 'Roboto', subtitle: 'Standard Material typography', icon: null, iconColor: null)], onSelected: s.setFontFamily)),
             const Divider(height: 1),
@@ -19893,8 +15670,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Divider(height: 1),
 
             _hdr('ABOUT', compact),
-            ListTile(leading: Icon(Icons.construction, color: Theme.of(context).colorScheme.primary), title: const Text('Rental Manager', style: TextStyle(fontWeight: FontWeight.bold)), subtitle: const Text('Version $kAppVersion  |  Database v${DatabaseHelper._dbVersion}')),
-            if (!_isFdroid)
+            ListTile(leading: Icon(Icons.construction, color: Theme.of(context).colorScheme.primary), title: const Text('Rental Manager', style: TextStyle(fontWeight: FontWeight.bold)), subtitle: const Text('Version $kAppVersion  |  Database v${DatabaseHelper.dbVersion}')),
+            if (_isFdroid)
+              _tile(
+                compact: compact,
+                i: Icons.system_update_alt_rounded,
+                t: 'Updates via F-Droid',
+                s: 'Please update Rental Manager from the F-Droid app',
+                onTap: _showFdroidUpdateAdviceDialog,
+              )
+            else
               _tile(
                 compact: compact,
                 i: Icons.system_update_alt_rounded,

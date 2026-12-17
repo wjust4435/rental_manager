@@ -1,7 +1,20 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart' show OrderingTerm, Value;
+import 'package:drift/native.dart';
+import 'package:drift_dev/api/migrations_native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:rental_manager/demo_business_seeder.dart';
 import 'package:rental_manager/main.dart';
+
+import 'generated_migrations/schema.dart';
 
 void main() {
   testWidgets('App loads test', (WidgetTester tester) async {
@@ -784,11 +797,11 @@ void main() {
       expect(find.textContaining('**'), findsNothing);
       expect(find.textContaining('Rich Markdown Notes:', findRichText: true), findsOneWidget);
       expect(find.textContaining('inline code', findRichText: true), findsOneWidget);
-      expect(find.text('Download APK'), findsOneWidget);
-      expect(find.text('View Release'), findsOneWidget);
+      expect(find.text('Download & Install'), findsOneWidget);
+      expect(find.text('View Release'), findsNothing);
     });
 
-    testWidgets('SettingsScreen hides Check for Updates on F-Droid builds', (WidgetTester tester) async {
+    testWidgets('SettingsScreen removes Check for Updates and advises F-Droid updates on F-Droid builds', (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       await tester.pumpWidget(
         MaterialApp(
@@ -808,7 +821,1034 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Check for Updates'), findsNothing);
+      expect(find.text('Updates via F-Droid'), findsOneWidget);
       expect(find.text('Offline-first policy & terms'), findsOneWidget);
+
+      await tester.tap(find.text('Updates via F-Droid'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('open the F-Droid app on your device'), findsOneWidget);
+    });
+
+    test('AppUpdateService sanitizes filenames and resolves SHA-256 checksums safely', () {
+      expect(
+        AppUpdateService.sanitizeApkFileName('../../evil\\path/app_v2.10.2.apk'),
+        'app_v2.10.2.apk',
+      );
+      const release = AppUpdateRelease(
+        version: '2.10.2',
+        source: 'GitHub',
+        releaseUrl: 'https://example.com',
+        notes: 'Rental_Manager_v2.10.2_arm64-v8a_Modern-Phones.apk: a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff',
+        apkAssets: [],
+        assetSha256s: {
+          'direct.apk': '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff',
+        },
+      );
+      expect(
+        AppUpdateService.resolveExpectedSha256(release, 'direct.apk'),
+        '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff',
+      );
+      expect(
+        AppUpdateService.resolveExpectedSha256(release, 'Rental_Manager_v2.10.2_arm64-v8a_Modern-Phones.apk'),
+        'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff',
+      );
+    });
+  });
+
+  group('Direct Sale (A/R) Partial Delivery Rejection & Deduction Mirror', () {
+    test('RentalGroup.lineDeductionBreakdown and calculateFinancialBreakdown handle damaged/rejected deductions in exclusive and inclusive tax modes', () {
+      // Exclusive 18% GST: 10 units @ 100 = 1000 base + 180 tax = 1180 gross.
+      // 2 units rejected with gross credit deduction = 236.00 (200 base + 36 tax).
+      final exclGroup = RentalGroup(
+        orderId: 901,
+        items: [
+          {
+            'id': 1,
+            'orderId': 901,
+            'itemId': 21,
+            'itemName': 'Steel Prop',
+            'qty': 10,
+            'rentalRate': 100.0,
+            'orderOrderType': 'sale',
+            'orderType': 'sale',
+            'checkoutDate': '2026-04-01',
+            'returnDate': '2026-04-02',
+            'returned': 1,
+            'damagedQty': 2,
+            'deduction': 236.0,
+            'isSettled': 0,
+            'isCancelled': 0,
+            'advanceDeposit': 500.0,
+            'discount': 0.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'penaltyFee': 0.0,
+            'orderTaxType': 'gst',
+            'orderTaxMode': 'exclusive',
+            'orderTaxRate': 18.0,
+            'taxType': 'gst',
+            'taxMode': 'exclusive',
+            'taxRate': 18.0,
+          },
+        ],
+      );
+
+      final exclFin = exclGroup.calculateFinancialBreakdown();
+      expect(exclFin['lineCostOnly'], closeTo(800.0, 0.01));
+      expect(exclFin['taxableBase'], closeTo(800.0, 0.01));
+      expect(exclFin['taxAmount'], closeTo(144.0, 0.01));
+      expect(exclFin['grandTotal'], closeTo(944.0, 0.01));
+      expect(exclGroup.calculateTotalCost(), closeTo(800.0, 0.01));
+      expect(exclGroup.balance, closeTo(444.0, 0.01));
+
+      // Inclusive 18% GST: 10 units @ 118 = 1180 inclusive (1000 base + 180 tax).
+      // 2 units rejected with gross deduction = 236.00 => lineCostOnly drops to 944, base 800, tax 144, grand 944.
+      final inclGroup = RentalGroup(
+        orderId: 902,
+        items: [
+          {
+            ...exclGroup.items.first,
+            'id': 2,
+            'orderId': 902,
+            'rentalRate': 118.0,
+            'orderTaxMode': 'inclusive',
+            'taxMode': 'inclusive',
+            'advanceDeposit': 0.0,
+          },
+        ],
+      );
+
+      final inclFin = inclGroup.calculateFinancialBreakdown();
+      expect(inclFin['lineCostOnly'], closeTo(944.0, 0.01));
+      expect(inclFin['taxableBase'], closeTo(800.0, 0.01));
+      expect(inclFin['taxAmount'], closeTo(144.0, 0.01));
+      expect(inclFin['grandTotal'], closeTo(944.0, 0.01));
+      expect(inclGroup.balance, closeTo(944.0, 0.01));
+    });
+
+    testWidgets('UniversalCustomerOrderCard renders (Rej: N), deducted line total, and Deduction / Discount row', (WidgetTester tester) async {
+      final group = RentalGroup(
+        orderId: 903,
+        items: [
+          {
+            'id': 3,
+            'orderId': 903,
+            'itemId': 22,
+            'itemName': 'Scaffolding Clamp',
+            'contractor': 'Apex Infra',
+            'proformaNumber': 'ORD-2026-903',
+            'invoiceNumber': 'INV-2026-903',
+            'qty': 10,
+            'rentalRate': 100.0,
+            'orderOrderType': 'sale',
+            'orderType': 'sale',
+            'checkoutDate': '2026-04-01',
+            'returnDate': '2026-04-02',
+            'returned': 1,
+            'damagedQty': 2,
+            'deduction': 200.0,
+            'isSettled': 0,
+            'isCancelled': 0,
+            'advanceDeposit': 0.0,
+            'discount': 50.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'penaltyFee': 0.0,
+            'orderTaxType': 'none',
+            'orderTaxMode': 'exclusive',
+            'orderTaxRate': 0.0,
+            'taxType': 'none',
+            'taxMode': 'exclusive',
+            'taxRate': 0.0,
+          },
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: Scaffold(
+              body: ListView(
+                children: [
+                  UniversalCustomerOrderCard(group: group, onViewPayments: () {}),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('(Rej: 2)'), findsOneWidget);
+      expect(find.textContaining('800.00'), findsWidgets);
+
+      await tester.tap(find.text('Apex Infra'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Deduction / Discount:'), findsOneWidget);
+      expect(find.text('Final Balance: ${formatMoney(750.0)}'), findsOneWidget);
+    });
+
+    testWidgets('TransactionDialogs.handleReturn mirrors A/P partial receipt with Accepted, Damaged/Rej, and Deduct fields for Direct Sales', (WidgetTester tester) async {
+      final pendingSale = RentalGroup(
+        fallbackId: 904,
+        items: [
+          {
+            'id': 904,
+            'orderId': null,
+            'itemId': 23,
+            'itemName': 'Steel Prop',
+            'contractor': 'Delta Constructions',
+            'qty': 5,
+            'rentalRate': 100.0,
+            'orderOrderType': 'sale',
+            'orderType': 'sale',
+            'checkoutDate': '2026-04-01',
+            'returned': 0,
+            'isSettled': 0,
+            'isCancelled': 0,
+            'advanceDeposit': 0.0,
+            'discount': 0.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'penaltyFee': 0.0,
+          },
+        ],
+      );
+
+      await tester.pumpWidget(
+        AppProvider(
+          notifier: appSettingsNotifier,
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () => TransactionDialogs.handleReturn(context, pendingSale, () {}),
+                  child: const Text('Deliver Sale'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Deliver Sale'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Deliver Sales Order'), findsOneWidget);
+      expect(find.text('Partial Delivery'), findsOneWidget);
+
+      await tester.tap(find.text('Partial Delivery'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Accepted'), findsOneWidget);
+      expect(find.text('Damaged/Rej'), findsOneWidget);
+      expect(find.text('Deduct (${appSettingsNotifier.currencySymbol})'), findsOneWidget);
+      expect(find.text('Confirm Partial Delivery'), findsOneWidget);
+
+      // Test validation: Accepted (5 prefilled) + Damaged/Rej (1) > Pending (5)
+      final rejField = find.widgetWithText(TextFormField, 'Damaged/Rej');
+      await tester.enterText(rejField, '1');
+      await tester.tap(find.text('Confirm Partial Delivery'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cannot accept + reject > 5 for Steel Prop'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // Test validation: Deduct > 0 when Accepted = 0 and Damaged/Rej = 0
+      final accField = find.widgetWithText(TextFormField, 'Accepted');
+      final dedField = find.widgetWithText(TextFormField, 'Deduct (${appSettingsNotifier.currencySymbol})');
+      await tester.enterText(accField, '0');
+      await tester.enterText(rejField, '0');
+      await tester.enterText(dedField, '50');
+      await tester.tap(find.text('Confirm Partial Delivery'));
+      await tester.pumpAndSettle();
+      expect(find.text('Must accept or reject >= 1 item to apply deduction.'), findsOneWidget);
+    });
+  });
+
+  group('Drift Migration & DatabaseHelper Accounting Integrity', () {
+    test('Upgrades real legacy v52 SQLite DB to v53 with zero data loss and splits partial PO items', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('rm_v52_mig_');
+      final dbFile = File('${tmpDir.path}/legacy_v52.db');
+
+      // 1. Seed a real legacy v52 SQLite file (without rentals.deduction)
+      final rawDb = sqlite.sqlite3.open(dbFile.path);
+      try {
+        rawDb.execute('PRAGMA user_version = 52;');
+        rawDb.execute('''
+          CREATE TABLE business_info(
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT, address TEXT,
+            upiId TEXT, upiName TEXT,
+            taxProfile TEXT DEFAULT 'No Tax', taxType TEXT DEFAULT 'none',
+            taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '',
+            fyStartMonth INTEGER DEFAULT 4, logoPath TEXT DEFAULT '',
+            countryCode TEXT DEFAULT 'IN', currencySymbol TEXT DEFAULT '',
+            bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '',
+            bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '',
+            bankExtra TEXT DEFAULT '', paymentLink TEXT DEFAULT ''
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE items(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL, total INTEGER NOT NULL, rented INTEGER NOT NULL,
+            lostQty INTEGER DEFAULT 0, dailyRate REAL NOT NULL, purchasePrice REAL DEFAULT 0,
+            purchaseDate TEXT DEFAULT '', expectedLifeMonths INTEGER DEFAULT 0,
+            supplierId INTEGER DEFAULT NULL, defaultTaxRate REAL DEFAULT NULL,
+            taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day',
+            defaultRentalRate REAL DEFAULT NULL, defaultSalePrice REAL DEFAULT NULL
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE customers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customerNumber TEXT DEFAULT '', name TEXT NOT NULL,
+            phone TEXT, phone2 TEXT DEFAULT '', address TEXT, notes TEXT,
+            joinedDate TEXT, partyType TEXT DEFAULT 'Customer',
+            taxRegNo TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0,
+            bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '',
+            bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '',
+            bankExtra TEXT DEFAULT '', upiId TEXT DEFAULT '',
+            upiName TEXT DEFAULT '', paymentLink TEXT DEFAULT '',
+            paymentTermDays INTEGER DEFAULT NULL
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE orders(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customerId INTEGER, customerName TEXT,
+            proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '',
+            customerRefNo TEXT DEFAULT '', paymentTermDays INTEGER DEFAULT NULL,
+            dueDate TEXT DEFAULT '', voidedAt TEXT DEFAULT '',
+            createdDate TEXT, notes TEXT,
+            taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0,
+            taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '',
+            orderType TEXT DEFAULT 'rental'
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE rentals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            itemId INTEGER, itemName TEXT, contractor TEXT, phone TEXT,
+            phone2 TEXT DEFAULT '', address TEXT, qty INTEGER,
+            rentalRate REAL DEFAULT 0, advanceDeposit REAL DEFAULT 0,
+            discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0,
+            badDebt REAL DEFAULT 0, isSettled INTEGER DEFAULT 0,
+            checkoutDate TEXT, returnDate TEXT, returned INTEGER,
+            customerId INTEGER, orderId INTEGER, notes TEXT,
+            isCancelled INTEGER DEFAULT 0, invoiceNumber TEXT DEFAULT '',
+            voidedAt TEXT DEFAULT '', taxRate REAL DEFAULT NULL,
+            taxType TEXT DEFAULT '', taxMode TEXT DEFAULT '',
+            taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day',
+            expectedReturnDate TEXT DEFAULT '', roundOff REAL DEFAULT 0,
+            orderType TEXT DEFAULT 'rental'
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE payment_logs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            orderId INTEGER, fallbackRentalId INTEGER, amount REAL,
+            method TEXT, paidAt TEXT, batchId TEXT DEFAULT '',
+            referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0,
+            roundOff REAL DEFAULT 0, isRecovery INTEGER DEFAULT 0
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE purchase_orders(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '',
+            orderDate TEXT, receivedDate TEXT DEFAULT '',
+            expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1,
+            subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0,
+            discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0,
+            roundOff REAL DEFAULT 0, grandTotal REAL DEFAULT 0,
+            amountPaid REAL DEFAULT 0, notes TEXT,
+            isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none',
+            taxMode TEXT DEFAULT 'exclusive', orderType TEXT DEFAULT 'purchase'
+          );
+        ''');
+        rawDb.execute('''
+          CREATE TABLE purchase_order_items(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poId INTEGER, itemId INTEGER, qty INTEGER,
+            receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0,
+            unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0,
+            taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '',
+            receivedDate TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day'
+          );
+        ''');
+
+        rawDb.execute("INSERT INTO business_info(id, name, currencySymbol, countryCode) VALUES (1, 'Legacy Rentals Co', 'INR', 'IN');");
+        rawDb.execute("INSERT INTO items(id, name, total, rented, dailyRate, purchasePrice) VALUES (1, 'Acrow Span', 25, 4, 15.0, 1200.0);");
+        rawDb.execute("INSERT INTO customers(id, customerNumber, name, phone, partyType) VALUES (1, 'CUST-01', 'Legacy Builders', '9876543210', 'Customer');");
+        rawDb.execute("INSERT INTO customers(id, customerNumber, name, phone, partyType) VALUES (2, 'SUP-01', 'Metro Steel', '9123456789', 'Supplier');");
+        rawDb.execute("INSERT INTO orders(id, customerId, customerName, proformaNumber, createdDate, orderType) VALUES (1, 1, 'Legacy Builders', 'ORD-2025-1', '2026-03-01T10:00:00', 'rental');");
+        rawDb.execute("INSERT INTO rentals(id, itemId, itemName, contractor, qty, rentalRate, checkoutDate, returned, customerId, orderId, orderType) VALUES (1, 1, 'Acrow Span', 'Legacy Builders', 4, 15.0, '2026-03-01T10:00:00', 0, 1, 1, 'rental');");
+        rawDb.execute("INSERT INTO payment_logs(id, orderId, amount, method, paidAt) VALUES (1, 1, 250.0, 'Cash', '2026-03-01T10:00:00');");
+        rawDb.execute("INSERT INTO purchase_orders(id, supplierId, poNumber, orderDate, receivedDate, isReceived, subtotal, taxAmount, grandTotal, orderType) VALUES (1, 2, 'PO-2025-1', '2026-03-02T09:00:00', '2026-03-03T12:00:00', 0, 1000.0, 180.0, 1180.0, 'purchase');");
+        rawDb.execute("INSERT INTO purchase_order_items(id, poId, itemId, qty, receivedQty, damagedQty, unitCost, lineTotal, taxRate, taxAmount) VALUES (1, 1, 1, 10, 4, 2, 100.0, 1000.0, 18.0, 180.0);");
+      } finally {
+        rawDb.close();
+      }
+
+      // 2. Open with Drift AppDatabase -> upgrades v52 -> v53 & runs healSchema()
+      final driftDb = AppDatabase.openSyncFile(dbFile);
+      try {
+        final ver = AppDatabase.firstIntValue(await driftDb.rawQuery('PRAGMA user_version'));
+        expect(ver, 53);
+
+        // Verify v53 column rentals.deduction was added cleanly
+        final rentalCols = await driftDb.rawQuery('PRAGMA table_info(rentals)');
+        expect(rentalCols.any((c) => c['name'] == 'deduction'), isTrue);
+
+        // Verify existing rows remained completely intact via typed Drift queries
+        final biz = await (driftDb.select(driftDb.businessInfos)..where((b) => b.id.equals(1))).getSingle();
+        expect(biz.name, 'Legacy Rentals Co');
+
+        final item = await (driftDb.select(driftDb.items)..where((i) => i.id.equals(1))).getSingle();
+        expect(item.name, 'Acrow Span');
+        expect(item.total, 25);
+        expect(item.rented, 4);
+
+        final rental = await (driftDb.select(driftDb.rentals)..where((r) => r.id.equals(1))).getSingle();
+        expect(rental.deduction, 0.0);
+        expect(rental.contractor, 'Legacy Builders');
+
+        final pLog = await (driftDb.select(driftDb.paymentLogs)..where((p) => p.id.equals(1))).getSingle();
+        expect(pLog.amount, 250.0);
+
+        // Verify partial PO split migration preserved totals (done 6 @ 600+108, remaining 4 @ 400+72)
+        final poItems = await (driftDb.select(driftDb.purchaseOrderItems)
+              ..where((p) => p.poId.equals(1))
+              ..orderBy([(p) => OrderingTerm.asc(p.id)]))
+            .get();
+        expect(poItems.length, 2);
+        expect(poItems.fold<int>(0, (s, r) => s + (r.qty ?? 0)), 10);
+        expect(poItems.fold<double>(0.0, (s, r) => s + (r.lineTotal ?? 0.0)), closeTo(1000.0, 0.01));
+        expect(poItems.fold<double>(0.0, (s, r) => s + (r.taxAmount ?? 0.0)), closeTo(180.0, 0.01));
+        expect(poItems.any((r) => r.receivedQty == 4 && r.damagedQty == 2 && r.qty == 6), isTrue);
+        expect(poItems.any((r) => r.receivedQty == 0 && r.damagedQty == 0 && r.qty == 4), isTrue);
+      } finally {
+        await driftDb.close();
+        try { await tmpDir.delete(recursive: true); } catch (_) {}
+      }
+    });
+
+    test('DatabaseHelper typed CRUD, DemoBusinessSeeder, reports, returns, and cancellations run cleanly on Drift SQLite', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({'active_db_file': 'test_drift.db'});
+
+      final tmpDir = await Directory.systemTemp.createTemp('rm_drift_e2e_');
+      const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathProviderChannel,
+        (MethodCall call) async => tmpDir.path,
+      );
+
+      final db = AppDatabase.forTesting(NativeDatabase.memory(
+        setup: (raw) {
+          raw.execute('PRAGMA foreign_keys = OFF;');
+        },
+      ));
+      await DatabaseHelper.setTestDatabase(db);
+
+      try {
+        final mediaDir = Directory('${tmpDir.path}/media/test_drift');
+        await DemoBusinessSeeder.seedDatabase(db, mediaDir);
+
+        // Verify dashboard, P&L, Tax Liability, A/R & A/P Aging queries
+        final stats = await DatabaseHelper.getDashboardStats();
+        expect(stats['items'], greaterThan(0));
+        expect(stats['activeOrders'], greaterThan(0));
+
+        final pnl = await DatabaseHelper.getProfitAndLoss('All Time');
+        expect((pnl['rentalRevenue'] as num?)?.toDouble() ?? 0.0, greaterThan(0.0));
+
+        final tax = await DatabaseHelper.getTaxLiability('All Time');
+        expect((tax['collected'] as num?)?.toDouble() ?? 0.0, greaterThanOrEqualTo(0.0));
+
+        final arAging = await DatabaseHelper.getARAging();
+        final apAging = await DatabaseHelper.getAPAging();
+        expect(arAging, isNotEmpty);
+        expect(apAging, isNotEmpty);
+
+        // Verify typed Drift Expense CRUD
+        final expId = await DatabaseHelper.insertExpenseRevenue(
+          DateTime.now().toIso8601String(),
+          'Expense',
+          'Fuel',
+          450.0,
+          'Cash',
+          'City Pump',
+          'Generator diesel',
+        );
+        expect(expId, greaterThan(0));
+        final fuelRows = await DatabaseHelper.getExpenses(search: 'Generator diesel');
+        expect(fuelRows.length, 1);
+        await DatabaseHelper.updateExpenseRevenue(expId, DateTime.now().toIso8601String(), 'Expense', 'Fuel', 475.0, 'UPI', 'City Pump', 'Updated diesel');
+        final updatedFuel = await DatabaseHelper.getExpenses(search: 'Updated diesel');
+        expect(updatedFuel.length, 1);
+        expect(updatedFuel.first['amount'], 475.0);
+        final deleted = await DatabaseHelper.deleteExpense(expId);
+        expect(deleted, 1);
+
+        // Verify typed Drift Maintenance Log + Auto-Expense Fiscal Sync
+        await DatabaseHelper.logMaintenance(1, 'Acrow Span', 'Paint touch-up', 320.0, DateTime.now().toIso8601String());
+        final maint = await DatabaseHelper.getMaintenanceHistory(1);
+        expect(maint.any((m) => m['description'] == 'Paint touch-up'), isTrue);
+        final syncedExp = await DatabaseHelper.getExpenses(search: 'Paint touch-up');
+        expect(syncedExp.any((e) => e['category'] == 'Repairs & Maintenance' && (e['amount'] as num).toDouble() == 320.0), isTrue);
+
+        // Verify partial return & cancellation in transaction
+        final activeRental = (await db.rawQuery(
+          "SELECT rentals.*, orders.orderType as orderOrderType FROM rentals LEFT JOIN orders ON orders.id=rentals.orderId WHERE rentals.returned=0 AND COALESCE(rentals.isCancelled,0)=0 AND COALESCE(orders.orderType,'rental')='rental' LIMIT 1",
+        )).first;
+        final initialQty = activeRental['qty'] as int;
+        if (initialQty > 1) {
+          await DatabaseHelper.returnMultiplePartial(
+            [
+              {'rental': activeRental, 'goodQty': 1, 'damagedQty': 0, 'penalty': 0.0, 'deduction': 0.0},
+            ],
+            DateTime.now().toIso8601String(),
+          );
+          final remainingRow = await (db.select(db.rentals)..where((r) => r.id.equals(activeRental['id'] as int))).getSingle();
+          expect(remainingRow.qty, initialQty - 1);
+        }
+
+        await DatabaseHelper.cancelRentalGroup([activeRental['id'] as int]);
+        final cancelledRow = await (db.select(db.rentals)..where((r) => r.id.equals(activeRental['id'] as int))).getSingle();
+        expect(cancelledRow.isCancelled, 1);
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(pathProviderChannel, null);
+        await DatabaseHelper.closeDatabase();
+        try { await tmpDir.delete(recursive: true); } catch (_) {}
+      }
+    });
+
+    test('Drift SchemaVerifier validates v53 snapshot matches AppDatabase', () async {
+      final verifier = SchemaVerifier(GeneratedHelper());
+      final conn = await verifier.startAt(53);
+      final db = AppDatabase(conn);
+      try {
+        await verifier.migrateAndValidate(db, 53);
+      } finally {
+        await db.close();
+      }
+    });
+
+    test('Typed DAOs mirror A/R & A/P lifecycles and PdfService/BackupService produce valid artifacts', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({'active_db_file': 'phase2_bundle.db'});
+
+      final tmpDir = await Directory.systemTemp.createTemp('rm_phase2_');
+      const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathProviderChannel,
+        (MethodCall call) async => tmpDir.path,
+      );
+
+      final dbFile = File('${tmpDir.path}/phase2_bundle.db');
+      final db = AppDatabase.openSyncFile(dbFile);
+      await DatabaseHelper.setTestDatabase(db);
+
+      try {
+        final mediaDir = Directory('${tmpDir.path}/media/phase2_bundle');
+        await DemoBusinessSeeder.seedDatabase(db, mediaDir);
+
+        // 1. Direct DAO checks (A/R & A/P mirror)
+        final items = await db.itemsDao.getItems();
+        expect(items, isNotEmpty);
+        final customers = await db.partiesDao.getCustomers(partyType: 'Customer');
+        final suppliers = await db.partiesDao.getCustomers(partyType: 'Supplier');
+        expect(customers, isNotEmpty);
+        expect(suppliers, isNotEmpty);
+
+        // 2. PdfService checks (Proforma, Final Invoice, PO/Vendor Bill across A4 & 57mm)
+        final allOrders = await db.ordersDao.getOrders();
+        expect(allOrders, isNotEmpty);
+        final orderWithInv = allOrders.firstWhere(
+          (o) => (o['invoiceNumber'] as String? ?? '').isNotEmpty,
+          orElse: () => allOrders.first,
+        );
+        final orderId = orderWithInv['id'] as int;
+
+        final proformaA4 = await PdfService.generatePdfProformaForOrder(orderId, pageSize: 'A4');
+        final proforma57 = await PdfService.generatePdfProformaForOrder(orderId, pageSize: '57mm');
+        final invoiceA4 = await PdfService.generatePdfFinalInvoiceForOrder(orderId, pageSize: 'A4');
+        final invoice57 = await PdfService.generatePdfFinalInvoiceForOrder(orderId, pageSize: '57mm');
+
+        for (final pdfBytes in [proformaA4, proforma57, invoiceA4, invoice57]) {
+          expect(pdfBytes.length, greaterThan(500));
+          expect(String.fromCharCodes(pdfBytes.take(4)), '%PDF');
+        }
+
+        final allPos = await db.purchaseOrdersDao.getPurchaseOrders();
+        expect(allPos, isNotEmpty);
+        final poId = allPos.first['id'] as int;
+        final poA4 = await PdfService.generatePdfPurchaseOrder(poId, pageSize: 'A4', isVendorBill: false);
+        final bill57 = await PdfService.generatePdfPurchaseOrder(poId, pageSize: '57mm', isVendorBill: true);
+        for (final pdfBytes in [poA4, bill57]) {
+          expect(pdfBytes.length, greaterThan(500));
+          expect(String.fromCharCodes(pdfBytes.take(4)), '%PDF');
+        }
+
+        // 3. BackupService bundle verification (SHA-256 manifest + database.db + media/)
+        final bundle = await BackupService.buildBackupBundle();
+        expect(bundle.fileName, endsWith('.zip'));
+        final archive = ZipDecoder().decodeBytes(bundle.bytes);
+        final archivedDb = archive.findFile('database.db');
+        final archivedManifest = archive.findFile('manifest.json');
+        expect(archivedDb, isNotNull);
+        expect(archivedManifest, isNotNull);
+
+        final dbBytes = archivedDb!.readBytes()!;
+        final manifestJson = jsonDecode(utf8.decode(archivedManifest!.readBytes()!)) as Map<String, dynamic>;
+        expect(manifestJson['dbVersion'], AppDatabase.currentSchemaVersion);
+        expect(manifestJson['databaseSha256'], sha256.convert(dbBytes).toString());
+        expect(bundle.mediaCount, greaterThanOrEqualTo(0));
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(pathProviderChannel, null);
+        await DatabaseHelper.closeDatabase();
+        try { await tmpDir.delete(recursive: true); } catch (_) {}
+      }
+    });
+  });
+
+  group('Ledger History Bulk Payment Grouping (A/R & A/P Mirror)', () {
+    test('recordBulkOrderPayment and recordBulkPOPayment persist shared batchId rows for history', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({'active_db_file': 'bulk_history_dao_test.db'});
+      final tmpDir = await Directory.systemTemp.createTemp('rm_bulk_dao_');
+      const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathProviderChannel,
+        (MethodCall call) async => tmpDir.path,
+      );
+
+      final db = AppDatabase.forTesting(NativeDatabase.memory(
+        setup: (raw) {
+          raw.execute('PRAGMA foreign_keys = OFF;');
+        },
+      ));
+      await DatabaseHelper.setTestDatabase(db);
+
+      try {
+        final mediaDir = Directory('${tmpDir.path}/media/bulk_dao');
+        await DemoBusinessSeeder.seedDatabase(db, mediaDir);
+
+        final rentalHeads = await db.rawQuery(
+          'SELECT MIN(id) AS firstId, orderId FROM rentals WHERE orderId IS NOT NULL GROUP BY orderId ORDER BY orderId ASC LIMIT 2',
+        );
+        expect(rentalHeads.length, 2);
+        final arRes = await DatabaseHelper.recordBulkOrderPayment(
+          allocations: [
+            {'firstId': rentalHeads[0]['firstId'] as int, 'allIds': [rentalHeads[0]['firstId'] as int], 'amount': 1000.0, 'isFull': false},
+            {'firstId': rentalHeads[1]['firstId'] as int, 'allIds': [rentalHeads[1]['firstId'] as int], 'amount': 1500.0, 'isFull': false},
+          ],
+          paymentMethod: 'UPI',
+          paidAt: '2026-12-17T10:30:00',
+          referenceNo: 'UTR8821',
+        );
+        final arHist = await DatabaseHelper.getPaymentHistory(search: arRes.batchId);
+        expect(arHist.length, 2);
+        expect(arHist.every((r) => r['batchId'] == arRes.batchId), isTrue);
+
+        final allPos = await db.purchaseOrdersDao.getPurchaseOrders();
+        expect(allPos.length, greaterThanOrEqualTo(2));
+        final apRes = await DatabaseHelper.recordBulkPOPayment(
+          allocations: [
+            {'poId': allPos[0]['id'] as int, 'amount': 800.0},
+            {'poId': allPos[1]['id'] as int, 'amount': 1200.0},
+          ],
+          method: 'Bank',
+          paidAt: '2026-12-17T11:20:00',
+          referenceNo: 'NEFT4410',
+        );
+        final apHist = await DatabaseHelper.getVendorPaymentHistory();
+        final batchPoRows = apHist.where((r) => r['batchId'] == apRes.batchId).toList();
+        expect(batchPoRows.length, 2);
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(pathProviderChannel, null);
+        await DatabaseHelper.closeDatabase();
+        try { await tmpDir.delete(recursive: true); } catch (_) {}
+      }
+    });
+
+    testWidgets('PaymentHistoryScreen groups A/R and A/P bulk batches and expands breakout on tap', (WidgetTester tester) async {
+      final arRows = [
+        {
+          'id': 12,
+          'orderId': 2,
+          'amount': 4000.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Alpha Builders',
+          'method': 'UPI',
+          'paidAt': '2026-12-17T10:42:00',
+          'baseDate': '2026-12-10T09:00:00',
+          'invoiceNumber': 'INV-2026-10',
+          'proformaNumber': 'ORD-2026-10',
+          'customerRefNo': '',
+          'isCancelled': 0,
+          'firstLogId': 10,
+          'batchId': 'PAY-26-27-0001',
+          'referenceNo': 'UTR8821',
+        },
+        {
+          'id': 11,
+          'orderId': 1,
+          'amount': 6000.0,
+          'discount': 50.0,
+          'roundOff': 0.0,
+          'customerName': 'Alpha Builders',
+          'method': 'UPI',
+          'paidAt': '2026-12-17T10:42:00',
+          'baseDate': '2026-12-08T09:00:00',
+          'invoiceNumber': 'INV-2026-08',
+          'proformaNumber': 'ORD-2026-08',
+          'customerRefNo': '',
+          'isCancelled': 0,
+          'firstLogId': 9,
+          'batchId': 'PAY-26-27-0001',
+          'referenceNo': 'UTR8821',
+        },
+        {
+          'id': 10,
+          'orderId': 3,
+          'amount': 500.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Single Contractor',
+          'method': 'Cash',
+          'paidAt': '2026-12-16T14:00:00',
+          'baseDate': '2026-12-16T14:00:00',
+          'invoiceNumber': 'INV-2026-14',
+          'proformaNumber': 'ORD-2026-14',
+          'customerRefNo': 'SITE-PO-99',
+          'isCancelled': 0,
+          'firstLogId': 10,
+          'batchId': '',
+          'referenceNo': '',
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: PaymentHistoryScreen(ledgerType: 'Customer Ledger (A/R)', debugTestRows: arRows),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Bulk Payment (2 invoices)'), findsOneWidget);
+      expect(find.text('Batch: PAY-26-27-0001'), findsOneWidget);
+      expect(find.text('Ref: UTR8821'), findsOneWidget);
+      expect(find.text('Single Contractor'), findsOneWidget);
+      expect(find.text('PO: SITE-PO-99'), findsOneWidget);
+      expect(find.text('Cust PO: SITE-PO-99'), findsNothing);
+      expect(find.text('APPLIED ACROSS 2 INVOICES'), findsNothing);
+
+      await tester.tap(find.textContaining('Bulk Payment (2 invoices)'));
+      await tester.pumpAndSettle();
+
+        expect(find.text('APPLIED ACROSS 2 INVOICES'), findsOneWidget);
+        expect(find.text('INV-2026-08'), findsOneWidget);
+        expect(find.text('INV-2026-10'), findsOneWidget);
+        expect(find.text('Total Applied'), findsNothing);
+        expect(find.text('Tap to hide'), findsOneWidget);
+
+      final apRows = [
+        {
+          'id': 22,
+          'poId': 2,
+          'amount': 5147.08,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Atlas Supply Co.',
+          'method': 'Bank',
+          'paidAt': '2026-12-17T11:20:00',
+          'baseDate': '2026-12-17T11:20:00',
+          'proformaNumber': 'PO-2026-2',
+          'billNumber': 'BILL-219',
+          'isCancelled': 0,
+          'isReceived': 1,
+          'orderType': 'purchase',
+          'firstLogId': 20,
+          'batchId': 'VPAY-26-27-0001',
+          'referenceNo': 'NEFT4410',
+        },
+        {
+          'id': 21,
+          'poId': 1,
+          'amount': 6852.92,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Atlas Supply Co.',
+          'method': 'Bank',
+          'paidAt': '2026-12-17T11:20:00',
+          'baseDate': '2026-12-17T11:20:00',
+          'proformaNumber': 'PO-2026-1',
+          'billNumber': 'BILL-204',
+          'isCancelled': 0,
+          'isReceived': 1,
+          'orderType': 'purchase',
+          'firstLogId': 19,
+          'batchId': 'VPAY-26-27-0001',
+          'referenceNo': 'NEFT4410',
+        },
+        {
+          'id': 23,
+          'poId': 3,
+          'amount': 950.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Single Vendor Co.',
+          'method': 'Cash',
+          'paidAt': '2026-12-17T12:00:00',
+          'baseDate': '2026-12-17T12:00:00',
+          'proformaNumber': 'PO-2026-3',
+          'billNumber': 'BILL-305',
+          'isCancelled': 0,
+          'isReceived': 1,
+          'orderType': 'purchase',
+          'firstLogId': 23,
+          'batchId': '',
+          'referenceNo': '',
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: PaymentHistoryScreen(key: const ValueKey('ap_bulk_test'), ledgerType: 'Vendor Ledger (A/P)', debugTestRows: apRows),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Bulk Pay (2 POs)'), findsOneWidget);
+      expect(find.text('Batch: VPAY-26-27-0001'), findsOneWidget);
+      expect(find.text('Single Vendor Co.'), findsOneWidget);
+      expect(find.text('Bill: BILL-305'), findsOneWidget);
+      expect(find.text('Vendor Bill: BILL-305'), findsNothing);
+      expect(find.text('APPLIED ACROSS 2 POS'), findsNothing);
+
+      await tester.tap(find.textContaining('Bulk Pay (2 POs)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('APPLIED ACROSS 2 POS'), findsOneWidget);
+      expect(find.text('PO-2026-1 (BILL-204)'), findsOneWidget);
+      expect(find.text('PO-2026-2 (BILL-219)'), findsOneWidget);
+      expect(find.text('Total Applied'), findsNothing);
+    });
+
+    testWidgets('Disabling expandOrderCardBreakdown shows full bulk payment breakout immediately on both A/R and A/P', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final customSettings = AppSettingsNotifier();
+      await tester.runAsync(() => customSettings.setExpandOrderCardBreakdown(false));
+
+      final arRows = [
+        {
+          'id': 31,
+          'orderId': 11,
+          'amount': 400.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Always Open Co.',
+          'method': 'Bank',
+          'paidAt': '2026-12-17T10:00:00',
+          'baseDate': '2026-12-17T10:00:00',
+          'invoiceNumber': 'INV-2026-11',
+          'proformaNumber': 'ORD-2026-11',
+          'customerRefNo': '',
+          'isCancelled': 0,
+          'firstLogId': 31,
+          'batchId': 'PAY-26-27-0099',
+          'referenceNo': '',
+        },
+        {
+          'id': 32,
+          'orderId': 12,
+          'amount': 600.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Always Open Co.',
+          'method': 'Bank',
+          'paidAt': '2026-12-17T10:00:00',
+          'baseDate': '2026-12-17T10:00:00',
+          'invoiceNumber': 'INV-2026-12',
+          'proformaNumber': 'ORD-2026-12',
+          'customerRefNo': '',
+          'isCancelled': 0,
+          'firstLogId': 32,
+          'batchId': 'PAY-26-27-0099',
+          'referenceNo': '',
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: customSettings,
+            child: PaymentHistoryScreen(ledgerType: 'Customer Ledger (A/R)', debugTestRows: arRows),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('APPLIED ACROSS 2 INVOICES'), findsOneWidget);
+      expect(find.text('INV-2026-11'), findsOneWidget);
+      expect(find.text('INV-2026-12'), findsOneWidget);
+      expect(find.text('Breakout'), findsNothing);
+      expect(find.text('Tap to hide'), findsNothing);
+
+      final apRows = [
+        {
+          'id': 41,
+          'poId': 11,
+          'amount': 800.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Always Open Supplier',
+          'method': 'UPI',
+          'paidAt': '2026-12-17T11:00:00',
+          'baseDate': '2026-12-17T11:00:00',
+          'proformaNumber': 'PO-2026-11',
+          'billNumber': 'BILL-11',
+          'isCancelled': 0,
+          'isReceived': 1,
+          'orderType': 'purchase',
+          'firstLogId': 41,
+          'batchId': 'VPAY-26-27-0099',
+          'referenceNo': '',
+        },
+        {
+          'id': 42,
+          'poId': 12,
+          'amount': 200.0,
+          'discount': 0.0,
+          'roundOff': 0.0,
+          'customerName': 'Always Open Supplier',
+          'method': 'UPI',
+          'paidAt': '2026-12-17T11:00:00',
+          'baseDate': '2026-12-17T11:00:00',
+          'proformaNumber': 'PO-2026-12',
+          'billNumber': 'BILL-12',
+          'isCancelled': 0,
+          'isReceived': 1,
+          'orderType': 'purchase',
+          'firstLogId': 42,
+          'batchId': 'VPAY-26-27-0099',
+          'referenceNo': '',
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: customSettings,
+            child: PaymentHistoryScreen(key: const ValueKey('ap_always_open'), ledgerType: 'Vendor Ledger (A/P)', debugTestRows: apRows),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('APPLIED ACROSS 2 POS'), findsOneWidget);
+      expect(find.text('PO-2026-11 (BILL-11)'), findsOneWidget);
+      expect(find.text('PO-2026-12 (BILL-12)'), findsOneWidget);
+      expect(find.text('Breakout'), findsNothing);
+      expect(find.text('Tap to hide'), findsNothing);
+    });
+  });
+
+  group('Inventory Category Normalization & Picker', () {
+    test('DatabaseHelper normalizes categories, prevents whitespace/case duplicates, and merges via renameItemCategory', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({'active_db_file': 'category_norm_test.db'});
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      await DatabaseHelper.setTestDatabase(db);
+
+      try {
+        expect(DatabaseHelper.normalizeCategory('  Power   Tools  '), 'Power Tools');
+        expect(DatabaseHelper.normalizeCategory('   '), 'General');
+
+        await DatabaseHelper.insertItem('Drill A', 5, '  Power   Tools ', '');
+        await DatabaseHelper.insertItem('Saw B', 3, 'power tools', '');
+        await DatabaseHelper.insertItem('Cutter C', 2, 'POWER  TOOLS', '');
+        await DatabaseHelper.insertItem('Pipe D', 10, '  ', '');
+
+        final cats = await DatabaseHelper.getCategories();
+        expect(cats, ['General', 'Power Tools']);
+
+        final powerItems = await DatabaseHelper.getItems(category: 'power tools');
+        expect(powerItems.length, 3);
+        expect(powerItems.every((i) => i['category'] == 'Power Tools'), isTrue);
+
+        // Insert a legacy dirty variant directly and verify rename/merge consolidates it cleanly
+        await db.into(db.items).insert(
+          ItemsCompanion.insert(name: 'Old Wrench', category: const Value('  Hand   Tools ')),
+        );
+        final updated = await DatabaseHelper.renameItemCategory('Hand Tools', 'Power   Tools');
+        expect(updated, 1);
+        final catsAfterMerge = await DatabaseHelper.getCategories();
+        expect(catsAfterMerge, ['General', 'Power Tools']);
+      } finally {
+        await DatabaseHelper.closeDatabase();
+      }
+    });
+
+    testWidgets('SearchablePickerSheet suppresses duplicate Create option and creates normalized new category', (WidgetTester tester) async {
+      String? picked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  picked = await AppUI.showSearchablePicker<String>(
+                    context: ctx,
+                    title: 'Select or Create Category',
+                    searchHint: 'Search or type new category...',
+                    items: const ['General', 'Power Tools', 'Scaffolding'],
+                    filter: (c, q) => q.trim().isEmpty || c.toLowerCase().contains(DatabaseHelper.normalizeCategory(q).toLowerCase()),
+                    exactMatch: (c, q) => q.trim().isNotEmpty && DatabaseHelper.normalizeCategory(c).toLowerCase() == DatabaseHelper.normalizeCategory(q).toLowerCase(),
+                    createValue: (q) => q.trim().isEmpty ? null : DatabaseHelper.normalizeCategory(q),
+                    createLabel: (q) => 'Create "${DatabaseHelper.normalizeCategory(q)}"',
+                    itemBuilder: (c) => ListTile(title: Text(c)),
+                  );
+                },
+                child: const Text('Pick'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Pick'));
+      await tester.pumpAndSettle();
+
+      // Typing existing category with extra spaces & different case must NOT show Create
+      await tester.enterText(find.byType(TextField), '  scaffolding   ');
+      await tester.pumpAndSettle();
+      expect(find.text('Scaffolding'), findsOneWidget);
+      expect(find.textContaining('Create "'), findsNothing);
+
+      // Typing a brand new category with extra spaces shows normalized Create action
+      await tester.enterText(find.byType(TextField), '  Electrical   Tools ');
+      await tester.pumpAndSettle();
+      expect(find.text('Create "Electrical Tools"'), findsOneWidget);
+
+      await tester.tap(find.text('Create "Electrical Tools"'));
+      await tester.pumpAndSettle();
+      expect(picked, 'Electrical Tools');
     });
   });
 }

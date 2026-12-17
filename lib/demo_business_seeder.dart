@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
-import 'package:sqflite/sqflite.dart';
+import 'database/app_database.dart';
 
 /// Isolated, dynamic relative-date seeder for the built-in DEMO BUSINESS sandbox.
 /// All dates are computed relative to [DateTime.now()] at seed/reset time so
@@ -103,7 +103,7 @@ class DemoBusinessSeeder {
   }
 
   /// Populates [db] and [mediaDir] with the full Demo Business sandbox dataset.
-  static Future<void> seedDatabase(Database db, Directory mediaDir) async {
+  static Future<void> seedDatabase(AppDatabase db, Directory mediaDir) async {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     const int fyStartMonth = 4;
@@ -175,7 +175,7 @@ class DemoBusinessSeeder {
 
     String shaHex(Uint8List b) => sha256.convert(b).toString();
 
-    await db.transaction((txn) async {
+    await db.runTxn((txn) async {
       // Clear any pre-existing records cleanly
       for (final tbl in [
         'attachments',
@@ -193,10 +193,10 @@ class DemoBusinessSeeder {
         'sequences',
         'business_info',
       ]) {
-        try { await txn.delete(tbl); } catch (_) {}
+        try { await txn.deleteRows(tbl); } catch (_) {}
       }
 
-      await txn.insert('business_info', {
+      await txn.insertRow('business_info', {
         'id': 1,
         'name': displayName,
         'phone': '+91 55501 00000',
@@ -238,7 +238,7 @@ class DemoBusinessSeeder {
         (13, 'S0005', 'Summit Demo Hardware', '5550100013', '', 'orders@summit-demo.example.com', 'Lane 13, Sample Trade Market, Demo City', 'New supplier (0 POs yet)', dateOnlyAt(-7), 0, 'Supplier', '07DEMO0013A1Z3', 30, '', '', '', '', '', '', '', ''),
       ];
       for (final p in parties) {
-        await txn.insert('customers', {
+        await txn.insertRow('customers', {
           'id': p.$1,
           'customerNumber': p.$2,
           'name': p.$3,
@@ -272,7 +272,7 @@ class DemoBusinessSeeder {
         (6, 'Tarpaulin Safety Net', 'Safety Gear', 50, 15, 0, '0% exempt safety netting roll', 250.0, monthsAgoDateOnly(4), 24, 9, 0.0, '6306', 'day', 8.0, 320.0),
       ];
       for (final it in items) {
-        await txn.insert('items', {
+        await txn.insertRow('items', {
           'id': it.$1,
           'name': it.$2,
           'category': it.$3,
@@ -312,7 +312,7 @@ class DemoBusinessSeeder {
         String taxRegNo = '07DEMO0000A1Z0',
         String orderType = 'rental',
       }) async {
-        await txn.insert('orders', {
+        await txn.insertRow('orders', {
           'id': orderId,
           'customerId': customerId,
           'customerName': customerName,
@@ -364,7 +364,7 @@ class DemoBusinessSeeder {
         String expectedReturnDate = '',
         String orderType = 'rental',
       }) async {
-        await txn.insert('rentals', {
+        await txn.insertRow('rentals', {
           'id': nextRentalId++,
           'itemId': itemId,
           'orderId': orderId,
@@ -411,7 +411,7 @@ class DemoBusinessSeeder {
         double roundOff = 0.0,
         int isRecovery = 0,
       }) async {
-        await txn.insert('payment_logs', {
+        await txn.insertRow('payment_logs', {
           'id': nextPayLogId++,
           'orderId': orderId,
           'fallbackRentalId': null,
@@ -621,7 +621,7 @@ class DemoBusinessSeeder {
         String taxMode = 'exclusive',
         String orderType = 'purchase',
       }) async {
-        await txn.insert('purchase_orders', {
+        await txn.insertRow('purchase_orders', {
           'id': id,
           'supplierId': supplierId,
           'poNumber': poNumber,
@@ -661,7 +661,7 @@ class DemoBusinessSeeder {
         String receivedDate = '',
         String billingUnit = 'day',
       }) async {
-        await txn.insert('purchase_order_items', {
+        await txn.insertRow('purchase_order_items', {
           'id': nextPoItemId++,
           'poId': poId,
           'itemId': itemId,
@@ -688,7 +688,7 @@ class DemoBusinessSeeder {
         double discount = 0.0,
         double roundOff = 0.0,
       }) async {
-        await txn.insert('vendor_payment_logs', {
+        await txn.insertRow('vendor_payment_logs', {
           'id': nextVPayId++,
           'poId': poId,
           'amount': amount,
@@ -787,9 +787,9 @@ class DemoBusinessSeeder {
       await addVPayLog(poId: 17, amount: 500.0, method: 'UPI', paidAt: isoAt(-10));
 
       // Maintenance Logs
-      await txn.insert('maintenance_logs', {'id': 1, 'itemId': 4, 'description': 'Drum bearing replacement & engine oil service', 'cost': 1850.0, 'logDate': isoAt(-17)});
-      await txn.insert('maintenance_logs', {'id': 2, 'itemId': 2, 'description': 'Cross-brace welding & anti-rust primer', 'cost': 920.0, 'logDate': isoAt(-7)});
-      await txn.insert('maintenance_logs', {'id': 3, 'itemId': 1, 'description': 'End-cap hooping & termite treatment', 'cost': 480.0, 'logDate': thisMonthIso(2)});
+      await txn.insertRow('maintenance_logs', {'id': 1, 'itemId': 4, 'description': 'Drum bearing replacement & engine oil service', 'cost': 1850.0, 'logDate': isoAt(-17)});
+      await txn.insertRow('maintenance_logs', {'id': 2, 'itemId': 2, 'description': 'Cross-brace welding & anti-rust primer', 'cost': 920.0, 'logDate': isoAt(-7)});
+      await txn.insertRow('maintenance_logs', {'id': 3, 'itemId': 1, 'description': 'End-cap hooping & termite treatment', 'cost': 480.0, 'logDate': thisMonthIso(2)});
 
       // Expenses & Non-Operational Revenues (This Month, Last Month, Earlier This FY)
       final expenses = [
@@ -806,7 +806,7 @@ class DemoBusinessSeeder {
         (11, isoAt(-78), 'Sub-leasing', 4000.0, 'Bank', 'Demo Logistics Partner', 'Temporary forklift parking sub-lease', 'Revenue'),
       ];
       for (final e in expenses) {
-        await txn.insert('expenses', {
+        await txn.insertRow('expenses', {
           'id': e.$1,
           'date': e.$2,
           'category': e.$3,
@@ -827,7 +827,7 @@ class DemoBusinessSeeder {
         (4, 'expense', 3, 'a1b2c3d4-0004-4000-8000-000000000004', expRel, 'fuel_receipt_01.png', 'image/png', expReceiptBytes.length, shaHex(expReceiptBytes), 'Fuel pump receipt', thisMonthIso(1)),
       ];
       for (final a in atts) {
-        await txn.insert('attachments', {
+        await txn.insertRow('attachments', {
           'id': a.$1,
           'entityType': a.$2,
           'entityId': a.$3,
@@ -853,7 +853,7 @@ class DemoBusinessSeeder {
         ('VPAY-$currFy', 1),
       ];
       for (final s in seqs) {
-        await txn.insert('sequences', {'seqKey': s.$1, 'seqValue': s.$2});
+        await txn.insertRow('sequences', {'seqKey': s.$1, 'seqValue': s.$2});
       }
     });
   }
