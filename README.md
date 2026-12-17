@@ -45,23 +45,6 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
   <strong><a href="https://rental-manager-ab0a02.gitlab.io/">Try the Interactive App Preview (All 18 Screens) &rarr;</a></strong>
 </p>
 
-<details>
-<summary>View all 12 full-screen raw Android captures (Demo Business)</summary>
-
-| Dashboard | Inventory | Active Rentals | Rental History |
-| :---: | :---: | :---: | :---: |
-| ![Dashboard](fastlane/metadata/android/en-US/images/phoneScreenshots/01_dashboard.png) | ![Inventory](fastlane/metadata/android/en-US/images/phoneScreenshots/02_inventory.png) | ![Active Rentals](fastlane/metadata/android/en-US/images/phoneScreenshots/03_rentals.png) | ![Rental History](fastlane/metadata/android/en-US/images/phoneScreenshots/04_history.png) |
-
-| Navigation Drawer | Parties (A/R & A/P) | POs & Vendor Bills | Payment Ledger |
-| :---: | :---: | :---: | :---: |
-| ![Navigation Drawer](fastlane/metadata/android/en-US/images/phoneScreenshots/11_navigation_drawer.png) | ![Parties](fastlane/metadata/android/en-US/images/phoneScreenshots/05_parties.png) | ![POs & Vendor Bills](fastlane/metadata/android/en-US/images/phoneScreenshots/06_purchase_orders.png) | ![Payment Ledger](fastlane/metadata/android/en-US/images/phoneScreenshots/07_payment_ledger.png) |
-
-| Document Center | Financial Reports | Settings (Appearance & Biz) | Settings (Regional & About) |
-| :---: | :---: | :---: | :---: |
-| ![Document Center](fastlane/metadata/android/en-US/images/phoneScreenshots/08_document_center.png) | ![Financial Reports](fastlane/metadata/android/en-US/images/phoneScreenshots/09_financial_reports.png) | ![Settings Appearance & Business](fastlane/metadata/android/en-US/images/phoneScreenshots/10_settings.png) | ![Settings Regional & About](fastlane/metadata/android/en-US/images/phoneScreenshots/12_settings_regional.png) |
-
-</details>
-
 ---
 
 ## Key Features
