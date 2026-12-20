@@ -269,6 +269,12 @@ class BusinessInfos extends Table {
       text().named('bankExtra').nullable().withDefault(const Constant(''))();
   TextColumn get paymentLink =>
       text().named('paymentLink').nullable().withDefault(const Constant(''))();
+  RealColumn get openingCashBalance =>
+      real().named('openingCashBalance').nullable().withDefault(const Constant(0.0))();
+  RealColumn get openingBankBalance =>
+      real().named('openingBankBalance').nullable().withDefault(const Constant(0.0))();
+  TextColumn get openingBalanceDate =>
+      text().named('openingBalanceDate').nullable().withDefault(const Constant(''))();
 }
 
 /// Auto-increment document numbering sequences (INV, PRO, PO, BILL, CUST, VEND).
@@ -298,6 +304,12 @@ class Expenses extends Table {
   TextColumn get notes => text().nullable()();
   TextColumn get type =>
       text().nullable().withDefault(const Constant('Expense'))();
+  TextColumn get accountType =>
+      text().named('accountType').nullable().withDefault(const Constant(''))();
+  TextColumn get toAccountType =>
+      text().named('toAccountType').nullable().withDefault(const Constant(''))();
+  IntColumn get isReimbursement =>
+      integer().named('isReimbursement').nullable().withDefault(const Constant(0))();
 }
 
 /// Legacy suppliers table (kept for migration compatibility).
@@ -423,4 +435,77 @@ class MaintenanceLogs extends Table {
   TextColumn get description => text()();
   RealColumn get cost => real()();
   TextColumn get logDate => text().named('logDate')();
+}
+
+/// Credit Notes (A/R), Debit Notes (A/P), and Deduction Claims linked to a source Invoice/Bill.
+class CreditDebitNotes extends Table {
+  @override
+  String get tableName => 'credit_debit_notes';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get noteNumber =>
+      text().named('noteNumber').nullable().withDefault(const Constant(''))();
+  TextColumn get side => text().withDefault(const Constant('AR'))(); // 'AR' or 'AP'
+  TextColumn get sourceDocType =>
+      text().named('sourceDocType').withDefault(const Constant('order'))(); // 'order' or 'purchase_order'
+  IntColumn get sourceDocId => integer().named('sourceDocId')();
+  IntColumn get partyId => integer().named('partyId').nullable()();
+  TextColumn get partyName =>
+      text().named('partyName').nullable().withDefault(const Constant(''))();
+  TextColumn get issueDate => text().named('issueDate')();
+  TextColumn get status =>
+      text().withDefault(const Constant('issued'))(); // 'pending' | 'issued' | 'rejected' | 'voided'
+  TextColumn get externalRefNo =>
+      text().named('externalRefNo').nullable().withDefault(const Constant(''))();
+  TextColumn get reasonCode =>
+      text().named('reasonCode').nullable().withDefault(const Constant('Other'))();
+  IntColumn get affectsTax =>
+      integer().named('affectsTax').nullable().withDefault(const Constant(1))();
+  RealColumn get subtotal => real().withDefault(const Constant(0.0))();
+  RealColumn get taxRate =>
+      real().named('taxRate').nullable().withDefault(const Constant(0.0))();
+  RealColumn get taxAmount =>
+      real().named('taxAmount').nullable().withDefault(const Constant(0.0))();
+  RealColumn get grandTotal =>
+      real().named('grandTotal').withDefault(const Constant(0.0))();
+  RealColumn get refundedAmount =>
+      real().named('refundedAmount').nullable().withDefault(const Constant(0.0))();
+  TextColumn get notes =>
+      text().nullable().withDefault(const Constant(''))();
+  TextColumn get voidedAt =>
+      text().named('voidedAt').nullable().withDefault(const Constant(''))();
+}
+
+/// Application links mapping Credit/Debit Note value onto target Invoice/Bill balances.
+class NoteAllocations extends Table {
+  @override
+  String get tableName => 'note_allocations';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get noteId => integer().named('noteId')();
+  TextColumn get targetDocType =>
+      text().named('targetDocType').withDefault(const Constant('order'))();
+  IntColumn get targetDocId => integer().named('targetDocId')();
+  RealColumn get amount => real()();
+  TextColumn get allocatedAt => text().named('allocatedAt')();
+}
+
+/// Line items belonging to credit_debit_notes (mirrors invoice/PO line items).
+class CreditDebitNoteItems extends Table {
+  @override
+  String get tableName => 'credit_debit_note_items';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get noteId => integer().named('noteId')();
+  IntColumn get itemId => integer().named('itemId').nullable()();
+  TextColumn get itemName => text().named('itemName')();
+  RealColumn get qty => real().withDefault(const Constant(1.0))();
+  RealColumn get unitRate => real().named('unitRate').withDefault(const Constant(0.0))();
+  RealColumn get taxRate =>
+      real().named('taxRate').nullable().withDefault(const Constant(0.0))();
+  RealColumn get taxAmount =>
+      real().named('taxAmount').nullable().withDefault(const Constant(0.0))();
+  TextColumn get taxCode =>
+      text().named('taxCode').nullable().withDefault(const Constant(''))();
+  RealColumn get lineTotal => real().named('lineTotal').withDefault(const Constant(0.0))();
 }

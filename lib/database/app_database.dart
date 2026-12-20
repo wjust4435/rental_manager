@@ -38,6 +38,9 @@ part 'app_database.g.dart';
     PurchaseOrderItems,
     Attachments,
     MaintenanceLogs,
+    CreditDebitNotes,
+    NoteAllocations,
+    CreditDebitNoteItems,
   ],
   daos: [
     ItemsDao,
@@ -49,7 +52,7 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  static const int currentSchemaVersion = 53;
+  static const int currentSchemaVersion = 55;
 
   AppDatabase(super.e);
 
@@ -108,7 +111,32 @@ class AppDatabase extends _$AppDatabase {
           }
           if (newV > 53) {
             final stepFrom = oldV < 53 ? 53 : oldV;
-            await stepByStep()(m, stepFrom, newV);
+            await stepByStep(
+              from53To54: (m, schema) async {
+                Future<void> safeAddDriftCol(TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+                  final tblExists = await rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    [table.actualTableName],
+                  );
+                  if (tblExists.isEmpty) return; // healSchema() will create the table with all v54 columns
+                  final cols = await rawQuery('PRAGMA table_info("${table.actualTableName}")');
+                  if (cols.any((c) => c['name'] == col.name)) return;
+                  await m.addColumn(table, col);
+                }
+
+                await safeAddDriftCol(schema.businessInfo, schema.businessInfo.openingCashBalance);
+                await safeAddDriftCol(schema.businessInfo, schema.businessInfo.openingBankBalance);
+                await safeAddDriftCol(schema.businessInfo, schema.businessInfo.openingBalanceDate);
+                await safeAddDriftCol(schema.expenses, schema.expenses.accountType);
+                await safeAddDriftCol(schema.expenses, schema.expenses.toAccountType);
+                await safeAddDriftCol(schema.expenses, schema.expenses.isReimbursement);
+              },
+              from54To55: (m, schema) async {
+                await m.createTable(schema.creditDebitNotes);
+                await m.createTable(schema.noteAllocations);
+                await m.createTable(schema.creditDebitNoteItems);
+              },
+            )(m, stepFrom, newV);
           }
         },
         beforeOpen: (OpeningDetails details) async {
@@ -129,6 +157,11 @@ class AppDatabase extends _$AppDatabase {
     await execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_order ON payment_logs(orderId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_fallback ON payment_logs(fallbackRentalId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entityType, entityId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_cdn_source ON credit_debit_notes(sourceDocType, sourceDocId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_cdn_side_status ON credit_debit_notes(side, status)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_note_alloc_note ON note_allocations(noteId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_note_alloc_target ON note_allocations(targetDocType, targetDocId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_note ON credit_debit_note_items(noteId)");
   }
 
   Future<void> _runLegacyUpgrades(int oldV) async {
@@ -685,8 +718,14 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("business_info", "bankCode TEXT DEFAULT ''");
     await safeAddColumn("business_info", "bankExtra TEXT DEFAULT ''");
     await safeAddColumn("business_info", "paymentLink TEXT DEFAULT ''");
+    await safeAddColumn("business_info", "openingCashBalance REAL DEFAULT 0");
+    await safeAddColumn("business_info", "openingBankBalance REAL DEFAULT 0");
+    await safeAddColumn("business_info", "openingBalanceDate TEXT DEFAULT ''");
 
     await safeAddColumn("expenses", "type TEXT DEFAULT 'Expense'");
+    await safeAddColumn("expenses", "accountType TEXT DEFAULT ''");
+    await safeAddColumn("expenses", "toAccountType TEXT DEFAULT ''");
+    await safeAddColumn("expenses", "isReimbursement INTEGER DEFAULT 0");
 
     await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");
@@ -697,6 +736,54 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
     await safeAddColumn("vendor_payment_logs", "discount REAL DEFAULT 0");
     await safeAddColumn("vendor_payment_logs", "roundOff REAL DEFAULT 0");
+
+    await execute('''
+      CREATE TABLE IF NOT EXISTS credit_debit_notes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        noteNumber TEXT DEFAULT '',
+        side TEXT NOT NULL DEFAULT 'AR',
+        sourceDocType TEXT NOT NULL DEFAULT 'order',
+        sourceDocId INTEGER NOT NULL,
+        partyId INTEGER,
+        partyName TEXT DEFAULT '',
+        issueDate TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'issued',
+        externalRefNo TEXT DEFAULT '',
+        reasonCode TEXT DEFAULT 'Other',
+        affectsTax INTEGER DEFAULT 1,
+        subtotal REAL NOT NULL DEFAULT 0,
+        taxRate REAL DEFAULT 0,
+        taxAmount REAL DEFAULT 0,
+        grandTotal REAL NOT NULL DEFAULT 0,
+        refundedAmount REAL DEFAULT 0,
+        notes TEXT DEFAULT '',
+        voidedAt TEXT DEFAULT ''
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS note_allocations(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        noteId INTEGER NOT NULL,
+        targetDocType TEXT NOT NULL DEFAULT 'order',
+        targetDocId INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        allocatedAt TEXT NOT NULL
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS credit_debit_note_items(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        noteId INTEGER NOT NULL,
+        itemId INTEGER,
+        itemName TEXT NOT NULL,
+        qty REAL NOT NULL DEFAULT 1,
+        unitRate REAL NOT NULL DEFAULT 0,
+        taxRate REAL DEFAULT 0,
+        taxAmount REAL DEFAULT 0,
+        taxCode TEXT DEFAULT '',
+        lineTotal REAL NOT NULL DEFAULT 0
+      )
+    ''');
   }
 
   // ------------------------------------------

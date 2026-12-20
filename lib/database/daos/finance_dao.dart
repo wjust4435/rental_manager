@@ -9,6 +9,7 @@ import 'package:drift/drift.dart';
 import '../app_database.dart';
 import '../db_utils.dart';
 import '../tables.dart';
+import 'items_dao.dart';
 
 part 'finance_dao.g.dart';
 
@@ -25,6 +26,9 @@ part 'finance_dao.g.dart';
     Attachments,
     Sequences,
     BusinessInfos,
+    CreditDebitNotes,
+    NoteAllocations,
+    CreditDebitNoteItems,
   ],
 )
 class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
@@ -50,6 +54,102 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     return rows.map((e) => e.toJson()).toList();
   }
 
+  Future<String> _resolveCanonicalExpenseCategory(String raw, String type) async {
+    final normalized = ItemsDao.normalizeCategory(raw);
+    final key = normalized.toLowerCase();
+    final rows = await select(expenses).get();
+    for (final r in rows) {
+      final rowType = (r.type ?? 'Expense') == 'Revenue' ? 'Revenue' : 'Expense';
+      if (rowType != type) continue;
+      final existingNorm = ItemsDao.normalizeCategory(r.category);
+      if (existingNorm.toLowerCase() == key) {
+        return existingNorm;
+      }
+    }
+    return normalized;
+  }
+
+  Future<List<String>> getExpenseCategories({String? type}) async {
+    final targetType = type == null ? null : (type == 'Revenue' ? 'Revenue' : 'Expense');
+    final rows = await select(expenses).get();
+    final deduped = <String, String>{};
+    for (final r in rows) {
+      final rowType = (r.type ?? 'Expense') == 'Revenue' ? 'Revenue' : 'Expense';
+      if (targetType != null && rowType != targetType) continue;
+      final raw = r.category.trim();
+      if (raw.isEmpty) continue;
+      final norm = ItemsDao.normalizeCategory(raw);
+      final key = norm.toLowerCase();
+      if (!deduped.containsKey(key) || (raw == norm && deduped[key] != norm)) {
+        deduped[key] = norm;
+      }
+    }
+    final list = deduped.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  Future<int> renameExpenseCategory(
+    String type,
+    String oldCategory,
+    String newCategory,
+  ) async {
+    final normType = type == 'Revenue' ? 'Revenue' : 'Expense';
+    final oldKey = ItemsDao.normalizeCategory(oldCategory).toLowerCase();
+    final target = await _resolveCanonicalExpenseCategory(newCategory, normType);
+    final rows = await select(expenses).get();
+    final idsToUpdate = rows
+        .where((r) {
+          final rowType = (r.type ?? 'Expense') == 'Revenue' ? 'Revenue' : 'Expense';
+          return rowType == normType &&
+              ItemsDao.normalizeCategory(r.category).toLowerCase() == oldKey;
+        })
+        .map((r) => r.id)
+        .toList();
+    if (idsToUpdate.isEmpty) return 0;
+    await (update(expenses)..where((e) => e.id.isIn(idsToUpdate))).write(
+      ExpensesCompanion(category: Value(target)),
+    );
+    return idsToUpdate.length;
+  }
+
+  static String inferAccountType(String method) {
+    final m = method.trim().toLowerCase();
+    return (m.isEmpty || m.contains('cash')) ? 'cash' : 'bank';
+  }
+
+  static String normalizeAccountType(String raw, {String fallbackMethod = ''}) {
+    final r = raw.trim().toLowerCase();
+    if (r == 'cash' || r == 'bank') return r;
+    return inferAccountType(fallbackMethod);
+  }
+
+  Future<List<String>> getExpenseVendors() async {
+    final expRows = await select(expenses).get();
+    final supRows = await (select(customers)
+          ..where((c) => c.partyType.equals('Supplier')))
+        .get();
+    final deduped = <String, String>{};
+    void addVendor(String raw) {
+      final t = raw.trim();
+      if (t.isEmpty) return;
+      final norm = ItemsDao.normalizeCategory(t);
+      final key = norm.toLowerCase();
+      if (!deduped.containsKey(key) || (t == norm && deduped[key] != norm)) {
+        deduped[key] = norm;
+      }
+    }
+    for (final e in expRows) {
+      addVendor(e.vendor ?? '');
+    }
+    for (final s in supRows) {
+      addVendor(s.name ?? '');
+    }
+    final list = deduped.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
   Future<int> insertExpenseRevenue(
     String date,
     String type,
@@ -57,18 +157,38 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     double amount,
     String method,
     String vendor,
-    String notes,
-  ) {
+    String notes, {
+    String accountType = '',
+    String toAccountType = '',
+    int isReimbursement = 0,
+  }) async {
+    final normType = type == 'Revenue'
+        ? 'Revenue'
+        : (type == 'Transfer' ? 'Transfer' : 'Expense');
+    final normAcct = normalizeAccountType(accountType, fallbackMethod: method);
+    final normToAcct = normType == 'Transfer'
+        ? (toAccountType.trim().toLowerCase() == 'cash' || toAccountType.trim().toLowerCase() == 'bank'
+            ? toAccountType.trim().toLowerCase()
+            : (normAcct == 'cash' ? 'bank' : 'cash'))
+        : '';
+    final effectiveCat = normType == 'Transfer'
+        ? (category.trim().isNotEmpty
+            ? category.trim()
+            : '${normAcct == 'cash' ? 'Cash' : 'Bank'} → ${normToAcct == 'cash' ? 'Cash' : 'Bank'}')
+        : await _resolveCanonicalExpenseCategory(category, normType);
     return into(expenses).insert(
       ExpensesCompanion.insert(
         date: date,
-        category: category,
+        category: effectiveCat,
         amount: amount,
-        paymentMethod: Value(method),
+        paymentMethod: Value(normType == 'Transfer' ? 'Transfer' : method),
         vendor: Value(vendor),
         notes: Value(notes),
         receiptPath: const Value(''),
-        type: Value(type),
+        type: Value(normType),
+        accountType: Value(normAcct),
+        toAccountType: Value(normToAcct),
+        isReimbursement: Value(normType == 'Expense' ? isReimbursement : 0),
       ),
     );
   }
@@ -81,19 +201,136 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     double amount,
     String method,
     String vendor,
-    String notes,
-  ) {
+    String notes, {
+    String accountType = '',
+    String toAccountType = '',
+    int isReimbursement = 0,
+  }) async {
+    final normType = type == 'Revenue'
+        ? 'Revenue'
+        : (type == 'Transfer' ? 'Transfer' : 'Expense');
+    final normAcct = normalizeAccountType(accountType, fallbackMethod: method);
+    final normToAcct = normType == 'Transfer'
+        ? (toAccountType.trim().toLowerCase() == 'cash' || toAccountType.trim().toLowerCase() == 'bank'
+            ? toAccountType.trim().toLowerCase()
+            : (normAcct == 'cash' ? 'bank' : 'cash'))
+        : '';
+    final effectiveCat = normType == 'Transfer'
+        ? (category.trim().isNotEmpty
+            ? category.trim()
+            : '${normAcct == 'cash' ? 'Cash' : 'Bank'} → ${normToAcct == 'cash' ? 'Cash' : 'Bank'}')
+        : await _resolveCanonicalExpenseCategory(category, normType);
     return (update(expenses)..where((e) => e.id.equals(id))).write(
       ExpensesCompanion(
         date: Value(date),
-        type: Value(type),
-        category: Value(category),
+        type: Value(normType),
+        category: Value(effectiveCat),
         amount: Value(amount),
-        paymentMethod: Value(method),
+        paymentMethod: Value(normType == 'Transfer' ? 'Transfer' : method),
         vendor: Value(vendor),
         notes: Value(notes),
+        accountType: Value(normAcct),
+        toAccountType: Value(normToAcct),
+        isReimbursement: Value(normType == 'Expense' ? isReimbursement : 0),
       ),
     );
+  }
+
+  /// Computes CPA Cash-in-Hand and Bank balances starting from business_info opening balances.
+  Future<Map<String, dynamic>> getCashBankBalances() async {
+    final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
+    final double openingCash = biz?.openingCashBalance ?? 0.0;
+    final double openingBank = biz?.openingBankBalance ?? 0.0;
+    final String openingDateRaw = (biz?.openingBalanceDate ?? '').trim();
+    final String openingDate = openingDateRaw.length >= 10
+        ? openingDateRaw.substring(0, 10)
+        : openingDateRaw;
+
+    bool isOnOrAfterOpening(String? iso) {
+      if (openingDate.isEmpty) return true;
+      final d = (iso ?? '').trim();
+      if (d.isEmpty) return true;
+      final day = d.length >= 10 ? d.substring(0, 10) : d;
+      return day.compareTo(openingDate) >= 0;
+    }
+
+    double cash = openingCash;
+    double bank = openingBank;
+
+    // 1. A/R customer payment_logs (positive = inflow, negative = refund outflow; skip non-cash CN applications)
+    final arLogs = await select(paymentLogs).get();
+    for (final p in arLogs) {
+      if (!isOnOrAfterOpening(p.paidAt)) continue;
+      final methodStr = (p.method ?? '').trim();
+      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
+      final acct = inferAccountType(methodStr);
+      if (acct == 'cash') {
+        cash += p.amount;
+      } else {
+        bank += p.amount;
+      }
+    }
+
+    // 2. A/P vendor_payment_logs (positive = outflow, negative = vendor refund inflow; skip non-cash DN applications)
+    await attachedDatabase.ensureVendorPaymentLogsTableExists();
+    final apLogs = await select(vendorPaymentLogs).get();
+    for (final v in apLogs) {
+      if (!isOnOrAfterOpening(v.paidAt)) continue;
+      final methodStr = v.method.trim();
+      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
+      final acct = inferAccountType(methodStr);
+      if (acct == 'cash') {
+        cash -= v.amount;
+      } else {
+        bank -= v.amount;
+      }
+    }
+
+    // 3. Expenses, Non-operational Revenue, Reimbursements & Transfers
+    final expRows = await select(expenses).get();
+    for (final e in expRows) {
+      if (e.category == 'Asset Procurement (PO)') continue;
+      if (!isOnOrAfterOpening(e.date)) continue;
+      final t = (e.type ?? 'Expense');
+      final fromAcct = normalizeAccountType(e.accountType ?? '', fallbackMethod: e.paymentMethod ?? '');
+      if (t == 'Transfer') {
+        final toRaw = (e.toAccountType ?? '').trim().toLowerCase();
+        final toAcct = (toRaw == 'cash' || toRaw == 'bank')
+            ? toRaw
+            : (fromAcct == 'cash' ? 'bank' : 'cash');
+        if (fromAcct == toAcct) continue;
+        if (fromAcct == 'cash') {
+          cash -= e.amount;
+          bank += e.amount;
+        } else {
+          bank -= e.amount;
+          cash += e.amount;
+        }
+      } else if (t == 'Revenue') {
+        if (fromAcct == 'cash') {
+          cash += e.amount;
+        } else {
+          bank += e.amount;
+        }
+      } else {
+        // Expense (or reimbursement reducing expense = cash/bank inflow)
+        final signed = (e.isReimbursement ?? 0) == 1 ? e.amount : -e.amount;
+        if (fromAcct == 'cash') {
+          cash += signed;
+        } else {
+          bank += signed;
+        }
+      }
+    }
+
+    return {
+      'openingCash': openingCash,
+      'openingBank': openingBank,
+      'openingDate': openingDate,
+      'cash': cash,
+      'bank': bank,
+      'total': cash + bank,
+    };
   }
 
   Future<({int deletedCount, List<String> attachmentPaths})> deleteExpense(int id) {
@@ -198,17 +435,31 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
 
     final s = search.trim();
     if (s.isNotEmpty) {
-      where.add(
-        "(COALESCE(o.customerName, r.contractor, '') LIKE ? "
-        "OR COALESCE(o.proformaNumber, '') LIKE ? "
-        "OR COALESCE(o.invoiceNumber, '') LIKE ? "
-        "OR COALESCE(o.customerRefNo, '') LIKE ? "
-        "OR COALESCE(p.method, '') LIKE ? "
-        "OR COALESCE(p.batchId, '') LIKE ? "
-        "OR COALESCE(p.referenceNo, '') LIKE ? "
-        "OR CAST(COALESCE(p.orderId, p.fallbackRentalId) AS TEXT) LIKE ?)",
-      );
-      vars.addAll(List.filled(8, Variable.withString('%$s%')));
+      const matchSql =
+          "(COALESCE(o.customerName, r.contractor, '') LIKE ? "
+          "OR COALESCE(o.proformaNumber, '') LIKE ? "
+          "OR COALESCE(o.invoiceNumber, '') LIKE ? "
+          "OR COALESCE(o.customerRefNo, '') LIKE ? "
+          "OR COALESCE(p.method, '') LIKE ? "
+          "OR COALESCE(p.batchId, '') LIKE ? "
+          "OR COALESCE(p.referenceNo, '') LIKE ? "
+          "OR CAST(COALESCE(p.orderId, p.fallbackRentalId) AS TEXT) LIKE ?)";
+      const siblingMatchSql =
+          "(COALESCE(p.batchId, '') != '' AND p.batchId IN ("
+          "SELECT DISTINCT p3.batchId FROM payment_logs p3 "
+          "LEFT JOIN orders o3 ON p3.orderId = o3.id "
+          "LEFT JOIN rentals r3 ON p3.fallbackRentalId = r3.id "
+          "WHERE COALESCE(p3.batchId, '') != '' AND ("
+          "COALESCE(o3.customerName, r3.contractor, '') LIKE ? "
+          "OR COALESCE(o3.proformaNumber, '') LIKE ? "
+          "OR COALESCE(o3.invoiceNumber, '') LIKE ? "
+          "OR COALESCE(o3.customerRefNo, '') LIKE ? "
+          "OR COALESCE(p3.method, '') LIKE ? "
+          "OR COALESCE(p3.batchId, '') LIKE ? "
+          "OR COALESCE(p3.referenceNo, '') LIKE ? "
+          "OR CAST(COALESCE(p3.orderId, p3.fallbackRentalId) AS TEXT) LIKE ?)))";
+      where.add('($matchSql OR $siblingMatchSql)');
+      vars.addAll(List.filled(16, Variable.withString('%$s%')));
     }
 
     final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
@@ -291,6 +542,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     required String paymentMethod,
     required String paidAt,
     String referenceNo = '',
+    String customBatchId = '',
     required bool Function(List<Map<String, dynamic>> lines, int? orderId, int? rentalId) isSettledFn,
   }) {
     return attachedDatabase.transaction(() async {
@@ -299,7 +551,9 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       final fyStartMonth = biz?.fyStartMonth ?? 4;
       final dt = dbSafeParseDate(paidAt) ?? DateTime.now();
       final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
-      final batchId = await attachedDatabase.ordersDao.generateNextSequence('PAY', fyPrefix);
+      final batchId = customBatchId.trim().isNotEmpty
+          ? customBatchId.trim()
+          : await attachedDatabase.ordersDao.generateNextSequence('PAY', fyPrefix);
       final logIds = <int>[];
 
       for (final alloc in allocations) {
@@ -370,6 +624,29 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
 
       final Map<String, ({int? orderId, int? fallbackId, double sumAmt, double sumDisc, double sumRoundOff, double sumRecovery})> affected = {};
       for (final row in logsToDelete) {
+        final methodStr = (row.method ?? '').trim();
+        final isCreditNoteRow = methodStr == 'Credit Note' || methodStr == 'Debit Note';
+        if (isCreditNoteRow) {
+          // Reverse the matching non-cash note_allocations entry without touching advanceDeposit
+          final noteNo = (row.referenceNo ?? '').trim();
+          final targetId = row.orderId;
+          final absAmt = row.amount.abs();
+          if (targetId != null && absAmt > 0.009) {
+            final matchingNote = noteNo.isNotEmpty
+                ? await (select(creditDebitNotes)..where((n) => n.noteNumber.equals(noteNo))).getSingleOrNull()
+                : null;
+            final allocRows = await (select(noteAllocations)
+                  ..where((a) =>
+                      a.targetDocId.equals(targetId) &
+                      (matchingNote != null ? a.noteId.equals(matchingNote.id) : const Constant(true))))
+                .get();
+            final toRemove = allocRows.where((a) => (a.amount - absAmt).abs() <= 0.01).toList();
+            if (toRemove.isNotEmpty) {
+              await (delete(noteAllocations)..where((a) => a.id.equals(toRemove.last.id))).go();
+            }
+          }
+          continue;
+        }
         final oid = row.orderId;
         final fid = row.fallbackRentalId;
         final amt = row.amount;
@@ -510,6 +787,89 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     });
   }
 
+  Future<List<Map<String, dynamic>>> getBadDebtRecoveries() async {
+    final rows = await customSelect(
+      '''
+      SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, p.method, p.paidAt,
+             COALESCE(p.referenceNo, '') AS referenceNo,
+             COALESCE(p.isRecovery, 0) AS isRecovery,
+             COALESCE(o.proformaNumber, '') AS proformaNumber,
+             COALESCE(o.invoiceNumber, r.invoiceNumber, '') AS invoiceNumber,
+             COALESCE(o.customerRefNo, '') AS customerRefNo,
+             COALESCE(o.orderType, r.orderType, 'rental') AS orderType,
+             COALESCE(o.customerName, r.contractor, 'Unknown') AS contractor,
+             COALESCE(r.phone, '') AS phone,
+             COALESCE(r.phone2, '') AS phone2,
+             COALESCE(r.customerId, o.customerId) AS customerId,
+             COALESCE(r.id, p.fallbackRentalId) AS rentalId
+      FROM payment_logs p
+      LEFT JOIN orders o ON p.orderId = o.id
+      LEFT JOIN rentals r ON r.id = COALESCE(
+        p.fallbackRentalId,
+        (SELECT MIN(id) FROM rentals r2 WHERE r2.orderId = p.orderId)
+      )
+      WHERE COALESCE(p.isRecovery, 0) = 1
+      ORDER BY p.paidAt DESC, p.id DESC
+      ''',
+      readsFrom: {paymentLogs, orders, rentals},
+    ).get();
+    return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
+  }
+
+  Future<({bool reversed, List<String> attachmentPaths})> reverseBadDebtRecovery(
+    int logId, {
+    required bool Function(List<Map<String, dynamic>> lines, int? orderId, int? rentalId) isSettledFn,
+  }) {
+    return attachedDatabase.transaction(() async {
+      final log = await (select(paymentLogs)..where((p) => p.id.equals(logId)))
+          .getSingleOrNull();
+      if (log == null || (log.isRecovery ?? 0) != 1) {
+        return (reversed: false, attachmentPaths: const <String>[]);
+      }
+
+      int? targetRentalId = log.fallbackRentalId;
+      if (targetRentalId == null && log.orderId != null) {
+        final lines = await (select(rentals)
+              ..where((r) => r.orderId.equals(log.orderId!))
+              ..orderBy([(r) => OrderingTerm.asc(r.id)])
+              ..limit(1))
+            .get();
+        if (lines.isNotEmpty) targetRentalId = lines.first.id;
+      }
+
+      if (targetRentalId != null) {
+        final head = await (select(rentals)..where((r) => r.id.equals(targetRentalId!)))
+            .getSingleOrNull();
+        if (head != null) {
+          await (update(rentals)..where((r) => r.id.equals(targetRentalId!))).write(
+            RentalsCompanion(
+              badDebt: Value((head.badDebt ?? 0.0) + log.amount),
+              advanceDeposit: Value(((head.advanceDeposit ?? 0.0) - log.amount).clamp(0.0, double.infinity)),
+            ),
+          );
+        }
+      }
+
+      final attRows = await (select(attachments)
+            ..where((a) => a.entityType.equals('payment_log') & a.entityId.equals(logId)))
+          .get();
+      final paths = attRows.map((a) => a.storedRelPath).where((p) => p.isNotEmpty).toList();
+      await (delete(attachments)
+            ..where((a) => a.entityType.equals('payment_log') & a.entityId.equals(logId)))
+          .go();
+      await (delete(paymentLogs)..where((p) => p.id.equals(logId))).go();
+
+      if (targetRentalId != null) {
+        await attachedDatabase.ordersDao.syncGroupSettlement(
+          orderId: log.orderId,
+          rentalId: targetRentalId,
+          isSettledFn: isSettledFn,
+        );
+      }
+      return (reversed: true, attachmentPaths: paths);
+    });
+  }
+
   // ------------------------------------------
   // ACCOUNTS PAYABLE (A/P) PAYMENTS
   // ------------------------------------------
@@ -623,6 +983,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     required String method,
     required String paidAt,
     String referenceNo = '',
+    String customBatchId = '',
   }) {
     return attachedDatabase.transaction(() async {
       await attachedDatabase.ensureVendorPaymentLogsTableExists();
@@ -631,7 +992,9 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       final fyStartMonth = biz?.fyStartMonth ?? 4;
       final dt = dbSafeParseDate(paidAt) ?? DateTime.now();
       final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
-      final batchId = await attachedDatabase.ordersDao.generateNextSequence('VPAY', fyPrefix);
+      final batchId = customBatchId.trim().isNotEmpty
+          ? customBatchId.trim()
+          : await attachedDatabase.ordersDao.generateNextSequence('VPAY', fyPrefix);
       final logIds = <int>[];
 
       for (final alloc in allocations) {
@@ -697,6 +1060,29 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
 
       final Map<int, ({double amt, double disc, double ro})> byPo = {};
       for (final row in logsToDelete) {
+        final methodStr = row.method.trim();
+        final isDebitNoteRow = methodStr == 'Debit Note' || methodStr == 'Credit Note';
+        if (isDebitNoteRow) {
+          // Reverse the matching non-cash note_allocations entry without touching amountPaid
+          final noteNo = (row.referenceNo ?? '').trim();
+          final targetId = row.poId;
+          final absAmt = row.amount.abs();
+          if (absAmt > 0.009) {
+            final matchingNote = noteNo.isNotEmpty
+                ? await (select(creditDebitNotes)..where((n) => n.noteNumber.equals(noteNo))).getSingleOrNull()
+                : null;
+            final allocRows = await (select(noteAllocations)
+                  ..where((a) =>
+                      a.targetDocId.equals(targetId) &
+                      (matchingNote != null ? a.noteId.equals(matchingNote.id) : const Constant(true))))
+                .get();
+            final toRemove = allocRows.where((a) => (a.amount - absAmt).abs() <= 0.01).toList();
+            if (toRemove.isNotEmpty) {
+              await (delete(noteAllocations)..where((a) => a.id.equals(toRemove.last.id))).go();
+            }
+          }
+          continue;
+        }
         final poId = row.poId;
         final amt = row.amount;
         final disc = row.discount ?? 0.0;
@@ -815,8 +1201,647 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       case 'business_logo':
       case 'business_account':
         return entityId == 1;
+      case 'credit_debit_note':
+        return (await (select(creditDebitNotes)..where((n) => n.id.equals(entityId))).getSingleOrNull()) != null;
       default:
         return false;
     }
+  }
+
+  // ------------------------------------------
+  // CREDIT NOTES (A/R), DEBIT NOTES (A/P) & DEDUCTION CLAIMS
+  // ------------------------------------------
+
+  Future<String> peekNextCreditDebitNoteNumber(String side, String issueDate) async {
+    final prefix = side == 'AP' ? 'DN' : 'CN';
+    final year = issueDate.length >= 4 ? issueDate.substring(0, 4) : '${DateTime.now().year}';
+    final seqKey = '${prefix}_$year';
+    final existing = await (select(sequences)..where((s) => s.seqKey.equals(seqKey))).getSingleOrNull();
+    return '$prefix-$year-${(existing?.seqValue ?? 0) + 1}';
+  }
+
+  Future<String> _nextNoteNumber(String side, String issueDate) async {
+    final prefix = side == 'AP' ? 'DN' : 'CN';
+    final year = issueDate.length >= 4 ? issueDate.substring(0, 4) : '${DateTime.now().year}';
+    final seqKey = '${prefix}_$year';
+    final existing = await (select(sequences)..where((s) => s.seqKey.equals(seqKey))).getSingleOrNull();
+    final nextVal = (existing?.seqValue ?? 0) + 1;
+    await into(sequences).insertOnConflictUpdate(
+      SequencesCompanion(
+        seqKey: Value(seqKey),
+        seqValue: Value(nextVal),
+      ),
+    );
+    return '$prefix-$year-$nextVal';
+  }
+
+  Future<int> createCreditDebitNote({
+    required String side, // 'AR' | 'AP'
+    required String sourceDocType, // 'order' | 'purchase_order'
+    required int sourceDocId,
+    int? partyId,
+    String partyName = '',
+    required String issueDate,
+    String status = 'issued', // 'pending' | 'issued'
+    String externalRefNo = '',
+    String reasonCode = 'Other',
+    bool affectsTax = true,
+    required double subtotal,
+    double taxRate = 0.0,
+    double taxAmount = 0.0,
+    double? grandTotalOverride,
+    double autoAllocateCap = 0.0, // Kept for backward compatibility; UI always passes 0.0 (cleared via Bulk Settle)
+    List<Map<String, dynamic>> lineItems = const [],
+    String notes = '',
+  }) {
+    return attachedDatabase.transaction(() async {
+      final normSide = side == 'AP' ? 'AP' : 'AR';
+      final normSourceType = normSide == 'AP' ? 'purchase_order' : 'order';
+      final normStatus = status == 'pending' ? 'pending' : 'issued';
+      final effTaxAmt = affectsTax ? taxAmount : 0.0;
+      final effTaxRate = affectsTax ? taxRate : 0.0;
+      final grandTotal = double.parse(
+        (grandTotalOverride ?? (subtotal + effTaxAmt)).toStringAsFixed(2),
+      );
+      final noteNum = normStatus == 'issued' ? await _nextNoteNumber(normSide, issueDate) : '';
+
+      final noteId = await into(creditDebitNotes).insert(
+        CreditDebitNotesCompanion.insert(
+          noteNumber: Value(noteNum),
+          side: Value(normSide),
+          sourceDocType: Value(normSourceType),
+          sourceDocId: sourceDocId,
+          partyId: Value(partyId),
+          partyName: Value(partyName),
+          issueDate: issueDate,
+          status: Value(normStatus),
+          externalRefNo: Value(externalRefNo.trim()),
+          reasonCode: Value(reasonCode.trim().isEmpty ? 'Other' : reasonCode.trim()),
+          affectsTax: Value(affectsTax ? 1 : 0),
+          subtotal: Value(double.parse(subtotal.toStringAsFixed(2))),
+          taxRate: Value(effTaxRate),
+          taxAmount: Value(double.parse(effTaxAmt.toStringAsFixed(2))),
+          grandTotal: Value(grandTotal),
+          refundedAmount: const Value(0.0),
+          notes: Value(notes.trim()),
+          voidedAt: const Value(''),
+        ),
+      );
+
+      for (final li in lineItems) {
+        final name = (li['itemName'] as String? ?? '').trim();
+        if (name.isEmpty) continue;
+        final qty = (li['qty'] as num?)?.toDouble() ?? 1.0;
+        final rate = (li['unitRate'] as num?)?.toDouble() ?? 0.0;
+        final tRate = affectsTax ? ((li['taxRate'] as num?)?.toDouble() ?? 0.0) : 0.0;
+        final tAmt = affectsTax ? ((li['taxAmount'] as num?)?.toDouble() ?? 0.0) : 0.0;
+        final tCode = (li['taxCode'] as String? ?? '').trim();
+        final lTotal = (li['lineTotal'] as num?)?.toDouble() ?? (qty * rate);
+        await into(creditDebitNoteItems).insert(
+          CreditDebitNoteItemsCompanion.insert(
+            noteId: noteId,
+            itemId: Value(li['itemId'] as int?),
+            itemName: name,
+            qty: Value(qty),
+            unitRate: Value(double.parse(rate.toStringAsFixed(2))),
+            taxRate: Value(tRate),
+            taxAmount: Value(double.parse(tAmt.toStringAsFixed(2))),
+            taxCode: Value(tCode),
+            lineTotal: Value(double.parse(lTotal.toStringAsFixed(2))),
+          ),
+        );
+      }
+
+      if (normStatus == 'issued' && autoAllocateCap > 0.009) {
+        final allocAmt = double.parse(
+          (grandTotal < autoAllocateCap ? grandTotal : autoAllocateCap).toStringAsFixed(2),
+        );
+        if (allocAmt > 0.009) {
+          await into(noteAllocations).insert(
+            NoteAllocationsCompanion.insert(
+              noteId: noteId,
+              targetDocType: Value(normSourceType),
+              targetDocId: sourceDocId,
+              amount: allocAmt,
+              allocatedAt: dbIsoNow(),
+            ),
+          );
+        }
+      }
+      return noteId;
+    });
+  }
+
+  /// Approves a pending deduction claim (full or partial).
+  /// When [approvedAmount] < original claimed amount, the rejected remainder stays in notes & returns to invoice due.
+  Future<String> approvePendingClaim(
+    int noteId, {
+    required double approvedAmount,
+    required bool affectsTax,
+    double taxRate = 0.0,
+    double autoAllocateCap = 0.0,
+    String? issueDate,
+    String noteSuffix = '',
+  }) {
+    return attachedDatabase.transaction(() async {
+      final row = await (select(creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingleOrNull();
+      if (row == null) throw Exception('Note not found.');
+      if (row.status != 'pending') throw Exception('Only pending claims can be approved.');
+      if (approvedAmount <= 0.009) throw Exception('Approved amount must be greater than zero.');
+      if (approvedAmount > row.grandTotal + 0.01) {
+        throw Exception('Approved amount cannot exceed claimed amount.');
+      }
+
+      final effDate = (issueDate ?? '').trim().isNotEmpty ? issueDate!.trim() : row.issueDate;
+      final noteNum = await _nextNoteNumber(row.side, effDate);
+      final double sub;
+      final double taxAmt;
+      if (affectsTax && taxRate > 0) {
+        sub = double.parse((approvedAmount / (1 + taxRate / 100)).toStringAsFixed(2));
+        taxAmt = double.parse((approvedAmount - sub).toStringAsFixed(2));
+      } else {
+        sub = double.parse(approvedAmount.toStringAsFixed(2));
+        taxAmt = 0.0;
+      }
+
+      final isPartial = (row.grandTotal - approvedAmount) > 0.01;
+      final rejectedPart = isPartial ? (row.grandTotal - approvedAmount) : 0.0;
+      final parts = <String>[
+        if ((row.notes ?? '').trim().isNotEmpty) row.notes!.trim(),
+        if (isPartial) 'Partial approval: rejected ${rejectedPart.toStringAsFixed(2)} of ${row.grandTotal.toStringAsFixed(2)} claim.',
+        if (noteSuffix.trim().isNotEmpty) noteSuffix.trim(),
+      ];
+
+      await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
+        CreditDebitNotesCompanion(
+          noteNumber: Value(noteNum),
+          status: const Value('issued'),
+          issueDate: Value(effDate),
+          affectsTax: Value(affectsTax ? 1 : 0),
+          subtotal: Value(sub),
+          taxRate: Value(affectsTax ? taxRate : 0.0),
+          taxAmount: Value(taxAmt),
+          grandTotal: Value(double.parse(approvedAmount.toStringAsFixed(2))),
+          notes: Value(parts.join(' | ')),
+        ),
+      );
+
+      if (autoAllocateCap > 0.009) {
+        final allocAmt = double.parse(
+          (approvedAmount < autoAllocateCap ? approvedAmount : autoAllocateCap).toStringAsFixed(2),
+        );
+        if (allocAmt > 0.009) {
+          await into(noteAllocations).insert(
+            NoteAllocationsCompanion.insert(
+              noteId: noteId,
+              targetDocType: Value(row.sourceDocType),
+              targetDocId: row.sourceDocId,
+              amount: allocAmt,
+              allocatedAt: dbIsoNow(),
+            ),
+          );
+        }
+      }
+      return noteNum;
+    });
+  }
+
+  Future<void> rejectPendingClaim(int noteId, {String reason = ''}) async {
+    final row = await (select(creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingleOrNull();
+    if (row == null) throw Exception('Note not found.');
+    if (row.status != 'pending') throw Exception('Only pending claims can be rejected.');
+    final updatedNotes = [
+      if ((row.notes ?? '').trim().isNotEmpty) row.notes!.trim(),
+      if (reason.trim().isNotEmpty) 'Rejected: ${reason.trim()}',
+    ].join(' | ');
+    await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
+      CreditDebitNotesCompanion(
+        status: const Value('rejected'),
+        notes: Value(updatedNotes),
+        voidedAt: Value(dbIsoNow()),
+      ),
+    );
+  }
+
+  Future<void> updateCreditDebitNote(
+    int noteId, {
+    String? externalRefNo,
+    String? notes,
+    String? issueDate,
+    double? subtotal,
+    double? taxRate,
+    double? taxAmount,
+    double? grandTotal,
+  }) {
+    return attachedDatabase.transaction(() async {
+      final row = await (select(creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingleOrNull();
+      if (row == null) throw Exception('Note not found.');
+      if (row.status == 'voided' || row.status == 'rejected') {
+        throw Exception('Cannot edit a voided or rejected note.');
+      }
+      final existingAllocs = await (select(noteAllocations)..where((a) => a.noteId.equals(noteId))).get();
+      final allocSum = existingAllocs.fold<double>(0.0, (s, a) => s + a.amount);
+      if (allocSum > 0.009 || (row.refundedAmount ?? 0.0) > 0.009) {
+        throw Exception('Cannot edit a note with active allocations or refunds. Void or un-allocate first.');
+      }
+
+      await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
+        CreditDebitNotesCompanion(
+          externalRefNo: externalRefNo != null ? Value(externalRefNo) : const Value.absent(),
+          notes: notes != null ? Value(notes) : const Value.absent(),
+          issueDate: issueDate != null ? Value(issueDate) : const Value.absent(),
+          subtotal: subtotal != null ? Value(subtotal) : const Value.absent(),
+          taxRate: taxRate != null ? Value(taxRate) : const Value.absent(),
+          taxAmount: taxAmount != null ? Value(taxAmount) : const Value.absent(),
+          grandTotal: grandTotal != null ? Value(grandTotal) : const Value.absent(),
+        ),
+      );
+    });
+  }
+
+  Future<void> voidCreditDebitNote(int noteId, {String reason = ''}) {
+    return attachedDatabase.transaction(() async {
+      final row = await (select(creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingleOrNull();
+      if (row == null) throw Exception('Note not found.');
+      if (row.status == 'voided') return;
+      if ((row.refundedAmount ?? 0.0) > 0.01) {
+        throw Exception('Cannot void a note with active cash/bank refunds. Reverse the refund first.');
+      }
+      await (delete(noteAllocations)..where((a) => a.noteId.equals(noteId))).go();
+      final updatedNotes = [
+        if ((row.notes ?? '').trim().isNotEmpty) row.notes!.trim(),
+        if (reason.trim().isNotEmpty) 'Voided: ${reason.trim()}',
+      ].join(' | ');
+      await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
+        CreditDebitNotesCompanion(
+          status: const Value('voided'),
+          notes: Value(updatedNotes),
+          voidedAt: Value(dbIsoNow()),
+        ),
+      );
+    });
+  }
+
+  Future<void> allocateCreditToTarget(
+    int noteId, {
+    required int targetDocId,
+    required double amount,
+  }) {
+    return attachedDatabase.transaction(() async {
+      final row = await (select(creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingleOrNull();
+      if (row == null || row.status != 'issued') {
+        throw Exception('Only issued notes can be allocated.');
+      }
+      final existingAllocs = await (select(noteAllocations)..where((a) => a.noteId.equals(noteId))).get();
+      final used = existingAllocs.fold<double>(0.0, (s, a) => s + a.amount);
+      final available = (row.grandTotal - used - (row.refundedAmount ?? 0.0)).clamp(0.0, double.infinity);
+      if (amount <= 0.009 || amount > available + 0.01) {
+        throw Exception('Amount exceeds available credit (${available.toStringAsFixed(2)}).');
+      }
+      await into(noteAllocations).insert(
+        NoteAllocationsCompanion.insert(
+          noteId: noteId,
+          targetDocType: Value(row.sourceDocType),
+          targetDocId: targetDocId,
+          amount: double.parse(amount.toStringAsFixed(2)),
+          allocatedAt: dbIsoNow(),
+        ),
+      );
+    });
+  }
+
+  Future<int> refundAvailableCredit(
+    int noteId, {
+    required double amount,
+    required String method,
+    String? paidAt,
+    String referenceNo = '',
+  }) {
+    return attachedDatabase.transaction(() async {
+      final row = await (select(creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingleOrNull();
+      if (row == null || row.status != 'issued') {
+        throw Exception('Only issued notes can be refunded.');
+      }
+      final existingAllocs = await (select(noteAllocations)..where((a) => a.noteId.equals(noteId))).get();
+      final used = existingAllocs.fold<double>(0.0, (s, a) => s + a.amount);
+      final available = (row.grandTotal - used - (row.refundedAmount ?? 0.0)).clamp(0.0, double.infinity);
+      if (amount <= 0.009 || amount > available + 0.01) {
+        throw Exception('Refund exceeds available credit (${available.toStringAsFixed(2)}).');
+      }
+      final dt = (paidAt ?? '').trim().isNotEmpty ? paidAt!.trim() : dbIsoNow();
+      final ref = referenceNo.trim().isNotEmpty
+          ? referenceNo.trim()
+          : (row.noteNumber ?? '');
+
+      final int logId;
+      if (row.side == 'AP') {
+        await attachedDatabase.ensureVendorPaymentLogsTableExists();
+        logId = await into(vendorPaymentLogs).insert(
+          VendorPaymentLogsCompanion.insert(
+            poId: row.sourceDocId,
+            amount: -amount, // Negative vendor payment = cash/bank inflow (refund from supplier)
+            method: method,
+            paidAt: dt,
+            referenceNo: Value(ref),
+          ),
+        );
+      } else {
+        logId = await into(paymentLogs).insert(
+          PaymentLogsCompanion.insert(
+            orderId: Value(row.sourceDocId),
+            amount: -amount, // Negative customer payment = cash/bank outflow (refund to customer)
+            method: Value(method),
+            paidAt: Value(dt),
+            referenceNo: Value(ref),
+          ),
+        );
+      }
+
+      await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
+        CreditDebitNotesCompanion(
+          refundedAmount: Value(double.parse(((row.refundedAmount ?? 0.0) + amount).toStringAsFixed(2))),
+        ),
+      );
+      return logId;
+    });
+  }
+
+  Future<Map<int, double>> getAllocatedCreditByTarget(String targetDocType) async {
+    final rows = await customSelect(
+      '''
+      SELECT a.targetDocId, SUM(a.amount) AS totalAllocated
+      FROM note_allocations a
+      JOIN credit_debit_notes n ON a.noteId = n.id
+      WHERE n.status = 'issued' AND a.targetDocType = ?
+      GROUP BY a.targetDocId
+      ''',
+      variables: [Variable.withString(targetDocType)],
+      readsFrom: {noteAllocations, creditDebitNotes},
+    ).get();
+    final map = <int, double>{};
+    for (final r in rows) {
+      final id = r.read<int>('targetDocId');
+      final amt = r.read<double?>('totalAllocated') ?? 0.0;
+      if (amt > 0.009) map[id] = amt;
+    }
+    return map;
+  }
+
+  /// Returns exact issued CN/DN allocations per target doc ID so UI cards and search bars
+  /// can display and match note numbers (e.g. CN-2026-2 / DN-2026-4) without printing PDFs.
+  Future<Map<int, List<({String noteNumber, double amount})>>> getAllocatedCreditDetailsByTarget(
+    String targetDocType,
+  ) async {
+    final rows = await customSelect(
+      '''
+      SELECT a.targetDocId, COALESCE(n.noteNumber, '') AS noteNumber, SUM(a.amount) AS totalAmt
+      FROM note_allocations a
+      JOIN credit_debit_notes n ON a.noteId = n.id
+      WHERE n.status = 'issued' AND a.targetDocType = ?
+      GROUP BY a.targetDocId, n.noteNumber
+      ORDER BY a.targetDocId ASC, MIN(a.id) ASC
+      ''',
+      variables: [Variable.withString(targetDocType)],
+      readsFrom: {noteAllocations, creditDebitNotes},
+    ).get();
+    final map = <int, List<({String noteNumber, double amount})>>{};
+    for (final r in rows) {
+      final id = r.read<int>('targetDocId');
+      final amt = r.read<double?>('totalAmt') ?? 0.0;
+      if (amt <= 0.009) continue;
+      final noteNo = r.read<String?>('noteNumber')?.trim() ?? '';
+      map.putIfAbsent(id, () => []).add((noteNumber: noteNo, amount: amt));
+    }
+    return map;
+  }
+
+  Future<List<Map<String, dynamic>>> getCreditDebitNoteItems(int noteId) async {
+    final rows = await (select(creditDebitNoteItems)
+          ..where((i) => i.noteId.equals(noteId))
+          ..orderBy([(i) => OrderingTerm.asc(i.id)]))
+        .get();
+    return rows.map((r) => r.toJson()).toList();
+  }
+
+  /// Atomically applies one or more open Credit/Debit Note amounts to target Invoices/Bills.
+  /// Works even with zero Cash/Bank payment during Bulk Settle.
+  Future<int> applyCreditsInBulk(
+    List<({int noteId, int targetDocId, double amount})> allocations, {
+    String batchId = '',
+    String? paidAt,
+  }) {
+    return attachedDatabase.transaction(() async {
+      final effectiveDate = (paidAt ?? '').trim().isNotEmpty ? paidAt!.trim() : dbIsoNow();
+      final biz = await (select(businessInfos)..where((b) => b.id.equals(1)))
+          .getSingleOrNull();
+      final fyStartMonth = biz?.fyStartMonth ?? 4;
+      final dt = dbSafeParseDate(effectiveDate) ?? DateTime.now();
+      final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
+      String resolvedBatchId = batchId.trim();
+      int inserted = 0;
+      for (final a in allocations) {
+        if (a.amount <= 0.009) continue;
+        final row = await (select(creditDebitNotes)..where((n) => n.id.equals(a.noteId))).getSingleOrNull();
+        if (row == null || row.status != 'issued') {
+          throw Exception('Only issued notes can be applied.');
+        }
+        if (resolvedBatchId.isEmpty) {
+          resolvedBatchId = await attachedDatabase.ordersDao.generateNextSequence(
+            row.side == 'AP' ? 'VPAY' : 'PAY',
+            fyPrefix,
+          );
+        }
+        final existingAllocs = await (select(noteAllocations)..where((x) => x.noteId.equals(a.noteId))).get();
+        final used = existingAllocs.fold<double>(0.0, (s, x) => s + x.amount);
+        final available = (row.grandTotal - used - (row.refundedAmount ?? 0.0)).clamp(0.0, double.infinity);
+        if (a.amount > available + 0.01) {
+          throw Exception('${row.noteNumber} has only ${available.toStringAsFixed(2)} open credit available.');
+        }
+        final amt = double.parse((a.amount > available ? available : a.amount).toStringAsFixed(2));
+        if (amt <= 0.009) continue;
+        await into(noteAllocations).insert(
+          NoteAllocationsCompanion.insert(
+            noteId: a.noteId,
+            targetDocType: Value(row.sourceDocType),
+            targetDocId: a.targetDocId,
+            amount: amt,
+            allocatedAt: effectiveDate,
+          ),
+        );
+
+        // Record non-cash audit entry in payment history for CN/DN settlement (even during 0-cash bulk settle)
+        if (row.side == 'AP') {
+          await attachedDatabase.ensureVendorPaymentLogsTableExists();
+          await into(vendorPaymentLogs).insert(
+            VendorPaymentLogsCompanion.insert(
+              poId: a.targetDocId,
+              amount: -amt,
+              method: 'Debit Note',
+              paidAt: effectiveDate,
+              batchId: Value(resolvedBatchId),
+              referenceNo: Value(row.noteNumber),
+            ),
+          );
+        } else {
+          await into(paymentLogs).insert(
+            PaymentLogsCompanion.insert(
+              amount: -amt,
+              orderId: Value(a.targetDocId),
+              method: const Value('Credit Note'),
+              paidAt: Value(effectiveDate),
+              batchId: Value(resolvedBatchId),
+              referenceNo: Value(row.noteNumber),
+            ),
+          );
+        }
+
+        inserted++;
+      }
+      return inserted;
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> getCreditDebitNotes({
+    String? side,
+    String? status,
+    int? sourceDocId,
+  }) async {
+    final clauses = <String>[];
+    final vars = <Variable<Object>>[];
+    if (side != null && side.isNotEmpty) {
+      clauses.add('n.side = ?');
+      vars.add(Variable.withString(side));
+    }
+    if (status != null && status.isNotEmpty) {
+      clauses.add('n.status = ?');
+      vars.add(Variable.withString(status));
+    }
+    if (sourceDocId != null) {
+      clauses.add('n.sourceDocId = ?');
+      vars.add(Variable.withInt(sourceDocId));
+    }
+    final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+
+    final rows = await customSelect(
+      '''
+      SELECT n.*,
+             COALESCE((SELECT SUM(a.amount) FROM note_allocations a WHERE a.noteId = n.id), 0) AS allocatedAmount,
+             CASE
+               WHEN n.sourceDocType = 'purchase_order' THEN (
+                 SELECT CASE WHEN COALESCE(p.billNumber, '') != '' THEN p.billNumber ELSE COALESCE(p.poNumber, 'PO-' || p.id) END
+                 FROM purchase_orders p WHERE p.id = n.sourceDocId
+               )
+               ELSE (
+                 SELECT CASE WHEN COALESCE(o.invoiceNumber, '') != '' THEN o.invoiceNumber ELSE COALESCE(o.proformaNumber, 'ORD-' || o.id) END
+                 FROM orders o WHERE o.id = n.sourceDocId
+               )
+             END AS sourceDocLabel,
+             CASE
+               WHEN n.sourceDocType = 'purchase_order' THEN (SELECT COALESCE(p.receivedDate, p.orderDate, '') FROM purchase_orders p WHERE p.id = n.sourceDocId)
+               ELSE (SELECT COALESCE(o.createdDate, '') FROM orders o WHERE o.id = n.sourceDocId)
+             END AS sourceDocDate,
+             COALESCE((SELECT COUNT(*) FROM credit_debit_note_items ci WHERE ci.noteId = n.id), 0) AS itemCount,
+             COALESCE((SELECT COUNT(*) FROM attachments att WHERE att.entityType = 'credit_debit_note' AND att.entityId = n.id), 0) AS attachmentCount,
+             COALESCE((
+               SELECT GROUP_CONCAT(
+                 CASE
+                   WHEN a.targetDocType = 'purchase_order' THEN (
+                     SELECT CASE WHEN COALESCE(p.billNumber, '') != '' THEN COALESCE(p.poNumber, '') || ' ' || p.billNumber ELSE COALESCE(p.poNumber, 'PO-' || p.id) END
+                     FROM purchase_orders p WHERE p.id = a.targetDocId
+                   )
+                   ELSE (
+                     SELECT CASE WHEN COALESCE(o.invoiceNumber, '') != '' THEN o.invoiceNumber ELSE COALESCE(o.proformaNumber, 'ORD-' || o.id) END
+                     FROM orders o WHERE o.id = a.targetDocId
+                   )
+                 END,
+                 ', '
+               )
+               FROM note_allocations a WHERE a.noteId = n.id
+             ), '') AS allocatedTargetLabels
+      FROM credit_debit_notes n
+      $where
+      ORDER BY n.issueDate DESC, n.id DESC
+      ''',
+      variables: vars,
+      readsFrom: {creditDebitNotes, noteAllocations, creditDebitNoteItems, orders, purchaseOrders, attachments},
+    ).get();
+
+    return rows.map((r) {
+      final m = Map<String, dynamic>.from(r.data);
+      final gt = (m['grandTotal'] as num?)?.toDouble() ?? 0.0;
+      final alloc = (m['allocatedAmount'] as num?)?.toDouble() ?? 0.0;
+      final ref = (m['refundedAmount'] as num?)?.toDouble() ?? 0.0;
+      m['availableCredit'] = (m['status'] == 'issued')
+          ? (gt - alloc - ref).clamp(0.0, double.infinity)
+          : 0.0;
+      return m;
+    }).toList();
+  }
+
+  Future<Map<String, dynamic>?> getCreditDebitNoteById(int noteId) async {
+    final rows = await customSelect(
+      '''
+      SELECT n.*,
+             COALESCE(c.taxRegNo, '') AS partyTaxRegNo,
+             COALESCE(c.phone, '') AS partyPhone,
+             COALESCE(c.email, '') AS partyEmail,
+             COALESCE(c.address, '') AS partyAddress,
+             COALESCE((SELECT SUM(a.amount) FROM note_allocations a WHERE a.noteId = n.id), 0) AS allocatedAmount,
+             CASE
+               WHEN n.sourceDocType = 'purchase_order' THEN (
+                 SELECT CASE WHEN COALESCE(p.billNumber, '') != '' THEN p.billNumber ELSE COALESCE(p.poNumber, 'PO-' || p.id) END
+                 FROM purchase_orders p WHERE p.id = n.sourceDocId
+               )
+               ELSE (
+                 SELECT CASE WHEN COALESCE(o.invoiceNumber, '') != '' THEN o.invoiceNumber ELSE COALESCE(o.proformaNumber, 'ORD-' || o.id) END
+                 FROM orders o WHERE o.id = n.sourceDocId
+               )
+             END AS sourceDocLabel,
+             CASE
+               WHEN n.sourceDocType = 'purchase_order' THEN (SELECT COALESCE(p.receivedDate, p.orderDate, '') FROM purchase_orders p WHERE p.id = n.sourceDocId)
+               ELSE (SELECT COALESCE(o.createdDate, '') FROM orders o WHERE o.id = n.sourceDocId)
+             END AS sourceDocDate,
+             COALESCE((SELECT COUNT(*) FROM attachments att WHERE att.entityType = 'credit_debit_note' AND att.entityId = n.id), 0) AS attachmentCount
+      FROM credit_debit_notes n
+      LEFT JOIN customers c ON c.id = n.partyId
+      WHERE n.id = ?
+      ''',
+      variables: [Variable.withInt(noteId)],
+      readsFrom: {creditDebitNotes, noteAllocations, orders, purchaseOrders, attachments, customers},
+    ).get();
+    if (rows.isEmpty) return null;
+    final m = Map<String, dynamic>.from(rows.first.data);
+    final gt = (m['grandTotal'] as num?)?.toDouble() ?? 0.0;
+    final alloc = (m['allocatedAmount'] as num?)?.toDouble() ?? 0.0;
+    final ref = (m['refundedAmount'] as num?)?.toDouble() ?? 0.0;
+    m['availableCredit'] = (m['status'] == 'issued')
+        ? (gt - alloc - ref).clamp(0.0, double.infinity)
+        : 0.0;
+    final allocRows = await (select(noteAllocations)..where((a) => a.noteId.equals(noteId))).get();
+    m['allocations'] = allocRows.map((a) => a.toJson()).toList();
+    final itemRows = await (select(creditDebitNoteItems)
+          ..where((i) => i.noteId.equals(noteId))
+          ..orderBy([(i) => OrderingTerm.asc(i.id)]))
+        .get();
+    m['items'] = itemRows.map((i) => i.toJson()).toList();
+    return m;
+  }
+
+  Future<List<Map<String, dynamic>>> getNoteAllocationsForTargetDoc(
+    String targetDocType,
+    int targetDocId,
+  ) async {
+    final rows = await customSelect(
+      '''
+      SELECT a.*, n.noteNumber, n.side
+      FROM note_allocations a
+      JOIN credit_debit_notes n ON n.id = a.noteId
+      WHERE a.targetDocType = ? AND a.targetDocId = ?
+      ORDER BY a.id ASC
+      ''',
+      variables: [Variable.withString(targetDocType), Variable.withInt(targetDocId)],
+      readsFrom: {noteAllocations, creditDebitNotes},
+    ).get();
+    return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
 }

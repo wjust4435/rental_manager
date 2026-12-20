@@ -73,9 +73,10 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
     if (search != null && search.isNotEmpty) {
       where =
-          "WHERE rentals.contractor LIKE ? OR items.name LIKE ? OR COALESCE(orders.proformaNumber, '') LIKE ? OR COALESCE(orders.invoiceNumber, '') LIKE ? OR COALESCE(orders.customerRefNo, '') LIKE ?";
+          "WHERE rentals.contractor LIKE ? OR items.name LIKE ? OR COALESCE(orders.proformaNumber, '') LIKE ? OR COALESCE(orders.invoiceNumber, '') LIKE ? OR COALESCE(orders.customerRefNo, '') LIKE ? "
+          "OR EXISTS (SELECT 1 FROM note_allocations na JOIN credit_debit_notes n ON n.id = na.noteId WHERE n.status = 'issued' AND na.targetDocType = 'order' AND na.targetDocId = rentals.orderId AND COALESCE(n.noteNumber, '') LIKE ?)";
       final pattern = '%$search%';
-      vars.addAll(List.filled(5, Variable.withString(pattern)));
+      vars.addAll(List.filled(6, Variable.withString(pattern)));
     }
 
     String limitClause = '';
@@ -917,6 +918,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       }
 
       for (final oid in touchedOrders) {
+        await (attachedDatabase.delete(attachedDatabase.noteAllocations)..where((a) => a.targetDocType.equals('order') & a.targetDocId.equals(oid))).go();
         final rows = await (select(rentals)..where((r) => r.orderId.equals(oid))).get();
         final totalAdv = rows.fold<double>(0.0, (s, r) => s + (r.advanceDeposit ?? 0.0));
         await (update(rentals)..where((r) => r.orderId.equals(oid))).write(

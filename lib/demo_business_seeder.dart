@@ -162,16 +162,19 @@ class DemoBusinessSeeder {
     final orderScanBytes = _buildDocumentScanPng(accent: img.ColorRgb8(13, 148, 136), seed: 3);
     final poBillScanBytes = _buildDocumentScanPng(accent: img.ColorRgb8(37, 99, 235), seed: 7);
     final expReceiptBytes = _buildDocumentScanPng(accent: img.ColorRgb8(217, 119, 6), seed: 11);
+    final cndnScanBytes = _buildDocumentScanPng(accent: img.ColorRgb8(168, 85, 247), seed: 15);
 
     const logoRel = 'business_logo_1_a1b2c3d4-0001-4000-8000-000000000001.png';
     const orderRel = 'order_9_a1b2c3d4-0002-4000-8000-000000000002.png';
     const poRel = 'purchase_order_6_a1b2c3d4-0003-4000-8000-000000000003.png';
     const expRel = 'expense_3_a1b2c3d4-0004-4000-8000-000000000004.png';
+    const cndnRel = 'cndn_4_a1b2c3d4-0005-4000-8000-000000000005.png';
 
     await File('${mediaDir.path}/$logoRel').writeAsBytes(logoBytes, flush: true);
     await File('${mediaDir.path}/$orderRel').writeAsBytes(orderScanBytes, flush: true);
     await File('${mediaDir.path}/$poRel').writeAsBytes(poBillScanBytes, flush: true);
     await File('${mediaDir.path}/$expRel').writeAsBytes(expReceiptBytes, flush: true);
+    await File('${mediaDir.path}/$cndnRel').writeAsBytes(cndnScanBytes, flush: true);
 
     String shaHex(Uint8List b) => sha256.convert(b).toString();
 
@@ -593,7 +596,28 @@ class DemoBusinessSeeder {
       await addRental(itemId: 6, orderId: 24, customerId: 5, contractor: 'Epsilon Demo Works', phone: '5550100005', address: 'Sample West Hub Bay 2', advanceDeposit: 200.0, qty: 5, checkoutDate: isoAt(0), rentalRate: 8.0, paymentMethod: 'Cash', taxRate: 0.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day', expectedReturnDate: isoAt(6), notes: 'Same-day dispatch (Day-0 zero-charge preview)');
       await addPayLog(orderId: 24, amount: 200.0, method: 'Cash', paidAt: isoAt(0));
 
-      // Purchase Orders, Vendor Hire-Ins & Vendor Bills (17 POs)
+      // 25. Returned & Settled via Bulk Settle Split (CN + Cash) - Alpha Demo Builders
+      final o25Out = isoAt(-20);
+      final o25Ret = isoAt(-15);
+      final o25SettleDt = isoAt(-2);
+      final o25Rent = _calculateLineRent(qty: 10, rate: 10.0, checkoutStr: o25Out, returnStr: o25Ret, returned: 1, billingUnit: 'day', anchorNow: today);
+      final o25Total = _round2(_lineGrand(gross: o25Rent, taxRate: 12.0, taxMode: 'exclusive'));
+      const o25Cn = 200.0;
+      final o25Cash = _round2(o25Total - o25Cn);
+      await addOrder(orderId: 25, customerId: 1, customerName: 'Alpha Demo Builders', createdDate: o25Out, proformaNumber: 'ORD-$currFy-24', invoiceNumber: 'INV-$currFy-15', paymentTermDays: 15, dueDate: dueIsoFromBase(o25Ret, 15));
+      await addRental(itemId: 1, orderId: 25, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', address: 'Sample North Block C', advanceDeposit: o25Cash, qty: 10, checkoutDate: o25Out, rentalRate: 10.0, returned: 1, returnDate: o25Ret, isSettled: 1, paymentMethod: 'Cash', invoiceNumber: 'INV-$currFy-15', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', notes: 'Settled via Bulk Settle: CN + Cash split');
+      await addPayLog(orderId: 25, amount: o25Cash, method: 'Cash', paidAt: o25SettleDt, batchId: 'PAY-$currFy-2');
+
+      // 26. Returned & Settled 100% via Credit Note ONLY (Zero Cash) - Gamma Demo Infra Ltd
+      final o26Out = isoAt(-18);
+      final o26Ret = isoAt(-13);
+      final o26SettleDt = isoAt(-1);
+      final o26Rent = _calculateLineRent(qty: 5, rate: 8.0, checkoutStr: o26Out, returnStr: o26Ret, returned: 1, billingUnit: 'day', anchorNow: today);
+      final o26Total = _round2(_lineGrand(gross: o26Rent, taxRate: 0.0, taxMode: 'exclusive'));
+      await addOrder(orderId: 26, customerId: 3, customerName: 'Gamma Demo Infra Ltd', createdDate: o26Out, proformaNumber: 'ORD-$currFy-25', invoiceNumber: 'INV-$currFy-16', paymentTermDays: 15, dueDate: dueIsoFromBase(o26Ret, 15));
+      await addRental(itemId: 6, orderId: 26, customerId: 3, contractor: 'Gamma Demo Infra Ltd', phone: '5550100003', address: 'Sample Tech Lot 4', advanceDeposit: 0.0, qty: 5, checkoutDate: o26Out, rentalRate: 8.0, returned: 1, returnDate: o26Ret, isSettled: 1, paymentMethod: '', invoiceNumber: 'INV-$currFy-16', taxRate: 0.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day', notes: 'Cleared 100% by Credit Note (\u20B90 cash paid)');
+
+      // Purchase Orders, Vendor Hire-Ins & Vendor Bills (19 POs)
       int nextPoItemId = 1;
       int nextVPayId = 1;
 
@@ -786,6 +810,17 @@ class DemoBusinessSeeder {
       await addVPayLog(poId: 17, amount: 1000.0, method: 'Bank', paidAt: isoAt(-14));
       await addVPayLog(poId: 17, amount: 500.0, method: 'UPI', paidAt: isoAt(-10));
 
+      // PO 18: Received Vendor Bill Settled via Bulk Pay Split (DN + Bank) - Atlas Demo Supply Co.
+      final po18SettleDt = isoAt(-2);
+      await addPO(id: 18, supplierId: 9, poNumber: 'PO-$currFy-18', billNumber: 'BILL-ADS-203', orderDate: isoAt(-19), receivedDate: isoAt(-17), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-17), 30), isReceived: 1, subtotal: 2100.0, taxAmount: 105.0, grandTotal: 2205.0, amountPaid: 1805.0, notes: 'Settled via Bulk Pay: DN + Bank split');
+      await addPOItem(poId: 18, itemId: 3, qty: 5, receivedQty: 5, unitCost: 420.0, lineTotal: 2100.0, taxRate: 5.0, taxAmount: 105.0, taxCode: '7308');
+      await addVPayLog(poId: 18, amount: 1805.0, method: 'Bank', paidAt: po18SettleDt, batchId: 'VPAY-$currFy-2', referenceNo: 'NEFT00002');
+
+      // PO 19: Received Vendor Bill Cleared 100% by Debit Note ONLY (Zero Cash) - Beacon Sample Materials
+      final po19SettleDt = isoAt(-1);
+      await addPO(id: 19, supplierId: 10, poNumber: 'PO-$currFy-19', billNumber: 'BILL-BSM-303', orderDate: isoAt(-16), receivedDate: isoAt(-14), paymentTermDays: 15, dueDate: dueIsoFromBase(isoAt(-14), 15), isReceived: 1, subtotal: 500.0, taxAmount: 0.0, grandTotal: 500.0, amountPaid: 0.0, notes: 'Cleared 100% by Debit Note (\u20B90 cash paid)', taxType: 'none');
+      await addPOItem(poId: 19, itemId: 6, qty: 2, receivedQty: 2, unitCost: 250.0, lineTotal: 500.0, taxRate: 0.0, taxAmount: 0.0, taxCode: '6306');
+
       // Maintenance Logs
       await txn.insertRow('maintenance_logs', {'id': 1, 'itemId': 4, 'description': 'Drum bearing replacement & engine oil service', 'cost': 1850.0, 'logDate': isoAt(-17)});
       await txn.insertRow('maintenance_logs', {'id': 2, 'itemId': 2, 'description': 'Cross-brace welding & anti-rust primer', 'cost': 920.0, 'logDate': isoAt(-7)});
@@ -819,12 +854,198 @@ class DemoBusinessSeeder {
         });
       }
 
-      // Attachments (4 verified SHA-256 PNGs)
+            // Credit Notes (A/R), Debit Notes (A/P) and deduction claims.
+      // Each scenario carries an item line so cards and PDFs exercise the current itemized flow.
+      final cnDnRows = [
+        {
+          'id': 1, 'noteNumber': 'CN-$currFy-1', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 12,
+          'partyId': 3, 'partyName': 'Gamma Demo Infra Ltd', 'issueDate': dateOnlyAt(-6),
+          'status': 'issued', 'externalRefNo': 'CDN-DEMO-11',
+          'affectsTax': 1, 'subtotal': 250.0, 'taxRate': 18.0, 'taxAmount': 45.0, 'grandTotal': 295.0,
+          'refundedAmount': 0.0, 'notes': 'Rate correction agreed after invoice finalization', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Scaffolding hire rate adjustment', 'qty': 1.0, 'unitRate': 250.0, 'taxRate': 18.0, 'taxAmount': 45.0, 'taxCode': '730840', 'lineTotal': 295.0}],
+        },
+        {
+          'id': 2, 'noteNumber': 'CN-$currFy-2', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 9,
+          'partyId': 2, 'partyName': 'Beta Sample Civil Co.', 'issueDate': dateOnlyAt(-4),
+          'status': 'issued', 'externalRefNo': '',
+          'affectsTax': 1, 'subtotal': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'grandTotal': 590.0,
+          'refundedAmount': 100.0, 'notes': 'Over-credit: 200 applied, 100 refunded, 290 open on account', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Damaged H-Frame scaffolding adjustment', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'taxCode': '730840', 'lineTotal': 590.0}],
+        },
+        {
+          'id': 3, 'noteNumber': '', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 13,
+          'partyId': 3, 'partyName': 'Gamma Demo Infra Ltd', 'issueDate': dateOnlyAt(-2),
+          'status': 'pending', 'externalRefNo': 'CDN-DEMO-42',
+          'affectsTax': 1, 'subtotal': 300.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'grandTotal': 354.0,
+          'refundedAmount': 0.0, 'notes': 'Customer short-paid citing 2 units missing on site', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Balli (Eucalyptus Props) — shortage', 'qty': 2.0, 'unitRate': 150.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'taxCode': '4403', 'lineTotal': 354.0}],
+        },
+        {
+          'id': 4, 'noteNumber': '', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 22,
+          'partyId': 1, 'partyName': 'Alpha Demo Builders', 'issueDate': dateOnlyAt(-1),
+          'status': 'pending', 'externalRefNo': 'CDN-DEMO-49',
+          'affectsTax': 1, 'subtotal': 150.0, 'taxRate': 5.0, 'taxAmount': 7.5, 'grandTotal': 157.5,
+          'refundedAmount': 0.0, 'notes': 'Late delivery deduction claim submitted for review', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Late delivery deduction claim', 'qty': 1.0, 'unitRate': 150.0, 'taxRate': 5.0, 'taxAmount': 7.5, 'taxCode': '7308', 'lineTotal': 157.5}],
+        },
+        {
+          'id': 5, 'noteNumber': 'CN-$currFy-3', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 10,
+          'partyId': 2, 'partyName': 'Beta Sample Civil Co.', 'issueDate': dateOnlyAt(-8),
+          'status': 'voided', 'externalRefNo': '',
+          'affectsTax': 1, 'subtotal': 200.0, 'taxRate': 18.0, 'taxAmount': 36.0, 'grandTotal': 236.0,
+          'refundedAmount': 0.0, 'notes': 'Voided: Duplicate request settled on next order', 'voidedAt': isoAt(-7),
+          'items': [{'itemId': null, 'itemName': 'Trade discount adjustment', 'qty': 1.0, 'unitRate': 200.0, 'taxRate': 18.0, 'taxAmount': 36.0, 'taxCode': '730840', 'lineTotal': 236.0}],
+        },
+        {
+          'id': 6, 'noteNumber': 'DN-$currFy-1', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 8,
+          'partyId': 9, 'partyName': 'Atlas Demo Supply Co.', 'issueDate': dateOnlyAt(-5),
+          'status': 'issued', 'externalRefNo': '',
+          'affectsTax': 1, 'subtotal': 400.0, 'taxRate': 18.0, 'taxAmount': 72.0, 'grandTotal': 472.0,
+          'refundedAmount': 0.0, 'notes': 'Short receipt on BILL-ADS-201', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Timber planks short receipt', 'qty': 4.0, 'unitRate': 100.0, 'taxRate': 18.0, 'taxAmount': 72.0, 'taxCode': '4403', 'lineTotal': 472.0}],
+        },
+        {
+          'id': 7, 'noteNumber': 'DN-$currFy-2', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 12,
+          'partyId': 11, 'partyName': 'Crest Sample Equipment', 'issueDate': dateOnlyAt(-3),
+          'status': 'issued', 'externalRefNo': 'VCN-DEMO-09',
+          'affectsTax': 1, 'subtotal': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'grandTotal': 590.0,
+          'refundedAmount': 0.0, 'notes': 'Overbilling adjustment: 250 applied, 340 open credit', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Equipment overbilling adjustment', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'taxCode': '8474', 'lineTotal': 590.0}],
+        },
+        {
+          'id': 8, 'noteNumber': '', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 10,
+          'partyId': 10, 'partyName': 'Beacon Sample Materials', 'issueDate': dateOnlyAt(-2),
+          'status': 'pending', 'externalRefNo': 'VCN-DEMO-18',
+          'affectsTax': 1, 'subtotal': 300.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'grandTotal': 354.0,
+          'refundedAmount': 0.0, 'notes': 'Pending supplier delay deduction claim against BILL-BSM-301', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Supplier delay deduction claim', 'qty': 2.0, 'unitRate': 150.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'taxCode': '730840', 'lineTotal': 354.0}],
+        },
+        {
+          'id': 9, 'noteNumber': '', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 9,
+          'partyId': 9, 'partyName': 'Atlas Demo Supply Co.', 'issueDate': dateOnlyAt(-9),
+          'status': 'rejected', 'externalRefNo': 'VCN-DEMO-02',
+          'affectsTax': 1, 'subtotal': 180.0, 'taxRate': 18.0, 'taxAmount': 32.4, 'grandTotal': 212.4,
+          'refundedAmount': 0.0, 'notes': 'Rejected: Freight charge agreed per PO terms', 'voidedAt': isoAt(-8),
+          'items': [{'itemId': null, 'itemName': 'Freight charge claim', 'qty': 1.0, 'unitRate': 180.0, 'taxRate': 18.0, 'taxAmount': 32.4, 'taxCode': '996511', 'lineTotal': 212.4}],
+        },
+        {
+          'id': 10, 'noteNumber': 'CN-$currFy-4', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 20,
+          'partyId': 1, 'partyName': 'Alpha Demo Builders', 'issueDate': dateOnlyAt(-3),
+          'status': 'issued', 'externalRefNo': 'CDN-DEMO-55',
+          'affectsTax': 0, 'subtotal': 200.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 200.0,
+          'refundedAmount': 0.0, 'notes': 'Non-tax goodwill credit note for site delivery delay', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Goodwill courtesy credit', 'qty': 1.0, 'unitRate': 200.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 200.0}],
+        },
+        {
+          'id': 11, 'noteNumber': 'DN-$currFy-3', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 6,
+          'partyId': 9, 'partyName': 'Atlas Demo Supply Co.', 'issueDate': dateOnlyAt(-2),
+          'status': 'issued', 'externalRefNo': 'VCN-ADS-88',
+          'affectsTax': 1, 'subtotal': 750.0, 'taxRate': 18.0, 'taxAmount': 135.0, 'grandTotal': 885.0,
+          'refundedAmount': 0.0, 'notes': 'Multi-item debit note for damaged MS planks & freight overcharge', 'voidedAt': '',
+          'items': [
+            {'itemId': 3, 'itemName': 'MS Planks (Fatta) — damaged return', 'qty': 1.0, 'unitRate': 450.0, 'taxRate': 18.0, 'taxAmount': 81.0, 'taxCode': '7308', 'lineTotal': 531.0},
+            {'itemId': null, 'itemName': 'Transport overcharge adjustment', 'qty': 1.0, 'unitRate': 300.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'taxCode': '996511', 'lineTotal': 354.0},
+          ],
+        },
+        {
+          'id': 12, 'noteNumber': 'CN-$currFy-5', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 25,
+          'partyId': 1, 'partyName': 'Alpha Demo Builders', 'issueDate': dateOnlyAt(-2),
+          'status': 'issued', 'externalRefNo': '',
+          'affectsTax': 0, 'subtotal': 200.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 200.0,
+          'refundedAmount': 0.0, 'notes': 'Applied with cash in Bulk Settle (PAY-$currFy-2)', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Site delay courtesy credit', 'qty': 1.0, 'unitRate': 200.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 200.0}],
+        },
+        {
+          'id': 13, 'noteNumber': 'CN-$currFy-6', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 26,
+          'partyId': 3, 'partyName': 'Gamma Demo Infra Ltd', 'issueDate': dateOnlyAt(-1),
+          'status': 'issued', 'externalRefNo': '',
+          'affectsTax': 0, 'subtotal': o26Total, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': o26Total,
+          'refundedAmount': 0.0, 'notes': 'Cleared INV-$currFy-16 100% with zero cash (PAY-$currFy-3)', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Full settlement waiver credit', 'qty': 1.0, 'unitRate': o26Total, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': o26Total}],
+        },
+        {
+          'id': 14, 'noteNumber': 'DN-$currFy-4', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 18,
+          'partyId': 9, 'partyName': 'Atlas Demo Supply Co.', 'issueDate': dateOnlyAt(-2),
+          'status': 'issued', 'externalRefNo': '',
+          'affectsTax': 0, 'subtotal': 400.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 400.0,
+          'refundedAmount': 0.0, 'notes': 'Applied with bank transfer in Bulk Pay (VPAY-$currFy-2)', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Unloading damage deduction', 'qty': 1.0, 'unitRate': 400.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 400.0}],
+        },
+        {
+          'id': 15, 'noteNumber': 'DN-$currFy-5', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 19,
+          'partyId': 10, 'partyName': 'Beacon Sample Materials', 'issueDate': dateOnlyAt(-1),
+          'status': 'issued', 'externalRefNo': '',
+          'affectsTax': 0, 'subtotal': 500.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 500.0,
+          'refundedAmount': 0.0, 'notes': 'Cleared BILL-BSM-303 100% with zero cash (VPAY-$currFy-3)', 'voidedAt': '',
+          'items': [{'itemId': null, 'itemName': 'Full credit against return bill', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 500.0}],
+        },
+      ];
+      for (final n in cnDnRows) {
+        final row = Map<String, dynamic>.from(n);
+        final noteItems = row.remove('items') as List;
+        await txn.insertRow('credit_debit_notes', row);
+        for (final rawItem in noteItems) {
+          final item = Map<String, dynamic>.from(rawItem as Map);
+          await txn.insertRow('credit_debit_note_items', {
+            ...item,
+            'noteId': n['id'],
+          });
+        }
+      }
+
+      // Cash refund log matching CN-$currFy-2's refundedAmount (₹100.00) so cash book reconciles.
+      await addPayLog(orderId: 9, amount: -100.0, method: 'UPI', paidAt: isoAt(-3), referenceNo: 'CN-$currFy-2');
+
+      // Note Allocations link issued CN/DN amounts to source invoices/bills with negative non-cash audit logs.
+      // Every allocation carries a unique sequential batch/voucher ID for audit traceability.
+      final noteAllocs = [
+        {'id': 1, 'noteId': 1, 'targetDocType': 'order', 'targetDocId': 12, 'amount': 295.0, 'allocatedAt': isoAt(-6), 'noteNo': 'CN-$currFy-1', 'batchId': 'PAY-$currFy-4'},
+        {'id': 2, 'noteId': 2, 'targetDocType': 'order', 'targetDocId': 9, 'amount': 200.0, 'allocatedAt': isoAt(-4), 'noteNo': 'CN-$currFy-2', 'batchId': 'PAY-$currFy-5'},
+        {'id': 3, 'noteId': 6, 'targetDocType': 'purchase_order', 'targetDocId': 8, 'amount': 472.0, 'allocatedAt': isoAt(-5), 'noteNo': 'DN-$currFy-1', 'batchId': 'VPAY-$currFy-4'},
+        {'id': 4, 'noteId': 7, 'targetDocType': 'purchase_order', 'targetDocId': 12, 'amount': 250.0, 'allocatedAt': isoAt(-3), 'noteNo': 'DN-$currFy-2', 'batchId': 'VPAY-$currFy-5'},
+        // Bulk Settle Split (CN + Cash): INV-$currFy-15 settled with ₹200 CN + cash in PAY-$currFy-2
+        {'id': 5, 'noteId': 12, 'targetDocType': 'order', 'targetDocId': 25, 'amount': o25Cn, 'allocatedAt': o25SettleDt, 'noteNo': 'CN-$currFy-5', 'batchId': 'PAY-$currFy-2'},
+        // 100% Credit Note Settlement (₹0 cash): INV-$currFy-16 cleared in full in PAY-$currFy-3
+        {'id': 6, 'noteId': 13, 'targetDocType': 'order', 'targetDocId': 26, 'amount': o26Total, 'allocatedAt': o26SettleDt, 'noteNo': 'CN-$currFy-6', 'batchId': 'PAY-$currFy-3'},
+        // A/P Mirror — Bulk Pay Split (DN + Bank): BILL-ADS-203 settled with ₹400 DN + ₹1,805 Bank in VPAY-$currFy-2
+        {'id': 7, 'noteId': 14, 'targetDocType': 'purchase_order', 'targetDocId': 18, 'amount': 400.0, 'allocatedAt': po18SettleDt, 'noteNo': 'DN-$currFy-4', 'batchId': 'VPAY-$currFy-2'},
+        // A/P Mirror — 100% Debit Note Settlement (₹0 cash): BILL-BSM-303 cleared in full in VPAY-$currFy-3
+        {'id': 8, 'noteId': 15, 'targetDocType': 'purchase_order', 'targetDocId': 19, 'amount': 500.0, 'allocatedAt': po19SettleDt, 'noteNo': 'DN-$currFy-5', 'batchId': 'VPAY-$currFy-3'},
+      ];
+      for (final a in noteAllocs) {
+        final noteNo = a.remove('noteNo') as String;
+        final batchId = a.remove('batchId') as String;
+        final amt = (a['amount'] as num).toDouble();
+        await txn.insertRow('note_allocations', a);
+        if (a['targetDocType'] == 'order') {
+          await txn.insertRow('payment_logs', {
+            'orderId': a['targetDocId'],
+            'amount': -amt,
+            'method': 'Credit Note',
+            'paidAt': a['allocatedAt'],
+            'batchId': batchId,
+            'referenceNo': noteNo,
+          });
+        } else {
+          await txn.insertRow('vendor_payment_logs', {
+            'poId': a['targetDocId'],
+            'amount': -amt,
+            'method': 'Debit Note',
+            'paidAt': a['allocatedAt'],
+            'batchId': batchId,
+            'referenceNo': noteNo,
+          });
+        }
+      }
+
+      // Attachments (5 verified SHA-256 PNGs)
       final atts = [
         (1, 'business_logo', 1, 'a1b2c3d4-0001-4000-8000-000000000001', logoRel, 'business_logo.png', 'image/png', logoBytes.length, shaHex(logoBytes), 'Business Profile Logo', isoAt(-10)),
         (2, 'order', 9, 'a1b2c3d4-0002-4000-8000-000000000002', orderRel, 'site_challan_INV_${currFy}_1.png', 'image/png', orderScanBytes.length, shaHex(orderScanBytes), 'Signed site delivery challan', isoAt(-9)),
         (3, 'purchase_order', 6, 'a1b2c3d4-0003-4000-8000-000000000003', poRel, 'vendor_bill_DEMO_101.png', 'image/png', poBillScanBytes.length, shaHex(poBillScanBytes), 'Tax invoice scan from Atlas Demo Supply', isoAt(-47)),
         (4, 'expense', 3, 'a1b2c3d4-0004-4000-8000-000000000004', expRel, 'fuel_receipt_01.png', 'image/png', expReceiptBytes.length, shaHex(expReceiptBytes), 'Fuel pump receipt', thisMonthIso(1)),
+        (5, 'credit_debit_note', 4, 'a1b2c3d4-0005-4000-8000-000000000005', cndnRel, 'claim_inspection_proof.png', 'image/png', cndnScanBytes.length, shaHex(cndnScanBytes), 'Site inspection report for deduction claim', isoAt(-1)),
       ];
       for (final a in atts) {
         await txn.insertRow('attachments', {
@@ -846,11 +1067,13 @@ class DemoBusinessSeeder {
       final seqs = [
         ('ORD-$prevFy', 1),
         ('INV-$prevFy', 1),
-        ('ORD-$currFy', 23),
-        ('INV-$currFy', 14),
-        ('PO-$currFy', 17),
-        ('PAY-$currFy', 1),
-        ('VPAY-$currFy', 1),
+        ('ORD-$currFy', 25),
+        ('INV-$currFy', 16),
+        ('PO-$currFy', 19),
+        ('PAY-$currFy', 5),
+        ('VPAY-$currFy', 5),
+        ('CN_$currFy', 6),
+        ('DN_$currFy', 5),
       ];
       for (final s in seqs) {
         await txn.insertRow('sequences', {'seqKey': s.$1, 'seqValue': s.$2});

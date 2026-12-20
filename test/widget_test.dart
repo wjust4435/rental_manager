@@ -247,13 +247,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('SALE'), findsOneWidget);
-      expect(find.text('RENT'), findsOneWidget);
+      expect(find.text('RENTAL'), findsOneWidget);
       expect(find.text('PENDING DELIVERY'), findsNothing);
       expect(find.text('Deliver'), findsOneWidget);
       // Tap-to-Expand is enabled by default -> starts collapsed
       expect(find.text('Breakdown'), findsNWidgets(2));
       expect(find.text('Order Total:'), findsNothing);
-      expect(find.textContaining('Order Total:'), findsOneWidget);
+      expect(find.textContaining('Total:'), findsNWidgets(2));
       expect(find.textContaining('Ph#'), findsNothing);
       expect(find.textContaining('4 days', findRichText: true), findsOneWidget);
 
@@ -616,7 +616,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('PURCHASE'), findsOneWidget);
+      expect(find.text('BUY'), findsOneWidget);
       expect(find.text('AWAITING RECEIPT'), findsNothing);
       expect(find.text('Receive'), findsOneWidget);
       expect(find.text('HIRE-IN'), findsOneWidget);
@@ -1200,7 +1200,7 @@ void main() {
       final driftDb = AppDatabase.openSyncFile(dbFile);
       try {
         final ver = AppDatabase.firstIntValue(await driftDb.rawQuery('PRAGMA user_version'));
-        expect(ver, 53);
+        expect(ver, AppDatabase.currentSchemaVersion);
 
         // Verify v53 column rentals.deduction was added cleanly
         final rentalCols = await driftDb.rawQuery('PRAGMA table_info(rentals)');
@@ -1330,12 +1330,12 @@ void main() {
       }
     });
 
-    test('Drift SchemaVerifier validates v53 snapshot matches AppDatabase', () async {
+    test('Drift SchemaVerifier validates v53 to v55 migration matches AppDatabase', () async {
       final verifier = SchemaVerifier(GeneratedHelper());
       final conn = await verifier.startAt(53);
       final db = AppDatabase(conn);
       try {
-        await verifier.migrateAndValidate(db, 53);
+        await verifier.migrateAndValidate(db, 55);
       } finally {
         await db.close();
       }
@@ -1547,18 +1547,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Bulk Payment (2 invoices)'), findsOneWidget);
+      expect(find.textContaining('Bulk Pay (2 invoices)'), findsOneWidget);
       expect(find.text('Batch: PAY-26-27-0001'), findsOneWidget);
       expect(find.text('Ref: UTR8821'), findsOneWidget);
       expect(find.text('Single Contractor'), findsOneWidget);
       expect(find.text('PO: SITE-PO-99'), findsOneWidget);
       expect(find.text('Cust PO: SITE-PO-99'), findsNothing);
-      expect(find.text('APPLIED ACROSS 2 INVOICES'), findsNothing);
+      expect(find.text('BREAKOUT'), findsNothing);
 
-      await tester.tap(find.textContaining('Bulk Payment (2 invoices)'));
+      await tester.tap(find.textContaining('Bulk Pay (2 invoices)'));
       await tester.pumpAndSettle();
 
-        expect(find.text('APPLIED ACROSS 2 INVOICES'), findsOneWidget);
+        expect(find.text('BREAKOUT'), findsOneWidget);
         expect(find.text('INV-2026-08'), findsOneWidget);
         expect(find.text('INV-2026-10'), findsOneWidget);
         expect(find.text('Total Applied'), findsNothing);
@@ -1639,12 +1639,12 @@ void main() {
       expect(find.text('Single Vendor Co.'), findsOneWidget);
       expect(find.text('Bill: BILL-305'), findsOneWidget);
       expect(find.text('Vendor Bill: BILL-305'), findsNothing);
-      expect(find.text('APPLIED ACROSS 2 POS'), findsNothing);
+      expect(find.text('BREAKOUT'), findsNothing);
 
       await tester.tap(find.textContaining('Bulk Pay (2 POs)'));
       await tester.pumpAndSettle();
 
-      expect(find.text('APPLIED ACROSS 2 POS'), findsOneWidget);
+      expect(find.text('BREAKOUT'), findsOneWidget);
       expect(find.text('PO-2026-1 (BILL-204)'), findsOneWidget);
       expect(find.text('PO-2026-2 (BILL-219)'), findsOneWidget);
       expect(find.text('Total Applied'), findsNothing);
@@ -1704,7 +1704,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('APPLIED ACROSS 2 INVOICES'), findsOneWidget);
+      expect(find.text('BREAKOUT'), findsOneWidget);
       expect(find.text('INV-2026-11'), findsOneWidget);
       expect(find.text('INV-2026-12'), findsOneWidget);
       expect(find.text('Breakout'), findsNothing);
@@ -1761,7 +1761,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('APPLIED ACROSS 2 POS'), findsOneWidget);
+      expect(find.text('BREAKOUT'), findsOneWidget);
       expect(find.text('PO-2026-11 (BILL-11)'), findsOneWidget);
       expect(find.text('PO-2026-12 (BILL-12)'), findsOneWidget);
       expect(find.text('Breakout'), findsNothing);
@@ -1849,6 +1849,514 @@ void main() {
       await tester.tap(find.text('Create "Electrical Tools"'));
       await tester.pumpAndSettle();
       expect(picked, 'Electrical Tools');
+    });
+  });
+
+  group('Expense & Revenue Normalized Categories & View Ledger Menu Dedup', () {
+    test('FinanceDao normalizes Expense/Revenue categories separately and merges on rename', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      await db.financeDao.insertExpenseRevenue('2026-12-01', 'Expense', '  Diesel   Fuel ', 500.0, 'Cash', 'Pump A', '');
+      await db.financeDao.insertExpenseRevenue('2026-12-02', 'Expense', 'diesel fuel', 300.0, 'UPI', 'Pump B', '');
+      await db.financeDao.insertExpenseRevenue('2026-12-03', 'Revenue', '  Scrap   Metal ', 200.0, 'Cash', 'Yard', '');
+
+      final expCats = await db.financeDao.getExpenseCategories(type: 'Expense');
+      final revCats = await db.financeDao.getExpenseCategories(type: 'Revenue');
+      expect(expCats, equals(['Diesel Fuel']));
+      expect(revCats, equals(['Scrap Metal']));
+
+      await db.financeDao.insertExpenseRevenue('2026-12-04', 'Expense', 'Fuel', 100.0, 'Cash', 'Pump C', '');
+      final updated = await db.financeDao.renameExpenseCategory('Expense', 'fuel', 'Diesel Fuel');
+      expect(updated, equals(1));
+
+      final expCatsAfter = await db.financeDao.getExpenseCategories(type: 'Expense');
+      expect(expCatsAfter, equals(['Diesel Fuel']));
+    });
+
+    testWidgets('View Ledger 3-dot item is hidden on History/Received cards and kept on Active/Pending cards', (WidgetTester tester) async {
+      final historyGroup = RentalGroup(
+        orderId: 10,
+        items: const [
+          {
+            'id': 10,
+            'orderId': 10,
+            'itemId': 1,
+            'itemName': 'Mixer',
+            'contractor': 'Alpha Builders',
+            'phone': '9999999999',
+            'proformaNumber': 'ORD-10',
+            'invoiceNumber': 'INV-10',
+            'qty': 1,
+            'returned': 1,
+            'damagedQty': 0,
+            'rentalRate': 100.0,
+            'penaltyFee': 0.0,
+            'advanceDeposit': 0.0,
+            'discount': 0.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'isSettled': 1,
+            'isCancelled': 0,
+            'checkoutDate': '2026-12-01',
+            'returnDate': '2026-12-03',
+            'billingUnit': 'day',
+            'orderType': 'rental',
+            'orderOrderType': 'rental',
+          },
+        ],
+      );
+      final activeGroup = RentalGroup(
+        orderId: 11,
+        items: const [
+          {
+            'id': 11,
+            'orderId': 11,
+            'itemId': 2,
+            'itemName': 'Scaffolding',
+            'contractor': 'Beta Builders',
+            'phone': '9999999998',
+            'proformaNumber': 'ORD-11',
+            'invoiceNumber': '',
+            'qty': 2,
+            'returned': 0,
+            'damagedQty': 0,
+            'rentalRate': 50.0,
+            'penaltyFee': 0.0,
+            'advanceDeposit': 100.0,
+            'discount': 0.0,
+            'roundOff': 0.0,
+            'badDebt': 0.0,
+            'isSettled': 0,
+            'isCancelled': 0,
+            'checkoutDate': '2026-12-10',
+            'billingUnit': 'day',
+            'orderType': 'rental',
+            'orderOrderType': 'rental',
+          },
+        ],
+      );
+
+      final receivedPo = {
+        'id': 20,
+        'poNumber': 'PO-20',
+        'billNumber': 'BILL-20',
+        'supplierName': 'Gamma Supply',
+        'orderDate': '2026-12-01',
+        'status': 'Received',
+        'isReceived': 1,
+        'orderType': 'purchase',
+        'isCancelled': 0,
+        'isSettled': 0,
+        'totalAmount': 500.0,
+        'amountPaid': 100.0,
+        'itemsSummary': '[]',
+      };
+      final pendingPo = {
+        'id': 21,
+        'poNumber': 'PO-21',
+        'billNumber': '',
+        'supplierName': 'Delta Supply',
+        'orderDate': '2026-12-10',
+        'status': 'Ordered',
+        'isReceived': 0,
+        'orderType': 'purchase',
+        'isCancelled': 0,
+        'isSettled': 0,
+        'totalAmount': 400.0,
+        'amountPaid': 50.0,
+        'itemsSummary': '[]',
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: Scaffold(
+              body: ListView(
+                children: [
+                  UniversalCustomerOrderCard(
+                    group: historyGroup,
+                    onViewPayments: () {},
+                  ),
+                  UniversalCustomerOrderCard(
+                    group: activeGroup,
+                    onReturn: () {},
+                    onViewPayments: () {},
+                  ),
+                  UniversalVendorOrderCard(
+                    po: receivedPo,
+                    onViewPayments: () {},
+                  ),
+                  UniversalVendorOrderCard(
+                    po: pendingPo,
+                    onViewPayments: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Inline buttons exist only on history A/R and received A/P cards
+      expect(find.text('View Ledger'), findsNWidgets(2));
+
+      // A/R History card 3-dot omits duplicate 'View Ledger'
+      await tester.tap(find.byIcon(Icons.more_vert).at(0));
+      await tester.pumpAndSettle();
+      expect(find.text('View Ledger'), findsNWidgets(2));
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // A/R Active card 3-dot keeps 'View Ledger'
+      await tester.tap(find.byIcon(Icons.more_vert).at(1));
+      await tester.pumpAndSettle();
+      expect(find.text('View Ledger'), findsNWidgets(3));
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // A/P Received PO 3-dot omits duplicate 'View Ledger'
+      await tester.tap(find.byIcon(Icons.more_vert).at(2));
+      await tester.pumpAndSettle();
+      expect(find.text('View Ledger'), findsNWidgets(2));
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // A/P Pending PO 3-dot keeps 'View Ledger'
+      await tester.tap(find.byIcon(Icons.more_vert).at(3));
+      await tester.pumpAndSettle();
+      expect(find.text('View Ledger'), findsNWidgets(3));
+    });
+
+    test('v54 Cash/Bank opening balances, transfers, reimbursements & P&L invariant', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      await db.partiesDao.updateBusinessInfoRow(
+        const BusinessInfosCompanion(
+          openingCashBalance: Value(1000.0),
+          openingBankBalance: Value(5000.0),
+          openingBalanceDate: Value('2026-12-01'),
+        ),
+      );
+
+      // Before openingBalanceDate -> ignored in Cash/Bank running balance
+      await db.financeDao.insertExpenseRevenue('2026-11-25', 'Expense', 'Old Fuel', 999.0, 'Cash', 'Old Pump', '');
+
+      // Normal expense (Cash outflow)
+      await db.financeDao.insertExpenseRevenue('2026-12-02', 'Expense', 'Fuel', 200.0, 'Cash', 'Pump A', '');
+      // Expense reimbursement (Cash inflow; subtracts from Expense in P&L)
+      await db.financeDao.insertExpenseRevenue(
+        '2026-12-03',
+        'Expense',
+        'Fuel',
+        50.0,
+        'Cash',
+        'Pump A',
+        'Refund',
+        isReimbursement: 1,
+      );
+      // Non-operational revenue (Bank inflow)
+      await db.financeDao.insertExpenseRevenue('2026-12-04', 'Revenue', 'Scrap', 300.0, 'UPI', 'Yard', '');
+      // Transfer: Cash -> Bank (300)
+      await db.financeDao.insertExpenseRevenue(
+        '2026-12-05',
+        'Transfer',
+        'Cash → Bank',
+        300.0,
+        'Transfer',
+        '',
+        'Deposit',
+        accountType: 'cash',
+        toAccountType: 'bank',
+      );
+
+      final bal = await db.financeDao.getCashBankBalances();
+      // Cash: 1000 - 200 + 50 - 300 = 550
+      // Bank: 5000 + 300 + 300 = 5600
+      expect(bal['cash'], closeTo(550.0, 0.001));
+      expect(bal['bank'], closeTo(5600.0, 0.001));
+      expect(bal['total'], closeTo(6150.0, 0.001));
+
+      final vendors = await db.financeDao.getExpenseVendors();
+      expect(vendors, containsAll(['Old Pump', 'Pump A', 'Yard']));
+
+      // Verify P&L math via raw non-PO rows matches our DatabaseHelper invariant
+      final nonPo = await db.reportsDao.getNonPoExpenses();
+      double exp = 0.0, rev = 0.0;
+      for (final e in nonPo) {
+        final d = (e['date'] as String);
+        if (d.compareTo('2026-12-01') < 0) continue;
+        final t = (e['type'] as String? ?? 'Expense');
+        final amt = (e['amount'] as num).toDouble();
+        if (t == 'Transfer') continue;
+        if (t == 'Revenue') {
+          rev += amt;
+        } else if ((e['isReimbursement'] as int? ?? 0) == 1) {
+          exp -= amt;
+        } else {
+          exp += amt;
+        }
+      }
+      expect(rev, closeTo(300.0, 0.001));
+      expect(exp, closeTo(150.0, 0.001)); // 200 - 50 reimbursement; Transfer excluded
+    });
+
+    test('Bad debt recovery list & atomic reversal restore remaining badDebt balance', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final orderId = await db.into(db.orders).insert(
+        OrdersCompanion.insert(
+          customerName: const Value('Test Bad Debt'),
+        ),
+      );
+      final rentalId = await db.into(db.rentals).insert(
+        RentalsCompanion.insert(
+          itemId: const Value(1),
+          orderId: Value(orderId),
+          contractor: const Value('Test Bad Debt'),
+          qty: const Value(1),
+          rentalRate: const Value(1000.0),
+          returned: const Value(1),
+          checkoutDate: const Value('2026-12-01'),
+          returnDate: const Value('2026-12-02'),
+          badDebt: const Value(500.0),
+          advanceDeposit: const Value(500.0),
+        ),
+      );
+
+      final logId = await db.financeDao.recoverBadDebt(
+        rentalId,
+        200.0,
+        'UPI',
+        paidAt: '2026-12-05',
+        referenceNo: 'UTR-REC-1',
+        isSettledFn: (_, __, ___) => false,
+      );
+
+      final recs = await db.financeDao.getBadDebtRecoveries();
+      expect(recs.length, 1);
+      expect(recs.first['id'], logId);
+      expect(recs.first['referenceNo'], 'UTR-REC-1');
+      expect((recs.first['amount'] as num).toDouble(), closeTo(200.0, 0.001));
+
+      final afterRec = await (db.select(db.rentals)..where((r) => r.id.equals(rentalId))).getSingle();
+      expect(afterRec.badDebt, closeTo(300.0, 0.001));
+      expect(afterRec.advanceDeposit, closeTo(700.0, 0.001));
+
+      final rev = await db.financeDao.reverseBadDebtRecovery(
+        logId,
+        isSettledFn: (_, __, ___) => false,
+      );
+      expect(rev.reversed, isTrue);
+
+      final afterRev = await (db.select(db.rentals)..where((r) => r.id.equals(rentalId))).getSingle();
+      expect(afterRev.badDebt, closeTo(500.0, 0.001));
+      expect(afterRev.advanceDeposit, closeTo(500.0, 0.001));
+      expect(await db.financeDao.getBadDebtRecoveries(), isEmpty);
+    });
+  });
+
+  group('v55 Credit/Debit Notes & Deduction Claims (A/R ↔ A/P Mirror)', () {
+    test('Over-credit auto-allocates to source, tracks Available Credit, supports refund & reallocation, and blocks void with active refund', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final inv1 = await db.into(db.orders).insert(
+        OrdersCompanion.insert(
+          customerName: const Value('Alpha Builders'),
+          invoiceNumber: const Value('INV-2026-1'),
+        ),
+      );
+      final inv2 = await db.into(db.orders).insert(
+        OrdersCompanion.insert(
+          customerName: const Value('Alpha Builders'),
+          invoiceNumber: const Value('INV-2026-2'),
+        ),
+      );
+
+      // INV-1 has 100 remaining due, CN is 500 -> auto-allocates 100, leaves 400 Available Credit
+      final cnId = await db.financeDao.createCreditDebitNote(
+        side: 'AR',
+        sourceDocType: 'order',
+        sourceDocId: inv1,
+        partyName: 'Alpha Builders',
+        issueDate: '2026-12-10',
+        status: 'issued',
+        reasonCode: 'Price Diff',
+        affectsTax: true,
+        subtotal: 423.73,
+        taxRate: 18.0,
+        taxAmount: 76.27,
+        grandTotalOverride: 500.0,
+        autoAllocateCap: 100.0,
+      );
+
+      var note = (await db.financeDao.getCreditDebitNoteById(cnId))!;
+      expect(note['noteNumber'], 'CN-2026-1');
+      expect((note['allocatedAmount'] as num).toDouble(), closeTo(100.0, 0.001));
+      expect((note['availableCredit'] as num).toDouble(), closeTo(400.0, 0.001));
+
+      // Refund 150 -> Available Credit becomes 250
+      await db.financeDao.refundAvailableCredit(cnId, amount: 150.0, method: 'UPI', paidAt: '2026-12-12');
+      note = (await db.financeDao.getCreditDebitNoteById(cnId))!;
+      expect((note['refundedAmount'] as num).toDouble(), closeTo(150.0, 0.001));
+      expect((note['availableCredit'] as num).toDouble(), closeTo(250.0, 0.001));
+
+      // Allocate remaining 250 to INV-2 -> Available Credit becomes 0
+      await db.financeDao.allocateCreditToTarget(cnId, targetDocId: inv2, amount: 250.0);
+      note = (await db.financeDao.getCreditDebitNoteById(cnId))!;
+      expect((note['availableCredit'] as num).toDouble(), closeTo(0.0, 0.001));
+
+      final allocMap = await db.financeDao.getAllocatedCreditByTarget('order');
+      expect(allocMap[inv1], closeTo(100.0, 0.001));
+      expect(allocMap[inv2], closeTo(250.0, 0.001));
+
+      // Void must throw while refund is active
+      expect(() => db.financeDao.voidCreditDebitNote(cnId), throwsException);
+    });
+
+    test('Pending Deduction Claim partial approval issues numbered CN & preserves audit trail; A/P DN void restores balance', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final invId = await db.into(db.orders).insert(
+        OrdersCompanion.insert(
+          customerName: const Value('Beta Civil'),
+          invoiceNumber: const Value('INV-2026-9'),
+        ),
+      );
+      final claimId = await db.financeDao.createCreditDebitNote(
+        side: 'AR',
+        sourceDocType: 'order',
+        sourceDocId: invId,
+        partyName: 'Beta Civil',
+        issueDate: '2026-12-08',
+        status: 'pending',
+        externalRefNo: 'CDN-42',
+        reasonCode: 'Qty Shortage',
+        affectsTax: true,
+        subtotal: 100.0,
+        taxRate: 18.0,
+        taxAmount: 0.0,
+        grandTotalOverride: 100.0,
+      );
+
+      final pending = (await db.financeDao.getCreditDebitNoteById(claimId))!;
+      expect(pending['status'], 'pending');
+      expect(pending['noteNumber'], '');
+      expect((pending['allocatedAmount'] as num).toDouble(), 0.0);
+
+      final issuedNo = await db.financeDao.approvePendingClaim(
+        claimId,
+        approvedAmount: 60.0,
+        affectsTax: true,
+        taxRate: 18.0,
+        autoAllocateCap: 60.0,
+      );
+      expect(issuedNo, 'CN-2026-1');
+
+      final approved = (await db.financeDao.getCreditDebitNoteById(claimId))!;
+      expect(approved['status'], 'issued');
+      expect((approved['grandTotal'] as num).toDouble(), closeTo(60.0, 0.001));
+      expect((approved['allocatedAmount'] as num).toDouble(), closeTo(60.0, 0.001));
+      expect((approved['notes'] as String), contains('Partial approval'));
+
+      // A/P Debit Note + Void restores allocation cleanly
+      final poId = await db.into(db.purchaseOrders).insert(
+        PurchaseOrdersCompanion.insert(
+          poNumber: const Value('PO-2026-1'),
+          billNumber: const Value('BILL-2026-1'),
+          isReceived: const Value(1),
+        ),
+      );
+      final dnId = await db.financeDao.createCreditDebitNote(
+        side: 'AP',
+        sourceDocType: 'purchase_order',
+        sourceDocId: poId,
+        partyName: 'Gamma Supply',
+        issueDate: '2026-12-10',
+        status: 'issued',
+        reasonCode: 'Fine / Penalty',
+        affectsTax: false,
+        subtotal: 200.0,
+        grandTotalOverride: 200.0,
+        autoAllocateCap: 200.0,
+      );
+      expect((await db.financeDao.getAllocatedCreditByTarget('purchase_order'))[poId], closeTo(200.0, 0.001));
+
+      await db.financeDao.voidCreditDebitNote(dnId, reason: 'Settled separately');
+      final voided = (await db.financeDao.getCreditDebitNoteById(dnId))!;
+      expect(voided['status'], 'voided');
+      expect(await db.financeDao.getAllocatedCreditByTarget('purchase_order'), isEmpty);
+    });
+
+    test('Itemized CN stays unapplied on issue and clears multiple invoices via applyCreditsInBulk', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final inv1 = await db.into(db.orders).insert(
+        OrdersCompanion.insert(
+          customerName: const Value('Delta Civil'),
+          invoiceNumber: const Value('INV-2026-30'),
+        ),
+      );
+      final inv2 = await db.into(db.orders).insert(
+        OrdersCompanion.insert(
+          customerName: const Value('Delta Civil'),
+          invoiceNumber: const Value('INV-2026-31'),
+        ),
+      );
+
+      final cnId = await db.financeDao.createCreditDebitNote(
+        side: 'AR',
+        sourceDocType: 'order',
+        sourceDocId: inv1,
+        partyName: 'Delta Civil',
+        issueDate: '2026-12-19',
+        status: 'issued',
+        reasonCode: 'Qty Shortage',
+        affectsTax: true,
+        subtotal: 500.0,
+        taxRate: 18.0,
+        taxAmount: 90.0,
+        grandTotalOverride: 590.0,
+        lineItems: const [
+          {
+            'itemName': 'H-Frame Scaffolding',
+            'qty': 2.0,
+            'unitRate': 250.0,
+            'taxRate': 18.0,
+            'taxAmount': 90.0,
+            'taxCode': '730840',
+            'lineTotal': 590.0,
+          },
+        ],
+      );
+
+      final issued = (await db.financeDao.getCreditDebitNoteById(cnId))!;
+      expect((issued['allocatedAmount'] as num).toDouble(), 0.0); // NO auto-allocation!
+      expect((issued['availableCredit'] as num).toDouble(), closeTo(590.0, 0.001));
+      final items = (issued['items'] as List).cast<Map<String, dynamic>>();
+      expect(items.length, 1);
+      expect(items.first['itemName'], 'H-Frame Scaffolding');
+      expect((items.first['qty'] as num).toDouble(), 2.0);
+
+      // Zero-cash clearing across both invoices via applyCreditsInBulk
+      final count = await db.financeDao.applyCreditsInBulk([
+        (noteId: cnId, targetDocId: inv1, amount: 300.0),
+        (noteId: cnId, targetDocId: inv2, amount: 290.0),
+      ]);
+      expect(count, 2);
+
+      final after = (await db.financeDao.getCreditDebitNoteById(cnId))!;
+      expect((after['availableCredit'] as num).toDouble(), closeTo(0.0, 0.001));
+      final allocMap = await db.financeDao.getAllocatedCreditByTarget('order');
+      expect(allocMap[inv1], closeTo(300.0, 0.001));
+      expect(allocMap[inv2], closeTo(290.0, 0.001));
     });
   });
 }

@@ -677,6 +677,7 @@ $_poItemsSummarySql
             }
           }
         }
+        await (attachedDatabase.delete(attachedDatabase.noteAllocations)..where((a) => a.targetDocType.equals('purchase_order') & a.targetDocId.equals(poId))).go();
         await (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
           const PurchaseOrdersCompanion(isCancelled: Value(1)),
         );

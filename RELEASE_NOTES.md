@@ -1,20 +1,20 @@
-Official release for version v2.11.0. Licensed under GNU GPL v3.
+Official release for version v3.0.0. Licensed under GNU GPL v3.
 
 ---
 
-**What's Changed Summary (v2.10.1 → v2.11.0)**
+**What's Changed Summary (v2.11.0 → v3.0.0)**
 
 ✨ Added:
-- **Typed Drift Database & Modular Architecture (SQLite v53):** Migrated persistence from `sqflite` to `drift` + `sqlite3` with typed DAOs (`ItemsDao`, `PartiesDao`, `OrdersDao`, `PurchaseOrdersDao`, `FinanceDao`, `ReportsDao`), dedicated `PdfService` and `BackupService`, schema migration tests (`SchemaVerifier`), and bundled SQLite source support for F-Droid builds
-- **Grouped Bulk Payment History Cards:** A/R and A/P batch settlements (`PAY` / `VPAY`) now group into single summary cards in Ledger History with itemized invoice/PO breakouts, fixed batch date/time recording, and full **Tap-to-Expand Card Breakdown** setting integration (collapsible when enabled, fully expanded when disabled)
-- **A/R 3-Field Return Parity:** Rental returns now support `Accepted`, `Damaged/Rej`, and `Deduct` fields mirroring A/P PO receiving, storing `deduction` on rentals (v53) and displaying `(Rej: N)` badges and deducted line totals on cards
-- **Searchable Normalized Inventory Categories:** Category selection now suppresses whitespace/case duplicates, allows creating normalized categories on the fly, and supports long-press category rename/merge across items
-- **In-App SHA-256 APK Updater & F-Droid Separation:** Standard builds (`github` / GitLab) download, verify SHA-256 checksums, and launch the Android package installer in-app with Markdown release notes (`flutter_markdown_plus`), while F-Droid builds (`FLAVOR=fdroid`) omit `REQUEST_INSTALL_PACKAGES` and defer updates to F-Droid
+- **Credit Notes (A/R), Debit Notes (A/P) & Deduction Claims (SQLite v55):** Full itemized lifecycle (Pending Claim → Partial/Full Approval → Issued → Bulk Settle Allocation → Refund → Void) with CPA-compliant A4 & 57mm thermal PDFs, attachments, and strict A/R ↔ A/P parity
+- **Cash & Bank Opening Balances, Transfers & Reimbursements (SQLite v54):** Dedicated Cash & Bank balance ledger with inter-account transfers, opening dates, bad-debt recovery tracking, and atomic reversals
+- **CN/DN Bulk Settle & Audit-Safe Batch Vouchers:** Apply open Credit/Debit Notes alongside cash or at ₹0.00 cash in Bulk Settle; every settlement carries a unique sequential `PAY`/`VPAY` voucher ID, exact invoice → CN/DN → net cash `BREAKOUT`, and full sibling batch retention during search
+- **Universal Global Currency Formatting:** Single rule handling symbol currencies (`-₹200.00`, `-$200.00`) and ISO 3-letter codes (`-SEK 200.00`, `-DKK 200.00`) with negative-zero suppression (`₹0.00`) across UI, P&L, and PDFs
 
 🔧 Modified:
-- **Streamlined A/R & A/P Ledgers:** Moved Outstanding `Attach Proof` into the `⋮` menu alongside `Generate PDF`, `Docs`, `Call`, and `Profile`; removed redundant total-applied footer line on bulk cards; placed Customer PO / Ref # inline after `•` next to the Invoice / Order number in Ledger History and Outstanding cards; added tap-to-copy doc/PO/bill/batch/ref tags
-- **Showcase & Interactive Web Preview:** Added Play Store-style 4×2 feature cards and hero showcase banner to `README.md`, updated all 12 Fastlane screenshots, and expanded the interactive web simulator in `docs/index.html` to cover 18 current app screens
-- **App & Schema Versions:** Updated app version to `2.11.0` (build `25`) and database schema to `v53`
+- **Exact CN/DN Traceability & Search:** Order, PO, History, Outstanding, and CN/DN Manager cards display exact copyable note numbers and target invoices/POs; search works for both invoices/POs and allocated CN/DN numbers across all screens
+- **Cleaner High-Density Cards:** Renamed `PURCHASE` tag to `BUY` (symmetrical with `SALE`), removed redundant overdue/CN/split/payment pills, aligned tax labels (`(12% tax)`), shortened collapsed card summaries (`Total:` / `Est:` + `Paid:` / `Adv:` first), fixed `Record Refund` on cancelled invoices, and improved Dashboard wording & search bar accessibility
+- **Expanded Demo Business Seeder & Web Preview:** Added CN/DN split bulk settle and ₹0-cash scenarios on both A/R and A/P, fixed seeded negative audit signs and sequential batch IDs, refreshed Fastlane screenshots, and updated the interactive web demo in `docs/index.html`
+- **App & Schema Versions:** Updated app version to `3.0.0` (build `26`) and database schema to `v55`
 
 🗑️ Removed:
-- **Legacy `sqflite` Runtime Dependency & Duplicate Tag Clutter:** Replaced raw `sqflite` calls with Drift DAOs, removed standalone `Cust PO` tag chips in Ledger History, and removed inline attachment icon buttons on Outstanding ledger cards in favor of the unified `⋮` menu
+- **Duplicate Tag & Clutter Styling:** Removed redundant `Method: Split (...)` tags, `DELIVERY OVERDUE` / `RETURN OVERDUE` header pills, duplicate CN/DN status/amount lines, loud teal styling on CN/DN and round-off adjustments, and the blank `Batch:` tag edge case

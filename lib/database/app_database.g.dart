@@ -5349,6 +5349,30 @@ class $BusinessInfosTable extends BusinessInfos
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant(''));
+  static const VerificationMeta _openingCashBalanceMeta =
+      const VerificationMeta('openingCashBalance');
+  @override
+  late final GeneratedColumn<double> openingCashBalance =
+      GeneratedColumn<double>('openingCashBalance', aliasedName, true,
+          type: DriftSqlType.double,
+          requiredDuringInsert: false,
+          defaultValue: const Constant(0.0));
+  static const VerificationMeta _openingBankBalanceMeta =
+      const VerificationMeta('openingBankBalance');
+  @override
+  late final GeneratedColumn<double> openingBankBalance =
+      GeneratedColumn<double>('openingBankBalance', aliasedName, true,
+          type: DriftSqlType.double,
+          requiredDuringInsert: false,
+          defaultValue: const Constant(0.0));
+  static const VerificationMeta _openingBalanceDateMeta =
+      const VerificationMeta('openingBalanceDate');
+  @override
+  late final GeneratedColumn<String> openingBalanceDate =
+      GeneratedColumn<String>('openingBalanceDate', aliasedName, true,
+          type: DriftSqlType.string,
+          requiredDuringInsert: false,
+          defaultValue: const Constant(''));
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -5373,7 +5397,10 @@ class $BusinessInfosTable extends BusinessInfos
         bankAccountNo,
         bankCode,
         bankExtra,
-        paymentLink
+        paymentLink,
+        openingCashBalance,
+        openingBankBalance,
+        openingBalanceDate
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -5490,6 +5517,24 @@ class $BusinessInfosTable extends BusinessInfos
           paymentLink.isAcceptableOrUnknown(
               data['paymentLink']!, _paymentLinkMeta));
     }
+    if (data.containsKey('openingCashBalance')) {
+      context.handle(
+          _openingCashBalanceMeta,
+          openingCashBalance.isAcceptableOrUnknown(
+              data['openingCashBalance']!, _openingCashBalanceMeta));
+    }
+    if (data.containsKey('openingBankBalance')) {
+      context.handle(
+          _openingBankBalanceMeta,
+          openingBankBalance.isAcceptableOrUnknown(
+              data['openingBankBalance']!, _openingBankBalanceMeta));
+    }
+    if (data.containsKey('openingBalanceDate')) {
+      context.handle(
+          _openingBalanceDateMeta,
+          openingBalanceDate.isAcceptableOrUnknown(
+              data['openingBalanceDate']!, _openingBalanceDateMeta));
+    }
     return context;
   }
 
@@ -5545,6 +5590,12 @@ class $BusinessInfosTable extends BusinessInfos
           .read(DriftSqlType.string, data['${effectivePrefix}bankExtra']),
       paymentLink: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}paymentLink']),
+      openingCashBalance: attachedDatabase.typeMapping.read(
+          DriftSqlType.double, data['${effectivePrefix}openingCashBalance']),
+      openingBankBalance: attachedDatabase.typeMapping.read(
+          DriftSqlType.double, data['${effectivePrefix}openingBankBalance']),
+      openingBalanceDate: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}openingBalanceDate']),
     );
   }
 
@@ -5578,6 +5629,9 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
   final String? bankCode;
   final String? bankExtra;
   final String? paymentLink;
+  final double? openingCashBalance;
+  final double? openingBankBalance;
+  final String? openingBalanceDate;
   const BusinessInfo(
       {required this.id,
       this.name,
@@ -5601,7 +5655,10 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       this.bankAccountNo,
       this.bankCode,
       this.bankExtra,
-      this.paymentLink});
+      this.paymentLink,
+      this.openingCashBalance,
+      this.openingBankBalance,
+      this.openingBalanceDate});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -5672,6 +5729,15 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
     if (!nullToAbsent || paymentLink != null) {
       map['paymentLink'] = Variable<String>(paymentLink);
     }
+    if (!nullToAbsent || openingCashBalance != null) {
+      map['openingCashBalance'] = Variable<double>(openingCashBalance);
+    }
+    if (!nullToAbsent || openingBankBalance != null) {
+      map['openingBankBalance'] = Variable<double>(openingBankBalance);
+    }
+    if (!nullToAbsent || openingBalanceDate != null) {
+      map['openingBalanceDate'] = Variable<String>(openingBalanceDate);
+    }
     return map;
   }
 
@@ -5738,6 +5804,15 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       paymentLink: paymentLink == null && nullToAbsent
           ? const Value.absent()
           : Value(paymentLink),
+      openingCashBalance: openingCashBalance == null && nullToAbsent
+          ? const Value.absent()
+          : Value(openingCashBalance),
+      openingBankBalance: openingBankBalance == null && nullToAbsent
+          ? const Value.absent()
+          : Value(openingBankBalance),
+      openingBalanceDate: openingBalanceDate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(openingBalanceDate),
     );
   }
 
@@ -5768,6 +5843,12 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       bankCode: serializer.fromJson<String?>(json['bankCode']),
       bankExtra: serializer.fromJson<String?>(json['bankExtra']),
       paymentLink: serializer.fromJson<String?>(json['paymentLink']),
+      openingCashBalance:
+          serializer.fromJson<double?>(json['openingCashBalance']),
+      openingBankBalance:
+          serializer.fromJson<double?>(json['openingBankBalance']),
+      openingBalanceDate:
+          serializer.fromJson<String?>(json['openingBalanceDate']),
     );
   }
   @override
@@ -5797,6 +5878,9 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       'bankCode': serializer.toJson<String?>(bankCode),
       'bankExtra': serializer.toJson<String?>(bankExtra),
       'paymentLink': serializer.toJson<String?>(paymentLink),
+      'openingCashBalance': serializer.toJson<double?>(openingCashBalance),
+      'openingBankBalance': serializer.toJson<double?>(openingBankBalance),
+      'openingBalanceDate': serializer.toJson<String?>(openingBalanceDate),
     };
   }
 
@@ -5823,7 +5907,10 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
           Value<String?> bankAccountNo = const Value.absent(),
           Value<String?> bankCode = const Value.absent(),
           Value<String?> bankExtra = const Value.absent(),
-          Value<String?> paymentLink = const Value.absent()}) =>
+          Value<String?> paymentLink = const Value.absent(),
+          Value<double?> openingCashBalance = const Value.absent(),
+          Value<double?> openingBankBalance = const Value.absent(),
+          Value<String?> openingBalanceDate = const Value.absent()}) =>
       BusinessInfo(
         id: id ?? this.id,
         name: name.present ? name.value : this.name,
@@ -5853,6 +5940,15 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
         bankCode: bankCode.present ? bankCode.value : this.bankCode,
         bankExtra: bankExtra.present ? bankExtra.value : this.bankExtra,
         paymentLink: paymentLink.present ? paymentLink.value : this.paymentLink,
+        openingCashBalance: openingCashBalance.present
+            ? openingCashBalance.value
+            : this.openingCashBalance,
+        openingBankBalance: openingBankBalance.present
+            ? openingBankBalance.value
+            : this.openingBankBalance,
+        openingBalanceDate: openingBalanceDate.present
+            ? openingBalanceDate.value
+            : this.openingBalanceDate,
       );
   BusinessInfo copyWithCompanion(BusinessInfosCompanion data) {
     return BusinessInfo(
@@ -5890,6 +5986,15 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       bankExtra: data.bankExtra.present ? data.bankExtra.value : this.bankExtra,
       paymentLink:
           data.paymentLink.present ? data.paymentLink.value : this.paymentLink,
+      openingCashBalance: data.openingCashBalance.present
+          ? data.openingCashBalance.value
+          : this.openingCashBalance,
+      openingBankBalance: data.openingBankBalance.present
+          ? data.openingBankBalance.value
+          : this.openingBankBalance,
+      openingBalanceDate: data.openingBalanceDate.present
+          ? data.openingBalanceDate.value
+          : this.openingBalanceDate,
     );
   }
 
@@ -5918,7 +6023,10 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
           ..write('bankAccountNo: $bankAccountNo, ')
           ..write('bankCode: $bankCode, ')
           ..write('bankExtra: $bankExtra, ')
-          ..write('paymentLink: $paymentLink')
+          ..write('paymentLink: $paymentLink, ')
+          ..write('openingCashBalance: $openingCashBalance, ')
+          ..write('openingBankBalance: $openingBankBalance, ')
+          ..write('openingBalanceDate: $openingBalanceDate')
           ..write(')'))
         .toString();
   }
@@ -5947,7 +6055,10 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
         bankAccountNo,
         bankCode,
         bankExtra,
-        paymentLink
+        paymentLink,
+        openingCashBalance,
+        openingBankBalance,
+        openingBalanceDate
       ]);
   @override
   bool operator ==(Object other) =>
@@ -5975,7 +6086,10 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
           other.bankAccountNo == this.bankAccountNo &&
           other.bankCode == this.bankCode &&
           other.bankExtra == this.bankExtra &&
-          other.paymentLink == this.paymentLink);
+          other.paymentLink == this.paymentLink &&
+          other.openingCashBalance == this.openingCashBalance &&
+          other.openingBankBalance == this.openingBankBalance &&
+          other.openingBalanceDate == this.openingBalanceDate);
 }
 
 class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
@@ -6002,6 +6116,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
   final Value<String?> bankCode;
   final Value<String?> bankExtra;
   final Value<String?> paymentLink;
+  final Value<double?> openingCashBalance;
+  final Value<double?> openingBankBalance;
+  final Value<String?> openingBalanceDate;
   const BusinessInfosCompanion({
     this.id = const Value.absent(),
     this.name = const Value.absent(),
@@ -6026,6 +6143,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     this.bankCode = const Value.absent(),
     this.bankExtra = const Value.absent(),
     this.paymentLink = const Value.absent(),
+    this.openingCashBalance = const Value.absent(),
+    this.openingBankBalance = const Value.absent(),
+    this.openingBalanceDate = const Value.absent(),
   });
   BusinessInfosCompanion.insert({
     this.id = const Value.absent(),
@@ -6051,6 +6171,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     this.bankCode = const Value.absent(),
     this.bankExtra = const Value.absent(),
     this.paymentLink = const Value.absent(),
+    this.openingCashBalance = const Value.absent(),
+    this.openingBankBalance = const Value.absent(),
+    this.openingBalanceDate = const Value.absent(),
   });
   static Insertable<BusinessInfo> custom({
     Expression<int>? id,
@@ -6076,6 +6199,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     Expression<String>? bankCode,
     Expression<String>? bankExtra,
     Expression<String>? paymentLink,
+    Expression<double>? openingCashBalance,
+    Expression<double>? openingBankBalance,
+    Expression<String>? openingBalanceDate,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -6101,6 +6227,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
       if (bankCode != null) 'bankCode': bankCode,
       if (bankExtra != null) 'bankExtra': bankExtra,
       if (paymentLink != null) 'paymentLink': paymentLink,
+      if (openingCashBalance != null) 'openingCashBalance': openingCashBalance,
+      if (openingBankBalance != null) 'openingBankBalance': openingBankBalance,
+      if (openingBalanceDate != null) 'openingBalanceDate': openingBalanceDate,
     });
   }
 
@@ -6127,7 +6256,10 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
       Value<String?>? bankAccountNo,
       Value<String?>? bankCode,
       Value<String?>? bankExtra,
-      Value<String?>? paymentLink}) {
+      Value<String?>? paymentLink,
+      Value<double?>? openingCashBalance,
+      Value<double?>? openingBankBalance,
+      Value<String?>? openingBalanceDate}) {
     return BusinessInfosCompanion(
       id: id ?? this.id,
       name: name ?? this.name,
@@ -6152,6 +6284,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
       bankCode: bankCode ?? this.bankCode,
       bankExtra: bankExtra ?? this.bankExtra,
       paymentLink: paymentLink ?? this.paymentLink,
+      openingCashBalance: openingCashBalance ?? this.openingCashBalance,
+      openingBankBalance: openingBankBalance ?? this.openingBankBalance,
+      openingBalanceDate: openingBalanceDate ?? this.openingBalanceDate,
     );
   }
 
@@ -6227,6 +6362,15 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     if (paymentLink.present) {
       map['paymentLink'] = Variable<String>(paymentLink.value);
     }
+    if (openingCashBalance.present) {
+      map['openingCashBalance'] = Variable<double>(openingCashBalance.value);
+    }
+    if (openingBankBalance.present) {
+      map['openingBankBalance'] = Variable<double>(openingBankBalance.value);
+    }
+    if (openingBalanceDate.present) {
+      map['openingBalanceDate'] = Variable<String>(openingBalanceDate.value);
+    }
     return map;
   }
 
@@ -6255,7 +6399,10 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
           ..write('bankAccountNo: $bankAccountNo, ')
           ..write('bankCode: $bankCode, ')
           ..write('bankExtra: $bankExtra, ')
-          ..write('paymentLink: $paymentLink')
+          ..write('paymentLink: $paymentLink, ')
+          ..write('openingCashBalance: $openingCashBalance, ')
+          ..write('openingBankBalance: $openingBankBalance, ')
+          ..write('openingBalanceDate: $openingBalanceDate')
           ..write(')'))
         .toString();
   }
@@ -6514,6 +6661,30 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant('Expense'));
+  static const VerificationMeta _accountTypeMeta =
+      const VerificationMeta('accountType');
+  @override
+  late final GeneratedColumn<String> accountType = GeneratedColumn<String>(
+      'accountType', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _toAccountTypeMeta =
+      const VerificationMeta('toAccountType');
+  @override
+  late final GeneratedColumn<String> toAccountType = GeneratedColumn<String>(
+      'toAccountType', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _isReimbursementMeta =
+      const VerificationMeta('isReimbursement');
+  @override
+  late final GeneratedColumn<int> isReimbursement = GeneratedColumn<int>(
+      'isReimbursement', aliasedName, true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -6524,7 +6695,10 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
         vendor,
         receiptPath,
         notes,
-        type
+        type,
+        accountType,
+        toAccountType,
+        isReimbursement
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -6581,6 +6755,24 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
       context.handle(
           _typeMeta, type.isAcceptableOrUnknown(data['type']!, _typeMeta));
     }
+    if (data.containsKey('accountType')) {
+      context.handle(
+          _accountTypeMeta,
+          accountType.isAcceptableOrUnknown(
+              data['accountType']!, _accountTypeMeta));
+    }
+    if (data.containsKey('toAccountType')) {
+      context.handle(
+          _toAccountTypeMeta,
+          toAccountType.isAcceptableOrUnknown(
+              data['toAccountType']!, _toAccountTypeMeta));
+    }
+    if (data.containsKey('isReimbursement')) {
+      context.handle(
+          _isReimbursementMeta,
+          isReimbursement.isAcceptableOrUnknown(
+              data['isReimbursement']!, _isReimbursementMeta));
+    }
     return context;
   }
 
@@ -6608,6 +6800,12 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           .read(DriftSqlType.string, data['${effectivePrefix}notes']),
       type: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}type']),
+      accountType: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}accountType']),
+      toAccountType: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}toAccountType']),
+      isReimbursement: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}isReimbursement']),
     );
   }
 
@@ -6627,6 +6825,9 @@ class Expense extends DataClass implements Insertable<Expense> {
   final String? receiptPath;
   final String? notes;
   final String? type;
+  final String? accountType;
+  final String? toAccountType;
+  final int? isReimbursement;
   const Expense(
       {required this.id,
       required this.date,
@@ -6636,7 +6837,10 @@ class Expense extends DataClass implements Insertable<Expense> {
       this.vendor,
       this.receiptPath,
       this.notes,
-      this.type});
+      this.type,
+      this.accountType,
+      this.toAccountType,
+      this.isReimbursement});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -6659,6 +6863,15 @@ class Expense extends DataClass implements Insertable<Expense> {
     if (!nullToAbsent || type != null) {
       map['type'] = Variable<String>(type);
     }
+    if (!nullToAbsent || accountType != null) {
+      map['accountType'] = Variable<String>(accountType);
+    }
+    if (!nullToAbsent || toAccountType != null) {
+      map['toAccountType'] = Variable<String>(toAccountType);
+    }
+    if (!nullToAbsent || isReimbursement != null) {
+      map['isReimbursement'] = Variable<int>(isReimbursement);
+    }
     return map;
   }
 
@@ -6679,6 +6892,15 @@ class Expense extends DataClass implements Insertable<Expense> {
       notes:
           notes == null && nullToAbsent ? const Value.absent() : Value(notes),
       type: type == null && nullToAbsent ? const Value.absent() : Value(type),
+      accountType: accountType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(accountType),
+      toAccountType: toAccountType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(toAccountType),
+      isReimbursement: isReimbursement == null && nullToAbsent
+          ? const Value.absent()
+          : Value(isReimbursement),
     );
   }
 
@@ -6695,6 +6917,9 @@ class Expense extends DataClass implements Insertable<Expense> {
       receiptPath: serializer.fromJson<String?>(json['receiptPath']),
       notes: serializer.fromJson<String?>(json['notes']),
       type: serializer.fromJson<String?>(json['type']),
+      accountType: serializer.fromJson<String?>(json['accountType']),
+      toAccountType: serializer.fromJson<String?>(json['toAccountType']),
+      isReimbursement: serializer.fromJson<int?>(json['isReimbursement']),
     );
   }
   @override
@@ -6710,6 +6935,9 @@ class Expense extends DataClass implements Insertable<Expense> {
       'receiptPath': serializer.toJson<String?>(receiptPath),
       'notes': serializer.toJson<String?>(notes),
       'type': serializer.toJson<String?>(type),
+      'accountType': serializer.toJson<String?>(accountType),
+      'toAccountType': serializer.toJson<String?>(toAccountType),
+      'isReimbursement': serializer.toJson<int?>(isReimbursement),
     };
   }
 
@@ -6722,7 +6950,10 @@ class Expense extends DataClass implements Insertable<Expense> {
           Value<String?> vendor = const Value.absent(),
           Value<String?> receiptPath = const Value.absent(),
           Value<String?> notes = const Value.absent(),
-          Value<String?> type = const Value.absent()}) =>
+          Value<String?> type = const Value.absent(),
+          Value<String?> accountType = const Value.absent(),
+          Value<String?> toAccountType = const Value.absent(),
+          Value<int?> isReimbursement = const Value.absent()}) =>
       Expense(
         id: id ?? this.id,
         date: date ?? this.date,
@@ -6734,6 +6965,12 @@ class Expense extends DataClass implements Insertable<Expense> {
         receiptPath: receiptPath.present ? receiptPath.value : this.receiptPath,
         notes: notes.present ? notes.value : this.notes,
         type: type.present ? type.value : this.type,
+        accountType: accountType.present ? accountType.value : this.accountType,
+        toAccountType:
+            toAccountType.present ? toAccountType.value : this.toAccountType,
+        isReimbursement: isReimbursement.present
+            ? isReimbursement.value
+            : this.isReimbursement,
       );
   Expense copyWithCompanion(ExpensesCompanion data) {
     return Expense(
@@ -6749,6 +6986,14 @@ class Expense extends DataClass implements Insertable<Expense> {
           data.receiptPath.present ? data.receiptPath.value : this.receiptPath,
       notes: data.notes.present ? data.notes.value : this.notes,
       type: data.type.present ? data.type.value : this.type,
+      accountType:
+          data.accountType.present ? data.accountType.value : this.accountType,
+      toAccountType: data.toAccountType.present
+          ? data.toAccountType.value
+          : this.toAccountType,
+      isReimbursement: data.isReimbursement.present
+          ? data.isReimbursement.value
+          : this.isReimbursement,
     );
   }
 
@@ -6763,14 +7008,28 @@ class Expense extends DataClass implements Insertable<Expense> {
           ..write('vendor: $vendor, ')
           ..write('receiptPath: $receiptPath, ')
           ..write('notes: $notes, ')
-          ..write('type: $type')
+          ..write('type: $type, ')
+          ..write('accountType: $accountType, ')
+          ..write('toAccountType: $toAccountType, ')
+          ..write('isReimbursement: $isReimbursement')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, date, category, amount, paymentMethod,
-      vendor, receiptPath, notes, type);
+  int get hashCode => Object.hash(
+      id,
+      date,
+      category,
+      amount,
+      paymentMethod,
+      vendor,
+      receiptPath,
+      notes,
+      type,
+      accountType,
+      toAccountType,
+      isReimbursement);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -6783,7 +7042,10 @@ class Expense extends DataClass implements Insertable<Expense> {
           other.vendor == this.vendor &&
           other.receiptPath == this.receiptPath &&
           other.notes == this.notes &&
-          other.type == this.type);
+          other.type == this.type &&
+          other.accountType == this.accountType &&
+          other.toAccountType == this.toAccountType &&
+          other.isReimbursement == this.isReimbursement);
 }
 
 class ExpensesCompanion extends UpdateCompanion<Expense> {
@@ -6796,6 +7058,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
   final Value<String?> receiptPath;
   final Value<String?> notes;
   final Value<String?> type;
+  final Value<String?> accountType;
+  final Value<String?> toAccountType;
+  final Value<int?> isReimbursement;
   const ExpensesCompanion({
     this.id = const Value.absent(),
     this.date = const Value.absent(),
@@ -6806,6 +7071,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.receiptPath = const Value.absent(),
     this.notes = const Value.absent(),
     this.type = const Value.absent(),
+    this.accountType = const Value.absent(),
+    this.toAccountType = const Value.absent(),
+    this.isReimbursement = const Value.absent(),
   });
   ExpensesCompanion.insert({
     this.id = const Value.absent(),
@@ -6817,6 +7085,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.receiptPath = const Value.absent(),
     this.notes = const Value.absent(),
     this.type = const Value.absent(),
+    this.accountType = const Value.absent(),
+    this.toAccountType = const Value.absent(),
+    this.isReimbursement = const Value.absent(),
   })  : date = Value(date),
         category = Value(category),
         amount = Value(amount);
@@ -6830,6 +7101,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     Expression<String>? receiptPath,
     Expression<String>? notes,
     Expression<String>? type,
+    Expression<String>? accountType,
+    Expression<String>? toAccountType,
+    Expression<int>? isReimbursement,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -6841,6 +7115,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       if (receiptPath != null) 'receiptPath': receiptPath,
       if (notes != null) 'notes': notes,
       if (type != null) 'type': type,
+      if (accountType != null) 'accountType': accountType,
+      if (toAccountType != null) 'toAccountType': toAccountType,
+      if (isReimbursement != null) 'isReimbursement': isReimbursement,
     });
   }
 
@@ -6853,7 +7130,10 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       Value<String?>? vendor,
       Value<String?>? receiptPath,
       Value<String?>? notes,
-      Value<String?>? type}) {
+      Value<String?>? type,
+      Value<String?>? accountType,
+      Value<String?>? toAccountType,
+      Value<int?>? isReimbursement}) {
     return ExpensesCompanion(
       id: id ?? this.id,
       date: date ?? this.date,
@@ -6864,6 +7144,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       receiptPath: receiptPath ?? this.receiptPath,
       notes: notes ?? this.notes,
       type: type ?? this.type,
+      accountType: accountType ?? this.accountType,
+      toAccountType: toAccountType ?? this.toAccountType,
+      isReimbursement: isReimbursement ?? this.isReimbursement,
     );
   }
 
@@ -6897,6 +7180,15 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     if (type.present) {
       map['type'] = Variable<String>(type.value);
     }
+    if (accountType.present) {
+      map['accountType'] = Variable<String>(accountType.value);
+    }
+    if (toAccountType.present) {
+      map['toAccountType'] = Variable<String>(toAccountType.value);
+    }
+    if (isReimbursement.present) {
+      map['isReimbursement'] = Variable<int>(isReimbursement.value);
+    }
     return map;
   }
 
@@ -6911,7 +7203,10 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
           ..write('vendor: $vendor, ')
           ..write('receiptPath: $receiptPath, ')
           ..write('notes: $notes, ')
-          ..write('type: $type')
+          ..write('type: $type, ')
+          ..write('accountType: $accountType, ')
+          ..write('toAccountType: $toAccountType, ')
+          ..write('isReimbursement: $isReimbursement')
           ..write(')'))
         .toString();
   }
@@ -9974,6 +10269,1757 @@ class MaintenanceLogsCompanion extends UpdateCompanion<MaintenanceLog> {
   }
 }
 
+class $CreditDebitNotesTable extends CreditDebitNotes
+    with TableInfo<$CreditDebitNotesTable, CreditDebitNote> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CreditDebitNotesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _noteNumberMeta =
+      const VerificationMeta('noteNumber');
+  @override
+  late final GeneratedColumn<String> noteNumber = GeneratedColumn<String>(
+      'noteNumber', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _sideMeta = const VerificationMeta('side');
+  @override
+  late final GeneratedColumn<String> side = GeneratedColumn<String>(
+      'side', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('AR'));
+  static const VerificationMeta _sourceDocTypeMeta =
+      const VerificationMeta('sourceDocType');
+  @override
+  late final GeneratedColumn<String> sourceDocType = GeneratedColumn<String>(
+      'sourceDocType', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('order'));
+  static const VerificationMeta _sourceDocIdMeta =
+      const VerificationMeta('sourceDocId');
+  @override
+  late final GeneratedColumn<int> sourceDocId = GeneratedColumn<int>(
+      'sourceDocId', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _partyIdMeta =
+      const VerificationMeta('partyId');
+  @override
+  late final GeneratedColumn<int> partyId = GeneratedColumn<int>(
+      'partyId', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _partyNameMeta =
+      const VerificationMeta('partyName');
+  @override
+  late final GeneratedColumn<String> partyName = GeneratedColumn<String>(
+      'partyName', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _issueDateMeta =
+      const VerificationMeta('issueDate');
+  @override
+  late final GeneratedColumn<String> issueDate = GeneratedColumn<String>(
+      'issueDate', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+      'status', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('issued'));
+  static const VerificationMeta _externalRefNoMeta =
+      const VerificationMeta('externalRefNo');
+  @override
+  late final GeneratedColumn<String> externalRefNo = GeneratedColumn<String>(
+      'externalRefNo', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _reasonCodeMeta =
+      const VerificationMeta('reasonCode');
+  @override
+  late final GeneratedColumn<String> reasonCode = GeneratedColumn<String>(
+      'reasonCode', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('Other'));
+  static const VerificationMeta _affectsTaxMeta =
+      const VerificationMeta('affectsTax');
+  @override
+  late final GeneratedColumn<int> affectsTax = GeneratedColumn<int>(
+      'affectsTax', aliasedName, true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1));
+  static const VerificationMeta _subtotalMeta =
+      const VerificationMeta('subtotal');
+  @override
+  late final GeneratedColumn<double> subtotal = GeneratedColumn<double>(
+      'subtotal', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _taxRateMeta =
+      const VerificationMeta('taxRate');
+  @override
+  late final GeneratedColumn<double> taxRate = GeneratedColumn<double>(
+      'taxRate', aliasedName, true,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _taxAmountMeta =
+      const VerificationMeta('taxAmount');
+  @override
+  late final GeneratedColumn<double> taxAmount = GeneratedColumn<double>(
+      'taxAmount', aliasedName, true,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _grandTotalMeta =
+      const VerificationMeta('grandTotal');
+  @override
+  late final GeneratedColumn<double> grandTotal = GeneratedColumn<double>(
+      'grandTotal', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _refundedAmountMeta =
+      const VerificationMeta('refundedAmount');
+  @override
+  late final GeneratedColumn<double> refundedAmount = GeneratedColumn<double>(
+      'refundedAmount', aliasedName, true,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+      'notes', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _voidedAtMeta =
+      const VerificationMeta('voidedAt');
+  @override
+  late final GeneratedColumn<String> voidedAt = GeneratedColumn<String>(
+      'voidedAt', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  @override
+  List<GeneratedColumn> get $columns => [
+        id,
+        noteNumber,
+        side,
+        sourceDocType,
+        sourceDocId,
+        partyId,
+        partyName,
+        issueDate,
+        status,
+        externalRefNo,
+        reasonCode,
+        affectsTax,
+        subtotal,
+        taxRate,
+        taxAmount,
+        grandTotal,
+        refundedAmount,
+        notes,
+        voidedAt
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'credit_debit_notes';
+  @override
+  VerificationContext validateIntegrity(Insertable<CreditDebitNote> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('noteNumber')) {
+      context.handle(
+          _noteNumberMeta,
+          noteNumber.isAcceptableOrUnknown(
+              data['noteNumber']!, _noteNumberMeta));
+    }
+    if (data.containsKey('side')) {
+      context.handle(
+          _sideMeta, side.isAcceptableOrUnknown(data['side']!, _sideMeta));
+    }
+    if (data.containsKey('sourceDocType')) {
+      context.handle(
+          _sourceDocTypeMeta,
+          sourceDocType.isAcceptableOrUnknown(
+              data['sourceDocType']!, _sourceDocTypeMeta));
+    }
+    if (data.containsKey('sourceDocId')) {
+      context.handle(
+          _sourceDocIdMeta,
+          sourceDocId.isAcceptableOrUnknown(
+              data['sourceDocId']!, _sourceDocIdMeta));
+    } else if (isInserting) {
+      context.missing(_sourceDocIdMeta);
+    }
+    if (data.containsKey('partyId')) {
+      context.handle(_partyIdMeta,
+          partyId.isAcceptableOrUnknown(data['partyId']!, _partyIdMeta));
+    }
+    if (data.containsKey('partyName')) {
+      context.handle(_partyNameMeta,
+          partyName.isAcceptableOrUnknown(data['partyName']!, _partyNameMeta));
+    }
+    if (data.containsKey('issueDate')) {
+      context.handle(_issueDateMeta,
+          issueDate.isAcceptableOrUnknown(data['issueDate']!, _issueDateMeta));
+    } else if (isInserting) {
+      context.missing(_issueDateMeta);
+    }
+    if (data.containsKey('status')) {
+      context.handle(_statusMeta,
+          status.isAcceptableOrUnknown(data['status']!, _statusMeta));
+    }
+    if (data.containsKey('externalRefNo')) {
+      context.handle(
+          _externalRefNoMeta,
+          externalRefNo.isAcceptableOrUnknown(
+              data['externalRefNo']!, _externalRefNoMeta));
+    }
+    if (data.containsKey('reasonCode')) {
+      context.handle(
+          _reasonCodeMeta,
+          reasonCode.isAcceptableOrUnknown(
+              data['reasonCode']!, _reasonCodeMeta));
+    }
+    if (data.containsKey('affectsTax')) {
+      context.handle(
+          _affectsTaxMeta,
+          affectsTax.isAcceptableOrUnknown(
+              data['affectsTax']!, _affectsTaxMeta));
+    }
+    if (data.containsKey('subtotal')) {
+      context.handle(_subtotalMeta,
+          subtotal.isAcceptableOrUnknown(data['subtotal']!, _subtotalMeta));
+    }
+    if (data.containsKey('taxRate')) {
+      context.handle(_taxRateMeta,
+          taxRate.isAcceptableOrUnknown(data['taxRate']!, _taxRateMeta));
+    }
+    if (data.containsKey('taxAmount')) {
+      context.handle(_taxAmountMeta,
+          taxAmount.isAcceptableOrUnknown(data['taxAmount']!, _taxAmountMeta));
+    }
+    if (data.containsKey('grandTotal')) {
+      context.handle(
+          _grandTotalMeta,
+          grandTotal.isAcceptableOrUnknown(
+              data['grandTotal']!, _grandTotalMeta));
+    }
+    if (data.containsKey('refundedAmount')) {
+      context.handle(
+          _refundedAmountMeta,
+          refundedAmount.isAcceptableOrUnknown(
+              data['refundedAmount']!, _refundedAmountMeta));
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+          _notesMeta, notes.isAcceptableOrUnknown(data['notes']!, _notesMeta));
+    }
+    if (data.containsKey('voidedAt')) {
+      context.handle(_voidedAtMeta,
+          voidedAt.isAcceptableOrUnknown(data['voidedAt']!, _voidedAtMeta));
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  CreditDebitNote map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CreditDebitNote(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      noteNumber: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}noteNumber']),
+      side: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}side'])!,
+      sourceDocType: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}sourceDocType'])!,
+      sourceDocId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}sourceDocId'])!,
+      partyId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}partyId']),
+      partyName: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}partyName']),
+      issueDate: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}issueDate'])!,
+      status: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}status'])!,
+      externalRefNo: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}externalRefNo']),
+      reasonCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}reasonCode']),
+      affectsTax: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}affectsTax']),
+      subtotal: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}subtotal'])!,
+      taxRate: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}taxRate']),
+      taxAmount: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}taxAmount']),
+      grandTotal: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}grandTotal'])!,
+      refundedAmount: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}refundedAmount']),
+      notes: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}notes']),
+      voidedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}voidedAt']),
+    );
+  }
+
+  @override
+  $CreditDebitNotesTable createAlias(String alias) {
+    return $CreditDebitNotesTable(attachedDatabase, alias);
+  }
+}
+
+class CreditDebitNote extends DataClass implements Insertable<CreditDebitNote> {
+  final int id;
+  final String? noteNumber;
+  final String side;
+  final String sourceDocType;
+  final int sourceDocId;
+  final int? partyId;
+  final String? partyName;
+  final String issueDate;
+  final String status;
+  final String? externalRefNo;
+  final String? reasonCode;
+  final int? affectsTax;
+  final double subtotal;
+  final double? taxRate;
+  final double? taxAmount;
+  final double grandTotal;
+  final double? refundedAmount;
+  final String? notes;
+  final String? voidedAt;
+  const CreditDebitNote(
+      {required this.id,
+      this.noteNumber,
+      required this.side,
+      required this.sourceDocType,
+      required this.sourceDocId,
+      this.partyId,
+      this.partyName,
+      required this.issueDate,
+      required this.status,
+      this.externalRefNo,
+      this.reasonCode,
+      this.affectsTax,
+      required this.subtotal,
+      this.taxRate,
+      this.taxAmount,
+      required this.grandTotal,
+      this.refundedAmount,
+      this.notes,
+      this.voidedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    if (!nullToAbsent || noteNumber != null) {
+      map['noteNumber'] = Variable<String>(noteNumber);
+    }
+    map['side'] = Variable<String>(side);
+    map['sourceDocType'] = Variable<String>(sourceDocType);
+    map['sourceDocId'] = Variable<int>(sourceDocId);
+    if (!nullToAbsent || partyId != null) {
+      map['partyId'] = Variable<int>(partyId);
+    }
+    if (!nullToAbsent || partyName != null) {
+      map['partyName'] = Variable<String>(partyName);
+    }
+    map['issueDate'] = Variable<String>(issueDate);
+    map['status'] = Variable<String>(status);
+    if (!nullToAbsent || externalRefNo != null) {
+      map['externalRefNo'] = Variable<String>(externalRefNo);
+    }
+    if (!nullToAbsent || reasonCode != null) {
+      map['reasonCode'] = Variable<String>(reasonCode);
+    }
+    if (!nullToAbsent || affectsTax != null) {
+      map['affectsTax'] = Variable<int>(affectsTax);
+    }
+    map['subtotal'] = Variable<double>(subtotal);
+    if (!nullToAbsent || taxRate != null) {
+      map['taxRate'] = Variable<double>(taxRate);
+    }
+    if (!nullToAbsent || taxAmount != null) {
+      map['taxAmount'] = Variable<double>(taxAmount);
+    }
+    map['grandTotal'] = Variable<double>(grandTotal);
+    if (!nullToAbsent || refundedAmount != null) {
+      map['refundedAmount'] = Variable<double>(refundedAmount);
+    }
+    if (!nullToAbsent || notes != null) {
+      map['notes'] = Variable<String>(notes);
+    }
+    if (!nullToAbsent || voidedAt != null) {
+      map['voidedAt'] = Variable<String>(voidedAt);
+    }
+    return map;
+  }
+
+  CreditDebitNotesCompanion toCompanion(bool nullToAbsent) {
+    return CreditDebitNotesCompanion(
+      id: Value(id),
+      noteNumber: noteNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(noteNumber),
+      side: Value(side),
+      sourceDocType: Value(sourceDocType),
+      sourceDocId: Value(sourceDocId),
+      partyId: partyId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(partyId),
+      partyName: partyName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(partyName),
+      issueDate: Value(issueDate),
+      status: Value(status),
+      externalRefNo: externalRefNo == null && nullToAbsent
+          ? const Value.absent()
+          : Value(externalRefNo),
+      reasonCode: reasonCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(reasonCode),
+      affectsTax: affectsTax == null && nullToAbsent
+          ? const Value.absent()
+          : Value(affectsTax),
+      subtotal: Value(subtotal),
+      taxRate: taxRate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(taxRate),
+      taxAmount: taxAmount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(taxAmount),
+      grandTotal: Value(grandTotal),
+      refundedAmount: refundedAmount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(refundedAmount),
+      notes:
+          notes == null && nullToAbsent ? const Value.absent() : Value(notes),
+      voidedAt: voidedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(voidedAt),
+    );
+  }
+
+  factory CreditDebitNote.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CreditDebitNote(
+      id: serializer.fromJson<int>(json['id']),
+      noteNumber: serializer.fromJson<String?>(json['noteNumber']),
+      side: serializer.fromJson<String>(json['side']),
+      sourceDocType: serializer.fromJson<String>(json['sourceDocType']),
+      sourceDocId: serializer.fromJson<int>(json['sourceDocId']),
+      partyId: serializer.fromJson<int?>(json['partyId']),
+      partyName: serializer.fromJson<String?>(json['partyName']),
+      issueDate: serializer.fromJson<String>(json['issueDate']),
+      status: serializer.fromJson<String>(json['status']),
+      externalRefNo: serializer.fromJson<String?>(json['externalRefNo']),
+      reasonCode: serializer.fromJson<String?>(json['reasonCode']),
+      affectsTax: serializer.fromJson<int?>(json['affectsTax']),
+      subtotal: serializer.fromJson<double>(json['subtotal']),
+      taxRate: serializer.fromJson<double?>(json['taxRate']),
+      taxAmount: serializer.fromJson<double?>(json['taxAmount']),
+      grandTotal: serializer.fromJson<double>(json['grandTotal']),
+      refundedAmount: serializer.fromJson<double?>(json['refundedAmount']),
+      notes: serializer.fromJson<String?>(json['notes']),
+      voidedAt: serializer.fromJson<String?>(json['voidedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'noteNumber': serializer.toJson<String?>(noteNumber),
+      'side': serializer.toJson<String>(side),
+      'sourceDocType': serializer.toJson<String>(sourceDocType),
+      'sourceDocId': serializer.toJson<int>(sourceDocId),
+      'partyId': serializer.toJson<int?>(partyId),
+      'partyName': serializer.toJson<String?>(partyName),
+      'issueDate': serializer.toJson<String>(issueDate),
+      'status': serializer.toJson<String>(status),
+      'externalRefNo': serializer.toJson<String?>(externalRefNo),
+      'reasonCode': serializer.toJson<String?>(reasonCode),
+      'affectsTax': serializer.toJson<int?>(affectsTax),
+      'subtotal': serializer.toJson<double>(subtotal),
+      'taxRate': serializer.toJson<double?>(taxRate),
+      'taxAmount': serializer.toJson<double?>(taxAmount),
+      'grandTotal': serializer.toJson<double>(grandTotal),
+      'refundedAmount': serializer.toJson<double?>(refundedAmount),
+      'notes': serializer.toJson<String?>(notes),
+      'voidedAt': serializer.toJson<String?>(voidedAt),
+    };
+  }
+
+  CreditDebitNote copyWith(
+          {int? id,
+          Value<String?> noteNumber = const Value.absent(),
+          String? side,
+          String? sourceDocType,
+          int? sourceDocId,
+          Value<int?> partyId = const Value.absent(),
+          Value<String?> partyName = const Value.absent(),
+          String? issueDate,
+          String? status,
+          Value<String?> externalRefNo = const Value.absent(),
+          Value<String?> reasonCode = const Value.absent(),
+          Value<int?> affectsTax = const Value.absent(),
+          double? subtotal,
+          Value<double?> taxRate = const Value.absent(),
+          Value<double?> taxAmount = const Value.absent(),
+          double? grandTotal,
+          Value<double?> refundedAmount = const Value.absent(),
+          Value<String?> notes = const Value.absent(),
+          Value<String?> voidedAt = const Value.absent()}) =>
+      CreditDebitNote(
+        id: id ?? this.id,
+        noteNumber: noteNumber.present ? noteNumber.value : this.noteNumber,
+        side: side ?? this.side,
+        sourceDocType: sourceDocType ?? this.sourceDocType,
+        sourceDocId: sourceDocId ?? this.sourceDocId,
+        partyId: partyId.present ? partyId.value : this.partyId,
+        partyName: partyName.present ? partyName.value : this.partyName,
+        issueDate: issueDate ?? this.issueDate,
+        status: status ?? this.status,
+        externalRefNo:
+            externalRefNo.present ? externalRefNo.value : this.externalRefNo,
+        reasonCode: reasonCode.present ? reasonCode.value : this.reasonCode,
+        affectsTax: affectsTax.present ? affectsTax.value : this.affectsTax,
+        subtotal: subtotal ?? this.subtotal,
+        taxRate: taxRate.present ? taxRate.value : this.taxRate,
+        taxAmount: taxAmount.present ? taxAmount.value : this.taxAmount,
+        grandTotal: grandTotal ?? this.grandTotal,
+        refundedAmount:
+            refundedAmount.present ? refundedAmount.value : this.refundedAmount,
+        notes: notes.present ? notes.value : this.notes,
+        voidedAt: voidedAt.present ? voidedAt.value : this.voidedAt,
+      );
+  CreditDebitNote copyWithCompanion(CreditDebitNotesCompanion data) {
+    return CreditDebitNote(
+      id: data.id.present ? data.id.value : this.id,
+      noteNumber:
+          data.noteNumber.present ? data.noteNumber.value : this.noteNumber,
+      side: data.side.present ? data.side.value : this.side,
+      sourceDocType: data.sourceDocType.present
+          ? data.sourceDocType.value
+          : this.sourceDocType,
+      sourceDocId:
+          data.sourceDocId.present ? data.sourceDocId.value : this.sourceDocId,
+      partyId: data.partyId.present ? data.partyId.value : this.partyId,
+      partyName: data.partyName.present ? data.partyName.value : this.partyName,
+      issueDate: data.issueDate.present ? data.issueDate.value : this.issueDate,
+      status: data.status.present ? data.status.value : this.status,
+      externalRefNo: data.externalRefNo.present
+          ? data.externalRefNo.value
+          : this.externalRefNo,
+      reasonCode:
+          data.reasonCode.present ? data.reasonCode.value : this.reasonCode,
+      affectsTax:
+          data.affectsTax.present ? data.affectsTax.value : this.affectsTax,
+      subtotal: data.subtotal.present ? data.subtotal.value : this.subtotal,
+      taxRate: data.taxRate.present ? data.taxRate.value : this.taxRate,
+      taxAmount: data.taxAmount.present ? data.taxAmount.value : this.taxAmount,
+      grandTotal:
+          data.grandTotal.present ? data.grandTotal.value : this.grandTotal,
+      refundedAmount: data.refundedAmount.present
+          ? data.refundedAmount.value
+          : this.refundedAmount,
+      notes: data.notes.present ? data.notes.value : this.notes,
+      voidedAt: data.voidedAt.present ? data.voidedAt.value : this.voidedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CreditDebitNote(')
+          ..write('id: $id, ')
+          ..write('noteNumber: $noteNumber, ')
+          ..write('side: $side, ')
+          ..write('sourceDocType: $sourceDocType, ')
+          ..write('sourceDocId: $sourceDocId, ')
+          ..write('partyId: $partyId, ')
+          ..write('partyName: $partyName, ')
+          ..write('issueDate: $issueDate, ')
+          ..write('status: $status, ')
+          ..write('externalRefNo: $externalRefNo, ')
+          ..write('reasonCode: $reasonCode, ')
+          ..write('affectsTax: $affectsTax, ')
+          ..write('subtotal: $subtotal, ')
+          ..write('taxRate: $taxRate, ')
+          ..write('taxAmount: $taxAmount, ')
+          ..write('grandTotal: $grandTotal, ')
+          ..write('refundedAmount: $refundedAmount, ')
+          ..write('notes: $notes, ')
+          ..write('voidedAt: $voidedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+      id,
+      noteNumber,
+      side,
+      sourceDocType,
+      sourceDocId,
+      partyId,
+      partyName,
+      issueDate,
+      status,
+      externalRefNo,
+      reasonCode,
+      affectsTax,
+      subtotal,
+      taxRate,
+      taxAmount,
+      grandTotal,
+      refundedAmount,
+      notes,
+      voidedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CreditDebitNote &&
+          other.id == this.id &&
+          other.noteNumber == this.noteNumber &&
+          other.side == this.side &&
+          other.sourceDocType == this.sourceDocType &&
+          other.sourceDocId == this.sourceDocId &&
+          other.partyId == this.partyId &&
+          other.partyName == this.partyName &&
+          other.issueDate == this.issueDate &&
+          other.status == this.status &&
+          other.externalRefNo == this.externalRefNo &&
+          other.reasonCode == this.reasonCode &&
+          other.affectsTax == this.affectsTax &&
+          other.subtotal == this.subtotal &&
+          other.taxRate == this.taxRate &&
+          other.taxAmount == this.taxAmount &&
+          other.grandTotal == this.grandTotal &&
+          other.refundedAmount == this.refundedAmount &&
+          other.notes == this.notes &&
+          other.voidedAt == this.voidedAt);
+}
+
+class CreditDebitNotesCompanion extends UpdateCompanion<CreditDebitNote> {
+  final Value<int> id;
+  final Value<String?> noteNumber;
+  final Value<String> side;
+  final Value<String> sourceDocType;
+  final Value<int> sourceDocId;
+  final Value<int?> partyId;
+  final Value<String?> partyName;
+  final Value<String> issueDate;
+  final Value<String> status;
+  final Value<String?> externalRefNo;
+  final Value<String?> reasonCode;
+  final Value<int?> affectsTax;
+  final Value<double> subtotal;
+  final Value<double?> taxRate;
+  final Value<double?> taxAmount;
+  final Value<double> grandTotal;
+  final Value<double?> refundedAmount;
+  final Value<String?> notes;
+  final Value<String?> voidedAt;
+  const CreditDebitNotesCompanion({
+    this.id = const Value.absent(),
+    this.noteNumber = const Value.absent(),
+    this.side = const Value.absent(),
+    this.sourceDocType = const Value.absent(),
+    this.sourceDocId = const Value.absent(),
+    this.partyId = const Value.absent(),
+    this.partyName = const Value.absent(),
+    this.issueDate = const Value.absent(),
+    this.status = const Value.absent(),
+    this.externalRefNo = const Value.absent(),
+    this.reasonCode = const Value.absent(),
+    this.affectsTax = const Value.absent(),
+    this.subtotal = const Value.absent(),
+    this.taxRate = const Value.absent(),
+    this.taxAmount = const Value.absent(),
+    this.grandTotal = const Value.absent(),
+    this.refundedAmount = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.voidedAt = const Value.absent(),
+  });
+  CreditDebitNotesCompanion.insert({
+    this.id = const Value.absent(),
+    this.noteNumber = const Value.absent(),
+    this.side = const Value.absent(),
+    this.sourceDocType = const Value.absent(),
+    required int sourceDocId,
+    this.partyId = const Value.absent(),
+    this.partyName = const Value.absent(),
+    required String issueDate,
+    this.status = const Value.absent(),
+    this.externalRefNo = const Value.absent(),
+    this.reasonCode = const Value.absent(),
+    this.affectsTax = const Value.absent(),
+    this.subtotal = const Value.absent(),
+    this.taxRate = const Value.absent(),
+    this.taxAmount = const Value.absent(),
+    this.grandTotal = const Value.absent(),
+    this.refundedAmount = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.voidedAt = const Value.absent(),
+  })  : sourceDocId = Value(sourceDocId),
+        issueDate = Value(issueDate);
+  static Insertable<CreditDebitNote> custom({
+    Expression<int>? id,
+    Expression<String>? noteNumber,
+    Expression<String>? side,
+    Expression<String>? sourceDocType,
+    Expression<int>? sourceDocId,
+    Expression<int>? partyId,
+    Expression<String>? partyName,
+    Expression<String>? issueDate,
+    Expression<String>? status,
+    Expression<String>? externalRefNo,
+    Expression<String>? reasonCode,
+    Expression<int>? affectsTax,
+    Expression<double>? subtotal,
+    Expression<double>? taxRate,
+    Expression<double>? taxAmount,
+    Expression<double>? grandTotal,
+    Expression<double>? refundedAmount,
+    Expression<String>? notes,
+    Expression<String>? voidedAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (noteNumber != null) 'noteNumber': noteNumber,
+      if (side != null) 'side': side,
+      if (sourceDocType != null) 'sourceDocType': sourceDocType,
+      if (sourceDocId != null) 'sourceDocId': sourceDocId,
+      if (partyId != null) 'partyId': partyId,
+      if (partyName != null) 'partyName': partyName,
+      if (issueDate != null) 'issueDate': issueDate,
+      if (status != null) 'status': status,
+      if (externalRefNo != null) 'externalRefNo': externalRefNo,
+      if (reasonCode != null) 'reasonCode': reasonCode,
+      if (affectsTax != null) 'affectsTax': affectsTax,
+      if (subtotal != null) 'subtotal': subtotal,
+      if (taxRate != null) 'taxRate': taxRate,
+      if (taxAmount != null) 'taxAmount': taxAmount,
+      if (grandTotal != null) 'grandTotal': grandTotal,
+      if (refundedAmount != null) 'refundedAmount': refundedAmount,
+      if (notes != null) 'notes': notes,
+      if (voidedAt != null) 'voidedAt': voidedAt,
+    });
+  }
+
+  CreditDebitNotesCompanion copyWith(
+      {Value<int>? id,
+      Value<String?>? noteNumber,
+      Value<String>? side,
+      Value<String>? sourceDocType,
+      Value<int>? sourceDocId,
+      Value<int?>? partyId,
+      Value<String?>? partyName,
+      Value<String>? issueDate,
+      Value<String>? status,
+      Value<String?>? externalRefNo,
+      Value<String?>? reasonCode,
+      Value<int?>? affectsTax,
+      Value<double>? subtotal,
+      Value<double?>? taxRate,
+      Value<double?>? taxAmount,
+      Value<double>? grandTotal,
+      Value<double?>? refundedAmount,
+      Value<String?>? notes,
+      Value<String?>? voidedAt}) {
+    return CreditDebitNotesCompanion(
+      id: id ?? this.id,
+      noteNumber: noteNumber ?? this.noteNumber,
+      side: side ?? this.side,
+      sourceDocType: sourceDocType ?? this.sourceDocType,
+      sourceDocId: sourceDocId ?? this.sourceDocId,
+      partyId: partyId ?? this.partyId,
+      partyName: partyName ?? this.partyName,
+      issueDate: issueDate ?? this.issueDate,
+      status: status ?? this.status,
+      externalRefNo: externalRefNo ?? this.externalRefNo,
+      reasonCode: reasonCode ?? this.reasonCode,
+      affectsTax: affectsTax ?? this.affectsTax,
+      subtotal: subtotal ?? this.subtotal,
+      taxRate: taxRate ?? this.taxRate,
+      taxAmount: taxAmount ?? this.taxAmount,
+      grandTotal: grandTotal ?? this.grandTotal,
+      refundedAmount: refundedAmount ?? this.refundedAmount,
+      notes: notes ?? this.notes,
+      voidedAt: voidedAt ?? this.voidedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (noteNumber.present) {
+      map['noteNumber'] = Variable<String>(noteNumber.value);
+    }
+    if (side.present) {
+      map['side'] = Variable<String>(side.value);
+    }
+    if (sourceDocType.present) {
+      map['sourceDocType'] = Variable<String>(sourceDocType.value);
+    }
+    if (sourceDocId.present) {
+      map['sourceDocId'] = Variable<int>(sourceDocId.value);
+    }
+    if (partyId.present) {
+      map['partyId'] = Variable<int>(partyId.value);
+    }
+    if (partyName.present) {
+      map['partyName'] = Variable<String>(partyName.value);
+    }
+    if (issueDate.present) {
+      map['issueDate'] = Variable<String>(issueDate.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (externalRefNo.present) {
+      map['externalRefNo'] = Variable<String>(externalRefNo.value);
+    }
+    if (reasonCode.present) {
+      map['reasonCode'] = Variable<String>(reasonCode.value);
+    }
+    if (affectsTax.present) {
+      map['affectsTax'] = Variable<int>(affectsTax.value);
+    }
+    if (subtotal.present) {
+      map['subtotal'] = Variable<double>(subtotal.value);
+    }
+    if (taxRate.present) {
+      map['taxRate'] = Variable<double>(taxRate.value);
+    }
+    if (taxAmount.present) {
+      map['taxAmount'] = Variable<double>(taxAmount.value);
+    }
+    if (grandTotal.present) {
+      map['grandTotal'] = Variable<double>(grandTotal.value);
+    }
+    if (refundedAmount.present) {
+      map['refundedAmount'] = Variable<double>(refundedAmount.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
+    if (voidedAt.present) {
+      map['voidedAt'] = Variable<String>(voidedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CreditDebitNotesCompanion(')
+          ..write('id: $id, ')
+          ..write('noteNumber: $noteNumber, ')
+          ..write('side: $side, ')
+          ..write('sourceDocType: $sourceDocType, ')
+          ..write('sourceDocId: $sourceDocId, ')
+          ..write('partyId: $partyId, ')
+          ..write('partyName: $partyName, ')
+          ..write('issueDate: $issueDate, ')
+          ..write('status: $status, ')
+          ..write('externalRefNo: $externalRefNo, ')
+          ..write('reasonCode: $reasonCode, ')
+          ..write('affectsTax: $affectsTax, ')
+          ..write('subtotal: $subtotal, ')
+          ..write('taxRate: $taxRate, ')
+          ..write('taxAmount: $taxAmount, ')
+          ..write('grandTotal: $grandTotal, ')
+          ..write('refundedAmount: $refundedAmount, ')
+          ..write('notes: $notes, ')
+          ..write('voidedAt: $voidedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $NoteAllocationsTable extends NoteAllocations
+    with TableInfo<$NoteAllocationsTable, NoteAllocation> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $NoteAllocationsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _noteIdMeta = const VerificationMeta('noteId');
+  @override
+  late final GeneratedColumn<int> noteId = GeneratedColumn<int>(
+      'noteId', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _targetDocTypeMeta =
+      const VerificationMeta('targetDocType');
+  @override
+  late final GeneratedColumn<String> targetDocType = GeneratedColumn<String>(
+      'targetDocType', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('order'));
+  static const VerificationMeta _targetDocIdMeta =
+      const VerificationMeta('targetDocId');
+  @override
+  late final GeneratedColumn<int> targetDocId = GeneratedColumn<int>(
+      'targetDocId', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _amountMeta = const VerificationMeta('amount');
+  @override
+  late final GeneratedColumn<double> amount = GeneratedColumn<double>(
+      'amount', aliasedName, false,
+      type: DriftSqlType.double, requiredDuringInsert: true);
+  static const VerificationMeta _allocatedAtMeta =
+      const VerificationMeta('allocatedAt');
+  @override
+  late final GeneratedColumn<String> allocatedAt = GeneratedColumn<String>(
+      'allocatedAt', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [id, noteId, targetDocType, targetDocId, amount, allocatedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'note_allocations';
+  @override
+  VerificationContext validateIntegrity(Insertable<NoteAllocation> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('noteId')) {
+      context.handle(_noteIdMeta,
+          noteId.isAcceptableOrUnknown(data['noteId']!, _noteIdMeta));
+    } else if (isInserting) {
+      context.missing(_noteIdMeta);
+    }
+    if (data.containsKey('targetDocType')) {
+      context.handle(
+          _targetDocTypeMeta,
+          targetDocType.isAcceptableOrUnknown(
+              data['targetDocType']!, _targetDocTypeMeta));
+    }
+    if (data.containsKey('targetDocId')) {
+      context.handle(
+          _targetDocIdMeta,
+          targetDocId.isAcceptableOrUnknown(
+              data['targetDocId']!, _targetDocIdMeta));
+    } else if (isInserting) {
+      context.missing(_targetDocIdMeta);
+    }
+    if (data.containsKey('amount')) {
+      context.handle(_amountMeta,
+          amount.isAcceptableOrUnknown(data['amount']!, _amountMeta));
+    } else if (isInserting) {
+      context.missing(_amountMeta);
+    }
+    if (data.containsKey('allocatedAt')) {
+      context.handle(
+          _allocatedAtMeta,
+          allocatedAt.isAcceptableOrUnknown(
+              data['allocatedAt']!, _allocatedAtMeta));
+    } else if (isInserting) {
+      context.missing(_allocatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  NoteAllocation map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return NoteAllocation(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      noteId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}noteId'])!,
+      targetDocType: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}targetDocType'])!,
+      targetDocId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}targetDocId'])!,
+      amount: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}amount'])!,
+      allocatedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}allocatedAt'])!,
+    );
+  }
+
+  @override
+  $NoteAllocationsTable createAlias(String alias) {
+    return $NoteAllocationsTable(attachedDatabase, alias);
+  }
+}
+
+class NoteAllocation extends DataClass implements Insertable<NoteAllocation> {
+  final int id;
+  final int noteId;
+  final String targetDocType;
+  final int targetDocId;
+  final double amount;
+  final String allocatedAt;
+  const NoteAllocation(
+      {required this.id,
+      required this.noteId,
+      required this.targetDocType,
+      required this.targetDocId,
+      required this.amount,
+      required this.allocatedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['noteId'] = Variable<int>(noteId);
+    map['targetDocType'] = Variable<String>(targetDocType);
+    map['targetDocId'] = Variable<int>(targetDocId);
+    map['amount'] = Variable<double>(amount);
+    map['allocatedAt'] = Variable<String>(allocatedAt);
+    return map;
+  }
+
+  NoteAllocationsCompanion toCompanion(bool nullToAbsent) {
+    return NoteAllocationsCompanion(
+      id: Value(id),
+      noteId: Value(noteId),
+      targetDocType: Value(targetDocType),
+      targetDocId: Value(targetDocId),
+      amount: Value(amount),
+      allocatedAt: Value(allocatedAt),
+    );
+  }
+
+  factory NoteAllocation.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return NoteAllocation(
+      id: serializer.fromJson<int>(json['id']),
+      noteId: serializer.fromJson<int>(json['noteId']),
+      targetDocType: serializer.fromJson<String>(json['targetDocType']),
+      targetDocId: serializer.fromJson<int>(json['targetDocId']),
+      amount: serializer.fromJson<double>(json['amount']),
+      allocatedAt: serializer.fromJson<String>(json['allocatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'noteId': serializer.toJson<int>(noteId),
+      'targetDocType': serializer.toJson<String>(targetDocType),
+      'targetDocId': serializer.toJson<int>(targetDocId),
+      'amount': serializer.toJson<double>(amount),
+      'allocatedAt': serializer.toJson<String>(allocatedAt),
+    };
+  }
+
+  NoteAllocation copyWith(
+          {int? id,
+          int? noteId,
+          String? targetDocType,
+          int? targetDocId,
+          double? amount,
+          String? allocatedAt}) =>
+      NoteAllocation(
+        id: id ?? this.id,
+        noteId: noteId ?? this.noteId,
+        targetDocType: targetDocType ?? this.targetDocType,
+        targetDocId: targetDocId ?? this.targetDocId,
+        amount: amount ?? this.amount,
+        allocatedAt: allocatedAt ?? this.allocatedAt,
+      );
+  NoteAllocation copyWithCompanion(NoteAllocationsCompanion data) {
+    return NoteAllocation(
+      id: data.id.present ? data.id.value : this.id,
+      noteId: data.noteId.present ? data.noteId.value : this.noteId,
+      targetDocType: data.targetDocType.present
+          ? data.targetDocType.value
+          : this.targetDocType,
+      targetDocId:
+          data.targetDocId.present ? data.targetDocId.value : this.targetDocId,
+      amount: data.amount.present ? data.amount.value : this.amount,
+      allocatedAt:
+          data.allocatedAt.present ? data.allocatedAt.value : this.allocatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('NoteAllocation(')
+          ..write('id: $id, ')
+          ..write('noteId: $noteId, ')
+          ..write('targetDocType: $targetDocType, ')
+          ..write('targetDocId: $targetDocId, ')
+          ..write('amount: $amount, ')
+          ..write('allocatedAt: $allocatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, noteId, targetDocType, targetDocId, amount, allocatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is NoteAllocation &&
+          other.id == this.id &&
+          other.noteId == this.noteId &&
+          other.targetDocType == this.targetDocType &&
+          other.targetDocId == this.targetDocId &&
+          other.amount == this.amount &&
+          other.allocatedAt == this.allocatedAt);
+}
+
+class NoteAllocationsCompanion extends UpdateCompanion<NoteAllocation> {
+  final Value<int> id;
+  final Value<int> noteId;
+  final Value<String> targetDocType;
+  final Value<int> targetDocId;
+  final Value<double> amount;
+  final Value<String> allocatedAt;
+  const NoteAllocationsCompanion({
+    this.id = const Value.absent(),
+    this.noteId = const Value.absent(),
+    this.targetDocType = const Value.absent(),
+    this.targetDocId = const Value.absent(),
+    this.amount = const Value.absent(),
+    this.allocatedAt = const Value.absent(),
+  });
+  NoteAllocationsCompanion.insert({
+    this.id = const Value.absent(),
+    required int noteId,
+    this.targetDocType = const Value.absent(),
+    required int targetDocId,
+    required double amount,
+    required String allocatedAt,
+  })  : noteId = Value(noteId),
+        targetDocId = Value(targetDocId),
+        amount = Value(amount),
+        allocatedAt = Value(allocatedAt);
+  static Insertable<NoteAllocation> custom({
+    Expression<int>? id,
+    Expression<int>? noteId,
+    Expression<String>? targetDocType,
+    Expression<int>? targetDocId,
+    Expression<double>? amount,
+    Expression<String>? allocatedAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (noteId != null) 'noteId': noteId,
+      if (targetDocType != null) 'targetDocType': targetDocType,
+      if (targetDocId != null) 'targetDocId': targetDocId,
+      if (amount != null) 'amount': amount,
+      if (allocatedAt != null) 'allocatedAt': allocatedAt,
+    });
+  }
+
+  NoteAllocationsCompanion copyWith(
+      {Value<int>? id,
+      Value<int>? noteId,
+      Value<String>? targetDocType,
+      Value<int>? targetDocId,
+      Value<double>? amount,
+      Value<String>? allocatedAt}) {
+    return NoteAllocationsCompanion(
+      id: id ?? this.id,
+      noteId: noteId ?? this.noteId,
+      targetDocType: targetDocType ?? this.targetDocType,
+      targetDocId: targetDocId ?? this.targetDocId,
+      amount: amount ?? this.amount,
+      allocatedAt: allocatedAt ?? this.allocatedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (noteId.present) {
+      map['noteId'] = Variable<int>(noteId.value);
+    }
+    if (targetDocType.present) {
+      map['targetDocType'] = Variable<String>(targetDocType.value);
+    }
+    if (targetDocId.present) {
+      map['targetDocId'] = Variable<int>(targetDocId.value);
+    }
+    if (amount.present) {
+      map['amount'] = Variable<double>(amount.value);
+    }
+    if (allocatedAt.present) {
+      map['allocatedAt'] = Variable<String>(allocatedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('NoteAllocationsCompanion(')
+          ..write('id: $id, ')
+          ..write('noteId: $noteId, ')
+          ..write('targetDocType: $targetDocType, ')
+          ..write('targetDocId: $targetDocId, ')
+          ..write('amount: $amount, ')
+          ..write('allocatedAt: $allocatedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $CreditDebitNoteItemsTable extends CreditDebitNoteItems
+    with TableInfo<$CreditDebitNoteItemsTable, CreditDebitNoteItem> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CreditDebitNoteItemsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _noteIdMeta = const VerificationMeta('noteId');
+  @override
+  late final GeneratedColumn<int> noteId = GeneratedColumn<int>(
+      'noteId', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _itemIdMeta = const VerificationMeta('itemId');
+  @override
+  late final GeneratedColumn<int> itemId = GeneratedColumn<int>(
+      'itemId', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _itemNameMeta =
+      const VerificationMeta('itemName');
+  @override
+  late final GeneratedColumn<String> itemName = GeneratedColumn<String>(
+      'itemName', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _qtyMeta = const VerificationMeta('qty');
+  @override
+  late final GeneratedColumn<double> qty = GeneratedColumn<double>(
+      'qty', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1.0));
+  static const VerificationMeta _unitRateMeta =
+      const VerificationMeta('unitRate');
+  @override
+  late final GeneratedColumn<double> unitRate = GeneratedColumn<double>(
+      'unitRate', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _taxRateMeta =
+      const VerificationMeta('taxRate');
+  @override
+  late final GeneratedColumn<double> taxRate = GeneratedColumn<double>(
+      'taxRate', aliasedName, true,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _taxAmountMeta =
+      const VerificationMeta('taxAmount');
+  @override
+  late final GeneratedColumn<double> taxAmount = GeneratedColumn<double>(
+      'taxAmount', aliasedName, true,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _taxCodeMeta =
+      const VerificationMeta('taxCode');
+  @override
+  late final GeneratedColumn<String> taxCode = GeneratedColumn<String>(
+      'taxCode', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _lineTotalMeta =
+      const VerificationMeta('lineTotal');
+  @override
+  late final GeneratedColumn<double> lineTotal = GeneratedColumn<double>(
+      'lineTotal', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  @override
+  List<GeneratedColumn> get $columns => [
+        id,
+        noteId,
+        itemId,
+        itemName,
+        qty,
+        unitRate,
+        taxRate,
+        taxAmount,
+        taxCode,
+        lineTotal
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'credit_debit_note_items';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<CreditDebitNoteItem> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('noteId')) {
+      context.handle(_noteIdMeta,
+          noteId.isAcceptableOrUnknown(data['noteId']!, _noteIdMeta));
+    } else if (isInserting) {
+      context.missing(_noteIdMeta);
+    }
+    if (data.containsKey('itemId')) {
+      context.handle(_itemIdMeta,
+          itemId.isAcceptableOrUnknown(data['itemId']!, _itemIdMeta));
+    }
+    if (data.containsKey('itemName')) {
+      context.handle(_itemNameMeta,
+          itemName.isAcceptableOrUnknown(data['itemName']!, _itemNameMeta));
+    } else if (isInserting) {
+      context.missing(_itemNameMeta);
+    }
+    if (data.containsKey('qty')) {
+      context.handle(
+          _qtyMeta, qty.isAcceptableOrUnknown(data['qty']!, _qtyMeta));
+    }
+    if (data.containsKey('unitRate')) {
+      context.handle(_unitRateMeta,
+          unitRate.isAcceptableOrUnknown(data['unitRate']!, _unitRateMeta));
+    }
+    if (data.containsKey('taxRate')) {
+      context.handle(_taxRateMeta,
+          taxRate.isAcceptableOrUnknown(data['taxRate']!, _taxRateMeta));
+    }
+    if (data.containsKey('taxAmount')) {
+      context.handle(_taxAmountMeta,
+          taxAmount.isAcceptableOrUnknown(data['taxAmount']!, _taxAmountMeta));
+    }
+    if (data.containsKey('taxCode')) {
+      context.handle(_taxCodeMeta,
+          taxCode.isAcceptableOrUnknown(data['taxCode']!, _taxCodeMeta));
+    }
+    if (data.containsKey('lineTotal')) {
+      context.handle(_lineTotalMeta,
+          lineTotal.isAcceptableOrUnknown(data['lineTotal']!, _lineTotalMeta));
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  CreditDebitNoteItem map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CreditDebitNoteItem(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      noteId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}noteId'])!,
+      itemId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}itemId']),
+      itemName: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}itemName'])!,
+      qty: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}qty'])!,
+      unitRate: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}unitRate'])!,
+      taxRate: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}taxRate']),
+      taxAmount: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}taxAmount']),
+      taxCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}taxCode']),
+      lineTotal: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}lineTotal'])!,
+    );
+  }
+
+  @override
+  $CreditDebitNoteItemsTable createAlias(String alias) {
+    return $CreditDebitNoteItemsTable(attachedDatabase, alias);
+  }
+}
+
+class CreditDebitNoteItem extends DataClass
+    implements Insertable<CreditDebitNoteItem> {
+  final int id;
+  final int noteId;
+  final int? itemId;
+  final String itemName;
+  final double qty;
+  final double unitRate;
+  final double? taxRate;
+  final double? taxAmount;
+  final String? taxCode;
+  final double lineTotal;
+  const CreditDebitNoteItem(
+      {required this.id,
+      required this.noteId,
+      this.itemId,
+      required this.itemName,
+      required this.qty,
+      required this.unitRate,
+      this.taxRate,
+      this.taxAmount,
+      this.taxCode,
+      required this.lineTotal});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['noteId'] = Variable<int>(noteId);
+    if (!nullToAbsent || itemId != null) {
+      map['itemId'] = Variable<int>(itemId);
+    }
+    map['itemName'] = Variable<String>(itemName);
+    map['qty'] = Variable<double>(qty);
+    map['unitRate'] = Variable<double>(unitRate);
+    if (!nullToAbsent || taxRate != null) {
+      map['taxRate'] = Variable<double>(taxRate);
+    }
+    if (!nullToAbsent || taxAmount != null) {
+      map['taxAmount'] = Variable<double>(taxAmount);
+    }
+    if (!nullToAbsent || taxCode != null) {
+      map['taxCode'] = Variable<String>(taxCode);
+    }
+    map['lineTotal'] = Variable<double>(lineTotal);
+    return map;
+  }
+
+  CreditDebitNoteItemsCompanion toCompanion(bool nullToAbsent) {
+    return CreditDebitNoteItemsCompanion(
+      id: Value(id),
+      noteId: Value(noteId),
+      itemId:
+          itemId == null && nullToAbsent ? const Value.absent() : Value(itemId),
+      itemName: Value(itemName),
+      qty: Value(qty),
+      unitRate: Value(unitRate),
+      taxRate: taxRate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(taxRate),
+      taxAmount: taxAmount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(taxAmount),
+      taxCode: taxCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(taxCode),
+      lineTotal: Value(lineTotal),
+    );
+  }
+
+  factory CreditDebitNoteItem.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CreditDebitNoteItem(
+      id: serializer.fromJson<int>(json['id']),
+      noteId: serializer.fromJson<int>(json['noteId']),
+      itemId: serializer.fromJson<int?>(json['itemId']),
+      itemName: serializer.fromJson<String>(json['itemName']),
+      qty: serializer.fromJson<double>(json['qty']),
+      unitRate: serializer.fromJson<double>(json['unitRate']),
+      taxRate: serializer.fromJson<double?>(json['taxRate']),
+      taxAmount: serializer.fromJson<double?>(json['taxAmount']),
+      taxCode: serializer.fromJson<String?>(json['taxCode']),
+      lineTotal: serializer.fromJson<double>(json['lineTotal']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'noteId': serializer.toJson<int>(noteId),
+      'itemId': serializer.toJson<int?>(itemId),
+      'itemName': serializer.toJson<String>(itemName),
+      'qty': serializer.toJson<double>(qty),
+      'unitRate': serializer.toJson<double>(unitRate),
+      'taxRate': serializer.toJson<double?>(taxRate),
+      'taxAmount': serializer.toJson<double?>(taxAmount),
+      'taxCode': serializer.toJson<String?>(taxCode),
+      'lineTotal': serializer.toJson<double>(lineTotal),
+    };
+  }
+
+  CreditDebitNoteItem copyWith(
+          {int? id,
+          int? noteId,
+          Value<int?> itemId = const Value.absent(),
+          String? itemName,
+          double? qty,
+          double? unitRate,
+          Value<double?> taxRate = const Value.absent(),
+          Value<double?> taxAmount = const Value.absent(),
+          Value<String?> taxCode = const Value.absent(),
+          double? lineTotal}) =>
+      CreditDebitNoteItem(
+        id: id ?? this.id,
+        noteId: noteId ?? this.noteId,
+        itemId: itemId.present ? itemId.value : this.itemId,
+        itemName: itemName ?? this.itemName,
+        qty: qty ?? this.qty,
+        unitRate: unitRate ?? this.unitRate,
+        taxRate: taxRate.present ? taxRate.value : this.taxRate,
+        taxAmount: taxAmount.present ? taxAmount.value : this.taxAmount,
+        taxCode: taxCode.present ? taxCode.value : this.taxCode,
+        lineTotal: lineTotal ?? this.lineTotal,
+      );
+  CreditDebitNoteItem copyWithCompanion(CreditDebitNoteItemsCompanion data) {
+    return CreditDebitNoteItem(
+      id: data.id.present ? data.id.value : this.id,
+      noteId: data.noteId.present ? data.noteId.value : this.noteId,
+      itemId: data.itemId.present ? data.itemId.value : this.itemId,
+      itemName: data.itemName.present ? data.itemName.value : this.itemName,
+      qty: data.qty.present ? data.qty.value : this.qty,
+      unitRate: data.unitRate.present ? data.unitRate.value : this.unitRate,
+      taxRate: data.taxRate.present ? data.taxRate.value : this.taxRate,
+      taxAmount: data.taxAmount.present ? data.taxAmount.value : this.taxAmount,
+      taxCode: data.taxCode.present ? data.taxCode.value : this.taxCode,
+      lineTotal: data.lineTotal.present ? data.lineTotal.value : this.lineTotal,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CreditDebitNoteItem(')
+          ..write('id: $id, ')
+          ..write('noteId: $noteId, ')
+          ..write('itemId: $itemId, ')
+          ..write('itemName: $itemName, ')
+          ..write('qty: $qty, ')
+          ..write('unitRate: $unitRate, ')
+          ..write('taxRate: $taxRate, ')
+          ..write('taxAmount: $taxAmount, ')
+          ..write('taxCode: $taxCode, ')
+          ..write('lineTotal: $lineTotal')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, noteId, itemId, itemName, qty, unitRate,
+      taxRate, taxAmount, taxCode, lineTotal);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CreditDebitNoteItem &&
+          other.id == this.id &&
+          other.noteId == this.noteId &&
+          other.itemId == this.itemId &&
+          other.itemName == this.itemName &&
+          other.qty == this.qty &&
+          other.unitRate == this.unitRate &&
+          other.taxRate == this.taxRate &&
+          other.taxAmount == this.taxAmount &&
+          other.taxCode == this.taxCode &&
+          other.lineTotal == this.lineTotal);
+}
+
+class CreditDebitNoteItemsCompanion
+    extends UpdateCompanion<CreditDebitNoteItem> {
+  final Value<int> id;
+  final Value<int> noteId;
+  final Value<int?> itemId;
+  final Value<String> itemName;
+  final Value<double> qty;
+  final Value<double> unitRate;
+  final Value<double?> taxRate;
+  final Value<double?> taxAmount;
+  final Value<String?> taxCode;
+  final Value<double> lineTotal;
+  const CreditDebitNoteItemsCompanion({
+    this.id = const Value.absent(),
+    this.noteId = const Value.absent(),
+    this.itemId = const Value.absent(),
+    this.itemName = const Value.absent(),
+    this.qty = const Value.absent(),
+    this.unitRate = const Value.absent(),
+    this.taxRate = const Value.absent(),
+    this.taxAmount = const Value.absent(),
+    this.taxCode = const Value.absent(),
+    this.lineTotal = const Value.absent(),
+  });
+  CreditDebitNoteItemsCompanion.insert({
+    this.id = const Value.absent(),
+    required int noteId,
+    this.itemId = const Value.absent(),
+    required String itemName,
+    this.qty = const Value.absent(),
+    this.unitRate = const Value.absent(),
+    this.taxRate = const Value.absent(),
+    this.taxAmount = const Value.absent(),
+    this.taxCode = const Value.absent(),
+    this.lineTotal = const Value.absent(),
+  })  : noteId = Value(noteId),
+        itemName = Value(itemName);
+  static Insertable<CreditDebitNoteItem> custom({
+    Expression<int>? id,
+    Expression<int>? noteId,
+    Expression<int>? itemId,
+    Expression<String>? itemName,
+    Expression<double>? qty,
+    Expression<double>? unitRate,
+    Expression<double>? taxRate,
+    Expression<double>? taxAmount,
+    Expression<String>? taxCode,
+    Expression<double>? lineTotal,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (noteId != null) 'noteId': noteId,
+      if (itemId != null) 'itemId': itemId,
+      if (itemName != null) 'itemName': itemName,
+      if (qty != null) 'qty': qty,
+      if (unitRate != null) 'unitRate': unitRate,
+      if (taxRate != null) 'taxRate': taxRate,
+      if (taxAmount != null) 'taxAmount': taxAmount,
+      if (taxCode != null) 'taxCode': taxCode,
+      if (lineTotal != null) 'lineTotal': lineTotal,
+    });
+  }
+
+  CreditDebitNoteItemsCompanion copyWith(
+      {Value<int>? id,
+      Value<int>? noteId,
+      Value<int?>? itemId,
+      Value<String>? itemName,
+      Value<double>? qty,
+      Value<double>? unitRate,
+      Value<double?>? taxRate,
+      Value<double?>? taxAmount,
+      Value<String?>? taxCode,
+      Value<double>? lineTotal}) {
+    return CreditDebitNoteItemsCompanion(
+      id: id ?? this.id,
+      noteId: noteId ?? this.noteId,
+      itemId: itemId ?? this.itemId,
+      itemName: itemName ?? this.itemName,
+      qty: qty ?? this.qty,
+      unitRate: unitRate ?? this.unitRate,
+      taxRate: taxRate ?? this.taxRate,
+      taxAmount: taxAmount ?? this.taxAmount,
+      taxCode: taxCode ?? this.taxCode,
+      lineTotal: lineTotal ?? this.lineTotal,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (noteId.present) {
+      map['noteId'] = Variable<int>(noteId.value);
+    }
+    if (itemId.present) {
+      map['itemId'] = Variable<int>(itemId.value);
+    }
+    if (itemName.present) {
+      map['itemName'] = Variable<String>(itemName.value);
+    }
+    if (qty.present) {
+      map['qty'] = Variable<double>(qty.value);
+    }
+    if (unitRate.present) {
+      map['unitRate'] = Variable<double>(unitRate.value);
+    }
+    if (taxRate.present) {
+      map['taxRate'] = Variable<double>(taxRate.value);
+    }
+    if (taxAmount.present) {
+      map['taxAmount'] = Variable<double>(taxAmount.value);
+    }
+    if (taxCode.present) {
+      map['taxCode'] = Variable<String>(taxCode.value);
+    }
+    if (lineTotal.present) {
+      map['lineTotal'] = Variable<double>(lineTotal.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CreditDebitNoteItemsCompanion(')
+          ..write('id: $id, ')
+          ..write('noteId: $noteId, ')
+          ..write('itemId: $itemId, ')
+          ..write('itemName: $itemName, ')
+          ..write('qty: $qty, ')
+          ..write('unitRate: $unitRate, ')
+          ..write('taxRate: $taxRate, ')
+          ..write('taxAmount: $taxAmount, ')
+          ..write('taxCode: $taxCode, ')
+          ..write('lineTotal: $lineTotal')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -9994,6 +12040,12 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $AttachmentsTable attachments = $AttachmentsTable(this);
   late final $MaintenanceLogsTable maintenanceLogs =
       $MaintenanceLogsTable(this);
+  late final $CreditDebitNotesTable creditDebitNotes =
+      $CreditDebitNotesTable(this);
+  late final $NoteAllocationsTable noteAllocations =
+      $NoteAllocationsTable(this);
+  late final $CreditDebitNoteItemsTable creditDebitNoteItems =
+      $CreditDebitNoteItemsTable(this);
   late final ItemsDao itemsDao = ItemsDao(this as AppDatabase);
   late final PartiesDao partiesDao = PartiesDao(this as AppDatabase);
   late final OrdersDao ordersDao = OrdersDao(this as AppDatabase);
@@ -10019,7 +12071,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         purchaseOrders,
         purchaseOrderItems,
         attachments,
-        maintenanceLogs
+        maintenanceLogs,
+        creditDebitNotes,
+        noteAllocations,
+        creditDebitNoteItems
       ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules(
@@ -12288,6 +14343,9 @@ typedef $$BusinessInfosTableCreateCompanionBuilder = BusinessInfosCompanion
   Value<String?> bankCode,
   Value<String?> bankExtra,
   Value<String?> paymentLink,
+  Value<double?> openingCashBalance,
+  Value<double?> openingBankBalance,
+  Value<String?> openingBalanceDate,
 });
 typedef $$BusinessInfosTableUpdateCompanionBuilder = BusinessInfosCompanion
     Function({
@@ -12314,6 +14372,9 @@ typedef $$BusinessInfosTableUpdateCompanionBuilder = BusinessInfosCompanion
   Value<String?> bankCode,
   Value<String?> bankExtra,
   Value<String?> paymentLink,
+  Value<double?> openingCashBalance,
+  Value<double?> openingBankBalance,
+  Value<String?> openingBalanceDate,
 });
 
 class $$BusinessInfosTableFilterComposer
@@ -12395,6 +14456,18 @@ class $$BusinessInfosTableFilterComposer
 
   ColumnFilters<String> get paymentLink => $composableBuilder(
       column: $table.paymentLink, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get openingCashBalance => $composableBuilder(
+      column: $table.openingCashBalance,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get openingBankBalance => $composableBuilder(
+      column: $table.openingBankBalance,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get openingBalanceDate => $composableBuilder(
+      column: $table.openingBalanceDate,
+      builder: (column) => ColumnFilters(column));
 }
 
 class $$BusinessInfosTableOrderingComposer
@@ -12478,6 +14551,18 @@ class $$BusinessInfosTableOrderingComposer
 
   ColumnOrderings<String> get paymentLink => $composableBuilder(
       column: $table.paymentLink, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get openingCashBalance => $composableBuilder(
+      column: $table.openingCashBalance,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get openingBankBalance => $composableBuilder(
+      column: $table.openingBankBalance,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get openingBalanceDate => $composableBuilder(
+      column: $table.openingBalanceDate,
+      builder: (column) => ColumnOrderings(column));
 }
 
 class $$BusinessInfosTableAnnotationComposer
@@ -12557,6 +14642,15 @@ class $$BusinessInfosTableAnnotationComposer
 
   GeneratedColumn<String> get paymentLink => $composableBuilder(
       column: $table.paymentLink, builder: (column) => column);
+
+  GeneratedColumn<double> get openingCashBalance => $composableBuilder(
+      column: $table.openingCashBalance, builder: (column) => column);
+
+  GeneratedColumn<double> get openingBankBalance => $composableBuilder(
+      column: $table.openingBankBalance, builder: (column) => column);
+
+  GeneratedColumn<String> get openingBalanceDate => $composableBuilder(
+      column: $table.openingBalanceDate, builder: (column) => column);
 }
 
 class $$BusinessInfosTableTableManager extends RootTableManager<
@@ -12608,6 +14702,9 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             Value<String?> bankCode = const Value.absent(),
             Value<String?> bankExtra = const Value.absent(),
             Value<String?> paymentLink = const Value.absent(),
+            Value<double?> openingCashBalance = const Value.absent(),
+            Value<double?> openingBankBalance = const Value.absent(),
+            Value<String?> openingBalanceDate = const Value.absent(),
           }) =>
               BusinessInfosCompanion(
             id: id,
@@ -12633,6 +14730,9 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             bankCode: bankCode,
             bankExtra: bankExtra,
             paymentLink: paymentLink,
+            openingCashBalance: openingCashBalance,
+            openingBankBalance: openingBankBalance,
+            openingBalanceDate: openingBalanceDate,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -12658,6 +14758,9 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             Value<String?> bankCode = const Value.absent(),
             Value<String?> bankExtra = const Value.absent(),
             Value<String?> paymentLink = const Value.absent(),
+            Value<double?> openingCashBalance = const Value.absent(),
+            Value<double?> openingBankBalance = const Value.absent(),
+            Value<String?> openingBalanceDate = const Value.absent(),
           }) =>
               BusinessInfosCompanion.insert(
             id: id,
@@ -12683,6 +14786,9 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             bankCode: bankCode,
             bankExtra: bankExtra,
             paymentLink: paymentLink,
+            openingCashBalance: openingCashBalance,
+            openingBankBalance: openingBankBalance,
+            openingBalanceDate: openingBalanceDate,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
@@ -12836,6 +14942,9 @@ typedef $$ExpensesTableCreateCompanionBuilder = ExpensesCompanion Function({
   Value<String?> receiptPath,
   Value<String?> notes,
   Value<String?> type,
+  Value<String?> accountType,
+  Value<String?> toAccountType,
+  Value<int?> isReimbursement,
 });
 typedef $$ExpensesTableUpdateCompanionBuilder = ExpensesCompanion Function({
   Value<int> id,
@@ -12847,6 +14956,9 @@ typedef $$ExpensesTableUpdateCompanionBuilder = ExpensesCompanion Function({
   Value<String?> receiptPath,
   Value<String?> notes,
   Value<String?> type,
+  Value<String?> accountType,
+  Value<String?> toAccountType,
+  Value<int?> isReimbursement,
 });
 
 class $$ExpensesTableFilterComposer
@@ -12884,6 +14996,16 @@ class $$ExpensesTableFilterComposer
 
   ColumnFilters<String> get type => $composableBuilder(
       column: $table.type, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get accountType => $composableBuilder(
+      column: $table.accountType, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get toAccountType => $composableBuilder(
+      column: $table.toAccountType, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get isReimbursement => $composableBuilder(
+      column: $table.isReimbursement,
+      builder: (column) => ColumnFilters(column));
 }
 
 class $$ExpensesTableOrderingComposer
@@ -12922,6 +15044,17 @@ class $$ExpensesTableOrderingComposer
 
   ColumnOrderings<String> get type => $composableBuilder(
       column: $table.type, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get accountType => $composableBuilder(
+      column: $table.accountType, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get toAccountType => $composableBuilder(
+      column: $table.toAccountType,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get isReimbursement => $composableBuilder(
+      column: $table.isReimbursement,
+      builder: (column) => ColumnOrderings(column));
 }
 
 class $$ExpensesTableAnnotationComposer
@@ -12959,6 +15092,15 @@ class $$ExpensesTableAnnotationComposer
 
   GeneratedColumn<String> get type =>
       $composableBuilder(column: $table.type, builder: (column) => column);
+
+  GeneratedColumn<String> get accountType => $composableBuilder(
+      column: $table.accountType, builder: (column) => column);
+
+  GeneratedColumn<String> get toAccountType => $composableBuilder(
+      column: $table.toAccountType, builder: (column) => column);
+
+  GeneratedColumn<int> get isReimbursement => $composableBuilder(
+      column: $table.isReimbursement, builder: (column) => column);
 }
 
 class $$ExpensesTableTableManager extends RootTableManager<
@@ -12993,6 +15135,9 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<String?> receiptPath = const Value.absent(),
             Value<String?> notes = const Value.absent(),
             Value<String?> type = const Value.absent(),
+            Value<String?> accountType = const Value.absent(),
+            Value<String?> toAccountType = const Value.absent(),
+            Value<int?> isReimbursement = const Value.absent(),
           }) =>
               ExpensesCompanion(
             id: id,
@@ -13004,6 +15149,9 @@ class $$ExpensesTableTableManager extends RootTableManager<
             receiptPath: receiptPath,
             notes: notes,
             type: type,
+            accountType: accountType,
+            toAccountType: toAccountType,
+            isReimbursement: isReimbursement,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -13015,6 +15163,9 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<String?> receiptPath = const Value.absent(),
             Value<String?> notes = const Value.absent(),
             Value<String?> type = const Value.absent(),
+            Value<String?> accountType = const Value.absent(),
+            Value<String?> toAccountType = const Value.absent(),
+            Value<int?> isReimbursement = const Value.absent(),
           }) =>
               ExpensesCompanion.insert(
             id: id,
@@ -13026,6 +15177,9 @@ class $$ExpensesTableTableManager extends RootTableManager<
             receiptPath: receiptPath,
             notes: notes,
             type: type,
+            accountType: accountType,
+            toAccountType: toAccountType,
+            isReimbursement: isReimbursement,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
@@ -14509,6 +16663,820 @@ typedef $$MaintenanceLogsTableProcessedTableManager = ProcessedTableManager<
     (MaintenanceLog, $$MaintenanceLogsTableReferences),
     MaintenanceLog,
     PrefetchHooks Function({bool itemId})>;
+typedef $$CreditDebitNotesTableCreateCompanionBuilder
+    = CreditDebitNotesCompanion Function({
+  Value<int> id,
+  Value<String?> noteNumber,
+  Value<String> side,
+  Value<String> sourceDocType,
+  required int sourceDocId,
+  Value<int?> partyId,
+  Value<String?> partyName,
+  required String issueDate,
+  Value<String> status,
+  Value<String?> externalRefNo,
+  Value<String?> reasonCode,
+  Value<int?> affectsTax,
+  Value<double> subtotal,
+  Value<double?> taxRate,
+  Value<double?> taxAmount,
+  Value<double> grandTotal,
+  Value<double?> refundedAmount,
+  Value<String?> notes,
+  Value<String?> voidedAt,
+});
+typedef $$CreditDebitNotesTableUpdateCompanionBuilder
+    = CreditDebitNotesCompanion Function({
+  Value<int> id,
+  Value<String?> noteNumber,
+  Value<String> side,
+  Value<String> sourceDocType,
+  Value<int> sourceDocId,
+  Value<int?> partyId,
+  Value<String?> partyName,
+  Value<String> issueDate,
+  Value<String> status,
+  Value<String?> externalRefNo,
+  Value<String?> reasonCode,
+  Value<int?> affectsTax,
+  Value<double> subtotal,
+  Value<double?> taxRate,
+  Value<double?> taxAmount,
+  Value<double> grandTotal,
+  Value<double?> refundedAmount,
+  Value<String?> notes,
+  Value<String?> voidedAt,
+});
+
+class $$CreditDebitNotesTableFilterComposer
+    extends Composer<_$AppDatabase, $CreditDebitNotesTable> {
+  $$CreditDebitNotesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get noteNumber => $composableBuilder(
+      column: $table.noteNumber, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get side => $composableBuilder(
+      column: $table.side, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get sourceDocType => $composableBuilder(
+      column: $table.sourceDocType, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get sourceDocId => $composableBuilder(
+      column: $table.sourceDocId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get partyId => $composableBuilder(
+      column: $table.partyId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get partyName => $composableBuilder(
+      column: $table.partyName, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get issueDate => $composableBuilder(
+      column: $table.issueDate, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get status => $composableBuilder(
+      column: $table.status, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get externalRefNo => $composableBuilder(
+      column: $table.externalRefNo, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get reasonCode => $composableBuilder(
+      column: $table.reasonCode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get affectsTax => $composableBuilder(
+      column: $table.affectsTax, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get subtotal => $composableBuilder(
+      column: $table.subtotal, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get taxRate => $composableBuilder(
+      column: $table.taxRate, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get taxAmount => $composableBuilder(
+      column: $table.taxAmount, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get grandTotal => $composableBuilder(
+      column: $table.grandTotal, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get refundedAmount => $composableBuilder(
+      column: $table.refundedAmount,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get notes => $composableBuilder(
+      column: $table.notes, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get voidedAt => $composableBuilder(
+      column: $table.voidedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$CreditDebitNotesTableOrderingComposer
+    extends Composer<_$AppDatabase, $CreditDebitNotesTable> {
+  $$CreditDebitNotesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get noteNumber => $composableBuilder(
+      column: $table.noteNumber, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get side => $composableBuilder(
+      column: $table.side, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get sourceDocType => $composableBuilder(
+      column: $table.sourceDocType,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get sourceDocId => $composableBuilder(
+      column: $table.sourceDocId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get partyId => $composableBuilder(
+      column: $table.partyId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get partyName => $composableBuilder(
+      column: $table.partyName, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get issueDate => $composableBuilder(
+      column: $table.issueDate, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get status => $composableBuilder(
+      column: $table.status, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get externalRefNo => $composableBuilder(
+      column: $table.externalRefNo,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get reasonCode => $composableBuilder(
+      column: $table.reasonCode, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get affectsTax => $composableBuilder(
+      column: $table.affectsTax, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get subtotal => $composableBuilder(
+      column: $table.subtotal, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get taxRate => $composableBuilder(
+      column: $table.taxRate, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get taxAmount => $composableBuilder(
+      column: $table.taxAmount, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get grandTotal => $composableBuilder(
+      column: $table.grandTotal, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get refundedAmount => $composableBuilder(
+      column: $table.refundedAmount,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+      column: $table.notes, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get voidedAt => $composableBuilder(
+      column: $table.voidedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$CreditDebitNotesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CreditDebitNotesTable> {
+  $$CreditDebitNotesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get noteNumber => $composableBuilder(
+      column: $table.noteNumber, builder: (column) => column);
+
+  GeneratedColumn<String> get side =>
+      $composableBuilder(column: $table.side, builder: (column) => column);
+
+  GeneratedColumn<String> get sourceDocType => $composableBuilder(
+      column: $table.sourceDocType, builder: (column) => column);
+
+  GeneratedColumn<int> get sourceDocId => $composableBuilder(
+      column: $table.sourceDocId, builder: (column) => column);
+
+  GeneratedColumn<int> get partyId =>
+      $composableBuilder(column: $table.partyId, builder: (column) => column);
+
+  GeneratedColumn<String> get partyName =>
+      $composableBuilder(column: $table.partyName, builder: (column) => column);
+
+  GeneratedColumn<String> get issueDate =>
+      $composableBuilder(column: $table.issueDate, builder: (column) => column);
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<String> get externalRefNo => $composableBuilder(
+      column: $table.externalRefNo, builder: (column) => column);
+
+  GeneratedColumn<String> get reasonCode => $composableBuilder(
+      column: $table.reasonCode, builder: (column) => column);
+
+  GeneratedColumn<int> get affectsTax => $composableBuilder(
+      column: $table.affectsTax, builder: (column) => column);
+
+  GeneratedColumn<double> get subtotal =>
+      $composableBuilder(column: $table.subtotal, builder: (column) => column);
+
+  GeneratedColumn<double> get taxRate =>
+      $composableBuilder(column: $table.taxRate, builder: (column) => column);
+
+  GeneratedColumn<double> get taxAmount =>
+      $composableBuilder(column: $table.taxAmount, builder: (column) => column);
+
+  GeneratedColumn<double> get grandTotal => $composableBuilder(
+      column: $table.grandTotal, builder: (column) => column);
+
+  GeneratedColumn<double> get refundedAmount => $composableBuilder(
+      column: $table.refundedAmount, builder: (column) => column);
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
+
+  GeneratedColumn<String> get voidedAt =>
+      $composableBuilder(column: $table.voidedAt, builder: (column) => column);
+}
+
+class $$CreditDebitNotesTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $CreditDebitNotesTable,
+    CreditDebitNote,
+    $$CreditDebitNotesTableFilterComposer,
+    $$CreditDebitNotesTableOrderingComposer,
+    $$CreditDebitNotesTableAnnotationComposer,
+    $$CreditDebitNotesTableCreateCompanionBuilder,
+    $$CreditDebitNotesTableUpdateCompanionBuilder,
+    (
+      CreditDebitNote,
+      BaseReferences<_$AppDatabase, $CreditDebitNotesTable, CreditDebitNote>
+    ),
+    CreditDebitNote,
+    PrefetchHooks Function()> {
+  $$CreditDebitNotesTableTableManager(
+      _$AppDatabase db, $CreditDebitNotesTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CreditDebitNotesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CreditDebitNotesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CreditDebitNotesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String?> noteNumber = const Value.absent(),
+            Value<String> side = const Value.absent(),
+            Value<String> sourceDocType = const Value.absent(),
+            Value<int> sourceDocId = const Value.absent(),
+            Value<int?> partyId = const Value.absent(),
+            Value<String?> partyName = const Value.absent(),
+            Value<String> issueDate = const Value.absent(),
+            Value<String> status = const Value.absent(),
+            Value<String?> externalRefNo = const Value.absent(),
+            Value<String?> reasonCode = const Value.absent(),
+            Value<int?> affectsTax = const Value.absent(),
+            Value<double> subtotal = const Value.absent(),
+            Value<double?> taxRate = const Value.absent(),
+            Value<double?> taxAmount = const Value.absent(),
+            Value<double> grandTotal = const Value.absent(),
+            Value<double?> refundedAmount = const Value.absent(),
+            Value<String?> notes = const Value.absent(),
+            Value<String?> voidedAt = const Value.absent(),
+          }) =>
+              CreditDebitNotesCompanion(
+            id: id,
+            noteNumber: noteNumber,
+            side: side,
+            sourceDocType: sourceDocType,
+            sourceDocId: sourceDocId,
+            partyId: partyId,
+            partyName: partyName,
+            issueDate: issueDate,
+            status: status,
+            externalRefNo: externalRefNo,
+            reasonCode: reasonCode,
+            affectsTax: affectsTax,
+            subtotal: subtotal,
+            taxRate: taxRate,
+            taxAmount: taxAmount,
+            grandTotal: grandTotal,
+            refundedAmount: refundedAmount,
+            notes: notes,
+            voidedAt: voidedAt,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String?> noteNumber = const Value.absent(),
+            Value<String> side = const Value.absent(),
+            Value<String> sourceDocType = const Value.absent(),
+            required int sourceDocId,
+            Value<int?> partyId = const Value.absent(),
+            Value<String?> partyName = const Value.absent(),
+            required String issueDate,
+            Value<String> status = const Value.absent(),
+            Value<String?> externalRefNo = const Value.absent(),
+            Value<String?> reasonCode = const Value.absent(),
+            Value<int?> affectsTax = const Value.absent(),
+            Value<double> subtotal = const Value.absent(),
+            Value<double?> taxRate = const Value.absent(),
+            Value<double?> taxAmount = const Value.absent(),
+            Value<double> grandTotal = const Value.absent(),
+            Value<double?> refundedAmount = const Value.absent(),
+            Value<String?> notes = const Value.absent(),
+            Value<String?> voidedAt = const Value.absent(),
+          }) =>
+              CreditDebitNotesCompanion.insert(
+            id: id,
+            noteNumber: noteNumber,
+            side: side,
+            sourceDocType: sourceDocType,
+            sourceDocId: sourceDocId,
+            partyId: partyId,
+            partyName: partyName,
+            issueDate: issueDate,
+            status: status,
+            externalRefNo: externalRefNo,
+            reasonCode: reasonCode,
+            affectsTax: affectsTax,
+            subtotal: subtotal,
+            taxRate: taxRate,
+            taxAmount: taxAmount,
+            grandTotal: grandTotal,
+            refundedAmount: refundedAmount,
+            notes: notes,
+            voidedAt: voidedAt,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$CreditDebitNotesTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $CreditDebitNotesTable,
+    CreditDebitNote,
+    $$CreditDebitNotesTableFilterComposer,
+    $$CreditDebitNotesTableOrderingComposer,
+    $$CreditDebitNotesTableAnnotationComposer,
+    $$CreditDebitNotesTableCreateCompanionBuilder,
+    $$CreditDebitNotesTableUpdateCompanionBuilder,
+    (
+      CreditDebitNote,
+      BaseReferences<_$AppDatabase, $CreditDebitNotesTable, CreditDebitNote>
+    ),
+    CreditDebitNote,
+    PrefetchHooks Function()>;
+typedef $$NoteAllocationsTableCreateCompanionBuilder = NoteAllocationsCompanion
+    Function({
+  Value<int> id,
+  required int noteId,
+  Value<String> targetDocType,
+  required int targetDocId,
+  required double amount,
+  required String allocatedAt,
+});
+typedef $$NoteAllocationsTableUpdateCompanionBuilder = NoteAllocationsCompanion
+    Function({
+  Value<int> id,
+  Value<int> noteId,
+  Value<String> targetDocType,
+  Value<int> targetDocId,
+  Value<double> amount,
+  Value<String> allocatedAt,
+});
+
+class $$NoteAllocationsTableFilterComposer
+    extends Composer<_$AppDatabase, $NoteAllocationsTable> {
+  $$NoteAllocationsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get noteId => $composableBuilder(
+      column: $table.noteId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get targetDocType => $composableBuilder(
+      column: $table.targetDocType, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get targetDocId => $composableBuilder(
+      column: $table.targetDocId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get amount => $composableBuilder(
+      column: $table.amount, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get allocatedAt => $composableBuilder(
+      column: $table.allocatedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$NoteAllocationsTableOrderingComposer
+    extends Composer<_$AppDatabase, $NoteAllocationsTable> {
+  $$NoteAllocationsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get noteId => $composableBuilder(
+      column: $table.noteId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get targetDocType => $composableBuilder(
+      column: $table.targetDocType,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get targetDocId => $composableBuilder(
+      column: $table.targetDocId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get amount => $composableBuilder(
+      column: $table.amount, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get allocatedAt => $composableBuilder(
+      column: $table.allocatedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$NoteAllocationsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $NoteAllocationsTable> {
+  $$NoteAllocationsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get noteId =>
+      $composableBuilder(column: $table.noteId, builder: (column) => column);
+
+  GeneratedColumn<String> get targetDocType => $composableBuilder(
+      column: $table.targetDocType, builder: (column) => column);
+
+  GeneratedColumn<int> get targetDocId => $composableBuilder(
+      column: $table.targetDocId, builder: (column) => column);
+
+  GeneratedColumn<double> get amount =>
+      $composableBuilder(column: $table.amount, builder: (column) => column);
+
+  GeneratedColumn<String> get allocatedAt => $composableBuilder(
+      column: $table.allocatedAt, builder: (column) => column);
+}
+
+class $$NoteAllocationsTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $NoteAllocationsTable,
+    NoteAllocation,
+    $$NoteAllocationsTableFilterComposer,
+    $$NoteAllocationsTableOrderingComposer,
+    $$NoteAllocationsTableAnnotationComposer,
+    $$NoteAllocationsTableCreateCompanionBuilder,
+    $$NoteAllocationsTableUpdateCompanionBuilder,
+    (
+      NoteAllocation,
+      BaseReferences<_$AppDatabase, $NoteAllocationsTable, NoteAllocation>
+    ),
+    NoteAllocation,
+    PrefetchHooks Function()> {
+  $$NoteAllocationsTableTableManager(
+      _$AppDatabase db, $NoteAllocationsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$NoteAllocationsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$NoteAllocationsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$NoteAllocationsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<int> noteId = const Value.absent(),
+            Value<String> targetDocType = const Value.absent(),
+            Value<int> targetDocId = const Value.absent(),
+            Value<double> amount = const Value.absent(),
+            Value<String> allocatedAt = const Value.absent(),
+          }) =>
+              NoteAllocationsCompanion(
+            id: id,
+            noteId: noteId,
+            targetDocType: targetDocType,
+            targetDocId: targetDocId,
+            amount: amount,
+            allocatedAt: allocatedAt,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required int noteId,
+            Value<String> targetDocType = const Value.absent(),
+            required int targetDocId,
+            required double amount,
+            required String allocatedAt,
+          }) =>
+              NoteAllocationsCompanion.insert(
+            id: id,
+            noteId: noteId,
+            targetDocType: targetDocType,
+            targetDocId: targetDocId,
+            amount: amount,
+            allocatedAt: allocatedAt,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$NoteAllocationsTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $NoteAllocationsTable,
+    NoteAllocation,
+    $$NoteAllocationsTableFilterComposer,
+    $$NoteAllocationsTableOrderingComposer,
+    $$NoteAllocationsTableAnnotationComposer,
+    $$NoteAllocationsTableCreateCompanionBuilder,
+    $$NoteAllocationsTableUpdateCompanionBuilder,
+    (
+      NoteAllocation,
+      BaseReferences<_$AppDatabase, $NoteAllocationsTable, NoteAllocation>
+    ),
+    NoteAllocation,
+    PrefetchHooks Function()>;
+typedef $$CreditDebitNoteItemsTableCreateCompanionBuilder
+    = CreditDebitNoteItemsCompanion Function({
+  Value<int> id,
+  required int noteId,
+  Value<int?> itemId,
+  required String itemName,
+  Value<double> qty,
+  Value<double> unitRate,
+  Value<double?> taxRate,
+  Value<double?> taxAmount,
+  Value<String?> taxCode,
+  Value<double> lineTotal,
+});
+typedef $$CreditDebitNoteItemsTableUpdateCompanionBuilder
+    = CreditDebitNoteItemsCompanion Function({
+  Value<int> id,
+  Value<int> noteId,
+  Value<int?> itemId,
+  Value<String> itemName,
+  Value<double> qty,
+  Value<double> unitRate,
+  Value<double?> taxRate,
+  Value<double?> taxAmount,
+  Value<String?> taxCode,
+  Value<double> lineTotal,
+});
+
+class $$CreditDebitNoteItemsTableFilterComposer
+    extends Composer<_$AppDatabase, $CreditDebitNoteItemsTable> {
+  $$CreditDebitNoteItemsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get noteId => $composableBuilder(
+      column: $table.noteId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get itemId => $composableBuilder(
+      column: $table.itemId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get itemName => $composableBuilder(
+      column: $table.itemName, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get qty => $composableBuilder(
+      column: $table.qty, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get unitRate => $composableBuilder(
+      column: $table.unitRate, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get taxRate => $composableBuilder(
+      column: $table.taxRate, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get taxAmount => $composableBuilder(
+      column: $table.taxAmount, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get taxCode => $composableBuilder(
+      column: $table.taxCode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get lineTotal => $composableBuilder(
+      column: $table.lineTotal, builder: (column) => ColumnFilters(column));
+}
+
+class $$CreditDebitNoteItemsTableOrderingComposer
+    extends Composer<_$AppDatabase, $CreditDebitNoteItemsTable> {
+  $$CreditDebitNoteItemsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get noteId => $composableBuilder(
+      column: $table.noteId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get itemId => $composableBuilder(
+      column: $table.itemId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get itemName => $composableBuilder(
+      column: $table.itemName, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get qty => $composableBuilder(
+      column: $table.qty, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get unitRate => $composableBuilder(
+      column: $table.unitRate, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get taxRate => $composableBuilder(
+      column: $table.taxRate, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get taxAmount => $composableBuilder(
+      column: $table.taxAmount, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get taxCode => $composableBuilder(
+      column: $table.taxCode, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get lineTotal => $composableBuilder(
+      column: $table.lineTotal, builder: (column) => ColumnOrderings(column));
+}
+
+class $$CreditDebitNoteItemsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CreditDebitNoteItemsTable> {
+  $$CreditDebitNoteItemsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get noteId =>
+      $composableBuilder(column: $table.noteId, builder: (column) => column);
+
+  GeneratedColumn<int> get itemId =>
+      $composableBuilder(column: $table.itemId, builder: (column) => column);
+
+  GeneratedColumn<String> get itemName =>
+      $composableBuilder(column: $table.itemName, builder: (column) => column);
+
+  GeneratedColumn<double> get qty =>
+      $composableBuilder(column: $table.qty, builder: (column) => column);
+
+  GeneratedColumn<double> get unitRate =>
+      $composableBuilder(column: $table.unitRate, builder: (column) => column);
+
+  GeneratedColumn<double> get taxRate =>
+      $composableBuilder(column: $table.taxRate, builder: (column) => column);
+
+  GeneratedColumn<double> get taxAmount =>
+      $composableBuilder(column: $table.taxAmount, builder: (column) => column);
+
+  GeneratedColumn<String> get taxCode =>
+      $composableBuilder(column: $table.taxCode, builder: (column) => column);
+
+  GeneratedColumn<double> get lineTotal =>
+      $composableBuilder(column: $table.lineTotal, builder: (column) => column);
+}
+
+class $$CreditDebitNoteItemsTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $CreditDebitNoteItemsTable,
+    CreditDebitNoteItem,
+    $$CreditDebitNoteItemsTableFilterComposer,
+    $$CreditDebitNoteItemsTableOrderingComposer,
+    $$CreditDebitNoteItemsTableAnnotationComposer,
+    $$CreditDebitNoteItemsTableCreateCompanionBuilder,
+    $$CreditDebitNoteItemsTableUpdateCompanionBuilder,
+    (
+      CreditDebitNoteItem,
+      BaseReferences<_$AppDatabase, $CreditDebitNoteItemsTable,
+          CreditDebitNoteItem>
+    ),
+    CreditDebitNoteItem,
+    PrefetchHooks Function()> {
+  $$CreditDebitNoteItemsTableTableManager(
+      _$AppDatabase db, $CreditDebitNoteItemsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CreditDebitNoteItemsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CreditDebitNoteItemsTableOrderingComposer(
+                  $db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CreditDebitNoteItemsTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<int> noteId = const Value.absent(),
+            Value<int?> itemId = const Value.absent(),
+            Value<String> itemName = const Value.absent(),
+            Value<double> qty = const Value.absent(),
+            Value<double> unitRate = const Value.absent(),
+            Value<double?> taxRate = const Value.absent(),
+            Value<double?> taxAmount = const Value.absent(),
+            Value<String?> taxCode = const Value.absent(),
+            Value<double> lineTotal = const Value.absent(),
+          }) =>
+              CreditDebitNoteItemsCompanion(
+            id: id,
+            noteId: noteId,
+            itemId: itemId,
+            itemName: itemName,
+            qty: qty,
+            unitRate: unitRate,
+            taxRate: taxRate,
+            taxAmount: taxAmount,
+            taxCode: taxCode,
+            lineTotal: lineTotal,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required int noteId,
+            Value<int?> itemId = const Value.absent(),
+            required String itemName,
+            Value<double> qty = const Value.absent(),
+            Value<double> unitRate = const Value.absent(),
+            Value<double?> taxRate = const Value.absent(),
+            Value<double?> taxAmount = const Value.absent(),
+            Value<String?> taxCode = const Value.absent(),
+            Value<double> lineTotal = const Value.absent(),
+          }) =>
+              CreditDebitNoteItemsCompanion.insert(
+            id: id,
+            noteId: noteId,
+            itemId: itemId,
+            itemName: itemName,
+            qty: qty,
+            unitRate: unitRate,
+            taxRate: taxRate,
+            taxAmount: taxAmount,
+            taxCode: taxCode,
+            lineTotal: lineTotal,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$CreditDebitNoteItemsTableProcessedTableManager
+    = ProcessedTableManager<
+        _$AppDatabase,
+        $CreditDebitNoteItemsTable,
+        CreditDebitNoteItem,
+        $$CreditDebitNoteItemsTableFilterComposer,
+        $$CreditDebitNoteItemsTableOrderingComposer,
+        $$CreditDebitNoteItemsTableAnnotationComposer,
+        $$CreditDebitNoteItemsTableCreateCompanionBuilder,
+        $$CreditDebitNoteItemsTableUpdateCompanionBuilder,
+        (
+          CreditDebitNoteItem,
+          BaseReferences<_$AppDatabase, $CreditDebitNoteItemsTable,
+              CreditDebitNoteItem>
+        ),
+        CreditDebitNoteItem,
+        PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -14541,4 +17509,10 @@ class $AppDatabaseManager {
       $$AttachmentsTableTableManager(_db, _db.attachments);
   $$MaintenanceLogsTableTableManager get maintenanceLogs =>
       $$MaintenanceLogsTableTableManager(_db, _db.maintenanceLogs);
+  $$CreditDebitNotesTableTableManager get creditDebitNotes =>
+      $$CreditDebitNotesTableTableManager(_db, _db.creditDebitNotes);
+  $$NoteAllocationsTableTableManager get noteAllocations =>
+      $$NoteAllocationsTableTableManager(_db, _db.noteAllocations);
+  $$CreditDebitNoteItemsTableTableManager get creditDebitNoteItems =>
+      $$CreditDebitNoteItemsTableTableManager(_db, _db.creditDebitNoteItems);
 }

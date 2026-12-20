@@ -1,0 +1,6 @@
+v3.0.0 (SQLite v55)
+- Added Credit Notes (A/R), Debit Notes (A/P) & Deduction Claims with A4/57mm PDFs
+- Added Cash & Bank opening balances, transfers & bad-debt recovery tracking
+- CN/DN Bulk Settle (incl. zero-cash) with sequential PAY/VPAY voucher IDs & full invoice breakout
+- Universal global currency formatting (-₹200.00, -SEK 200.00) & no negative zero
+- Cleaner BUY tag, exact CN/DN search & card traceability, refreshed Demo Business data

@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../demo_business_seeder.dart';
 import '../main.dart';
+import 'daos/finance_dao.dart';
 import 'daos/items_dao.dart';
 import 'db_utils.dart';
 
@@ -385,6 +386,36 @@ class DatabaseHelper {
     return db.financeDao.getExpenses(search: search);
   }
 
+  static Future<List<String>> getExpenseCategories({String? type}) async {
+    final db = await getDatabase();
+    return db.financeDao.getExpenseCategories(type: type);
+  }
+
+  static Future<int> renameExpenseCategory(
+    String type,
+    String oldCategory,
+    String newCategory,
+  ) async {
+    final db = await getDatabase();
+    return db.financeDao.renameExpenseCategory(type, oldCategory, newCategory);
+  }
+
+  static String inferAccountType(String method) =>
+      FinanceDao.inferAccountType(method);
+
+  static String normalizeAccountType(String raw, {String fallbackMethod = ''}) =>
+      FinanceDao.normalizeAccountType(raw, fallbackMethod: fallbackMethod);
+
+  static Future<List<String>> getExpenseVendors() async {
+    final db = await getDatabase();
+    return db.financeDao.getExpenseVendors();
+  }
+
+  static Future<Map<String, dynamic>> getCashBankBalances() async {
+    final db = await getDatabase();
+    return db.financeDao.getCashBankBalances();
+  }
+
   static Future<int> insertExpenseRevenue(
     String date,
     String type,
@@ -392,10 +423,24 @@ class DatabaseHelper {
     double amount,
     String method,
     String vendor,
-    String notes,
-  ) async {
+    String notes, {
+    String accountType = '',
+    String toAccountType = '',
+    int isReimbursement = 0,
+  }) async {
     final db = await getDatabase();
-    return db.financeDao.insertExpenseRevenue(date, type, category, amount, method, vendor, notes);
+    return db.financeDao.insertExpenseRevenue(
+      date,
+      type,
+      category,
+      amount,
+      method,
+      vendor,
+      notes,
+      accountType: accountType,
+      toAccountType: toAccountType,
+      isReimbursement: isReimbursement,
+    );
   }
 
   static Future<int> updateExpenseRevenue(
@@ -406,10 +451,25 @@ class DatabaseHelper {
     double amount,
     String method,
     String vendor,
-    String notes,
-  ) async {
+    String notes, {
+    String accountType = '',
+    String toAccountType = '',
+    int isReimbursement = 0,
+  }) async {
     final db = await getDatabase();
-    return db.financeDao.updateExpenseRevenue(id, date, type, category, amount, method, vendor, notes);
+    return db.financeDao.updateExpenseRevenue(
+      id,
+      date,
+      type,
+      category,
+      amount,
+      method,
+      vendor,
+      notes,
+      accountType: accountType,
+      toAccountType: toAccountType,
+      isReimbursement: isReimbursement,
+    );
   }
 
   static Future<int> deleteExpense(int id) async {
@@ -512,6 +572,7 @@ class DatabaseHelper {
     required String method,
     required String paidAt,
     String referenceNo = '',
+    String customBatchId = '',
   }) async {
     final db = await getDatabase();
     return db.financeDao.recordBulkPOPayment(
@@ -519,6 +580,7 @@ class DatabaseHelper {
       method: method,
       paidAt: paidAt,
       referenceNo: referenceNo,
+      customBatchId: customBatchId,
     );
   }
 
@@ -558,6 +620,219 @@ class DatabaseHelper {
       referenceNo: referenceNo,
       isSettledFn: _isGroupSettled,
     );
+  }
+
+  static Future<List<Map<String, dynamic>>> getBadDebtRecoveries() async {
+    final db = await getDatabase();
+    return db.financeDao.getBadDebtRecoveries();
+  }
+
+  static Future<bool> reverseBadDebtRecovery(int logId) async {
+    final db = await getDatabase();
+    final res = await db.financeDao.reverseBadDebtRecovery(
+      logId,
+      isSettledFn: _isGroupSettled,
+    );
+    for (final rel in res.attachmentPaths) {
+      final f = await resolveAttachmentFile(rel);
+      if (f != null) {
+        try { if (await f.exists()) await f.delete(); } catch (_) {}
+      }
+    }
+    return res.reversed;
+  }
+
+  // ------------------------------------------
+  // CREDIT NOTES (A/R), DEBIT NOTES (A/P) & DEDUCTION CLAIMS
+  // ------------------------------------------
+
+  static Future<String> peekNextCreditDebitNoteNumber(String side, DateTime issueDate) async {
+    final db = await getDatabase();
+    return db.financeDao.peekNextCreditDebitNoteNumber(side, isoDate(issueDate));
+  }
+
+  static Future<int> createCreditDebitNote({
+    required String side,
+    required String sourceDocType,
+    required int sourceDocId,
+    int? partyId,
+    String partyName = '',
+    required String issueDate,
+    String status = 'issued',
+    String externalRefNo = '',
+    String reasonCode = 'Other',
+    bool affectsTax = true,
+    required double subtotal,
+    double taxRate = 0.0,
+    double taxAmount = 0.0,
+    double? grandTotalOverride,
+    double autoAllocateCap = 0.0,
+    List<Map<String, dynamic>> lineItems = const [],
+    String notes = '',
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.createCreditDebitNote(
+      side: side,
+      sourceDocType: sourceDocType,
+      sourceDocId: sourceDocId,
+      partyId: partyId,
+      partyName: partyName,
+      issueDate: issueDate,
+      status: status,
+      externalRefNo: externalRefNo,
+      reasonCode: reasonCode,
+      affectsTax: affectsTax,
+      subtotal: subtotal,
+      taxRate: taxRate,
+      taxAmount: taxAmount,
+      grandTotalOverride: grandTotalOverride,
+      autoAllocateCap: autoAllocateCap,
+      lineItems: lineItems,
+      notes: notes,
+    );
+  }
+
+  static Future<String> approvePendingClaim(
+    int noteId, {
+    required double approvedAmount,
+    required bool affectsTax,
+    double taxRate = 0.0,
+    double autoAllocateCap = 0.0,
+    String? issueDate,
+    String noteSuffix = '',
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.approvePendingClaim(
+      noteId,
+      approvedAmount: approvedAmount,
+      affectsTax: affectsTax,
+      taxRate: taxRate,
+      autoAllocateCap: autoAllocateCap,
+      issueDate: issueDate,
+      noteSuffix: noteSuffix,
+    );
+  }
+
+  static Future<void> rejectPendingClaim(int noteId, {String reason = ''}) async {
+    final db = await getDatabase();
+    return db.financeDao.rejectPendingClaim(noteId, reason: reason);
+  }
+
+  static Future<void> updateCreditDebitNote(
+    int noteId, {
+    String? externalRefNo,
+    String? notes,
+    String? issueDate,
+    double? subtotal,
+    double? taxRate,
+    double? taxAmount,
+    double? grandTotal,
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.updateCreditDebitNote(
+      noteId,
+      externalRefNo: externalRefNo,
+      notes: notes,
+      issueDate: issueDate,
+      subtotal: subtotal,
+      taxRate: taxRate,
+      taxAmount: taxAmount,
+      grandTotal: grandTotal,
+    );
+  }
+
+  static Future<List<Map<String, dynamic>>> getNoteAllocationsForTargetDoc(
+    String targetDocType,
+    int targetDocId,
+  ) async {
+    final db = await getDatabase();
+    return db.financeDao.getNoteAllocationsForTargetDoc(targetDocType, targetDocId);
+  }
+
+  static Future<void> voidCreditDebitNote(int noteId, {String reason = ''}) async {
+    final db = await getDatabase();
+    return db.financeDao.voidCreditDebitNote(noteId, reason: reason);
+  }
+
+  static Future<void> allocateCreditToTarget(
+    int noteId, {
+    required int targetDocId,
+    required double amount,
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.allocateCreditToTarget(
+      noteId,
+      targetDocId: targetDocId,
+      amount: amount,
+    );
+  }
+
+  static Future<int> refundAvailableCredit(
+    int noteId, {
+    required double amount,
+    required String method,
+    String? paidAt,
+    String referenceNo = '',
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.refundAvailableCredit(
+      noteId,
+      amount: amount,
+      method: method,
+      paidAt: paidAt,
+      referenceNo: referenceNo,
+    );
+  }
+
+  static Future<Map<int, double>> getAllocatedCreditByTarget(String targetDocType) async {
+    final db = await getDatabase();
+    return db.financeDao.getAllocatedCreditByTarget(targetDocType);
+  }
+
+  static Future<Map<int, List<({String noteNumber, double amount})>>> getAllocatedCreditDetailsByTarget(
+    String targetDocType,
+  ) async {
+    final db = await getDatabase();
+    return db.financeDao.getAllocatedCreditDetailsByTarget(targetDocType);
+  }
+
+  static Future<List<Map<String, dynamic>>> getCreditDebitNoteItems(int noteId) async {
+    final db = await getDatabase();
+    return db.financeDao.getCreditDebitNoteItems(noteId);
+  }
+
+  static Future<int> applyCreditsInBulk(
+    List<({int noteId, int targetDocId, double amount})> allocations, {
+    String batchId = '',
+    String? paidAt,
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.applyCreditsInBulk(allocations, batchId: batchId, paidAt: paidAt);
+  }
+
+  static Future<List<Map<String, dynamic>>> getCreditDebitNotes({
+    String? side,
+    String? status,
+    int? sourceDocId,
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.getCreditDebitNotes(
+      side: side,
+      status: status,
+      sourceDocId: sourceDocId,
+    );
+  }
+
+  static Future<Map<String, dynamic>?> getCreditDebitNoteById(int noteId) async {
+    final db = await getDatabase();
+    return db.financeDao.getCreditDebitNoteById(noteId);
+  }
+
+  static Future<Uint8List> generatePdfCreditDebitNote(
+    int noteId, {
+    String pageSize = 'A4',
+  }) {
+    return PdfService.generatePdfCreditDebitNote(noteId, pageSize: pageSize);
   }
 
   static String formatDateFromDt(DateTime dt) => formatDateByPreference(dt);
@@ -643,10 +918,7 @@ class DatabaseHelper {
   static bool _isLedgerIdIntent(String rawSearch) {
     final trimmed = rawSearch.trim();
     if (trimmed.isEmpty) return false;
-    final digitsOnly = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digitsOnly.isEmpty) return false;
-    return RegExp(r'^\s*#?\s*\d+\s*$').hasMatch(trimmed) ||
-        RegExp(r'\b(?:inv|invoice)\s*#?\s*\d+\b', caseSensitive: false).hasMatch(trimmed);
+    return RegExp(r'^\s*#?\s*\d+\s*$').hasMatch(trimmed);
   }
 
   static String _normalizeLedgerText(String input) => input
@@ -656,7 +928,11 @@ class DatabaseHelper {
   static int? _ledgerGroupIdOf(RentalGroup group) =>
       group.orderId ?? group.fallbackId ?? (group.items.firstOrNull?['id'] as int?);
 
-  static bool _ledgerMatchesSearch(RentalGroup group, String rawSearch) {
+  static bool _ledgerMatchesSearch(
+    RentalGroup group,
+    String rawSearch, {
+    List<({String noteNumber, double amount})> allocatedNotes = const [],
+  }) {
     final trimmed = rawSearch.trim();
     if (trimmed.isEmpty) return true;
 
@@ -678,6 +954,7 @@ class DatabaseHelper {
       group.proformaNumber,
       group.invoiceNumber,
       group.customerRefNo,
+      ...allocatedNotes.map((n) => n.noteNumber),
       if (groupId != null) groupId.toString(),
       ...group.items.map((i) => i['orderCustomerName'] as String? ?? ''),
     ];
@@ -727,7 +1004,11 @@ class DatabaseHelper {
     }
 
     if (trimmedSearch.isNotEmpty) {
-      groups = groups.where((g) => _ledgerMatchesSearch(g, trimmedSearch)).toList();
+      final allocDetails = await db.financeDao.getAllocatedCreditDetailsByTarget('order');
+      groups = groups.where((g) {
+        final notes = g.orderId != null ? (allocDetails[g.orderId!] ?? const []) : const <({String noteNumber, double amount})>[];
+        return _ledgerMatchesSearch(g, trimmedSearch, allocatedNotes: notes);
+      }).toList();
     }
 
     groups.sort((a, b) {
@@ -989,6 +1270,7 @@ class DatabaseHelper {
     required String paymentMethod,
     required String paidAt,
     String referenceNo = '',
+    String customBatchId = '',
   }) async {
     final db = await getDatabase();
     return db.financeDao.recordBulkOrderPayment(
@@ -996,6 +1278,7 @@ class DatabaseHelper {
       paymentMethod: paymentMethod,
       paidAt: paidAt,
       referenceNo: referenceNo,
+      customBatchId: customBatchId,
       isSettledFn: _isGroupSettled,
     );
   }
@@ -1341,6 +1624,7 @@ class DatabaseHelper {
         'name': '', 'phone': '', 'phone2': '', 'email': '', 'address': '', 'upiId': '', 'upiName': '',
         'taxProfile': 'No Tax', 'taxType': 'none', 'taxRate': 0.0, 'taxMode': 'exclusive', 'taxRegNo': '', 'fyStartMonth': 4, 'logoPath': '',
         'countryCode': 'IN', 'currencySymbol': '\u20B9', 'bankName': '', 'bankAccountName': '', 'bankAccountNo': '', 'bankCode': '', 'bankExtra': '', 'paymentLink': '',
+        'openingCashBalance': 0.0, 'openingBankBalance': 0.0, 'openingBalanceDate': '',
       };
     } else {
       final rawCurr = (row['currencySymbol'] as String? ?? '').trim();
@@ -1392,12 +1676,18 @@ class DatabaseHelper {
     String bankCode = '',
     String bankExtra = '',
     String paymentLink = '',
+    double? openingCashBalance,
+    double? openingBankBalance,
+    String? openingBalanceDate,
   }) async {
     final db = await getDatabase();
     final current = await getBusinessInfo();
     final effectiveLogoPath = logoPath ?? (current['logoPath'] as String? ?? '');
     final effectiveCurr = currencySymbol.trim().isEmpty ? '\u20B9' : currencySymbol.trim();
     final effectiveCountry = kRegions.containsKey(countryCode) ? countryCode : 'IN';
+    final effectiveOpenCash = openingCashBalance ?? ((current['openingCashBalance'] as num?)?.toDouble() ?? 0.0);
+    final effectiveOpenBank = openingBankBalance ?? ((current['openingBankBalance'] as num?)?.toDouble() ?? 0.0);
+    final effectiveOpenDate = openingBalanceDate ?? (current['openingBalanceDate'] as String? ?? '');
 
     await db.partiesDao.updateBusinessInfoRow(
       BusinessInfosCompanion(
@@ -1423,6 +1713,9 @@ class DatabaseHelper {
         bankCode: Value(bankCode),
         bankExtra: Value(bankExtra),
         paymentLink: Value(paymentLink),
+        openingCashBalance: Value(effectiveOpenCash),
+        openingBankBalance: Value(effectiveOpenBank),
+        openingBalanceDate: Value(effectiveOpenDate),
       ),
     );
 
@@ -1432,6 +1725,7 @@ class DatabaseHelper {
       'logoPath': effectiveLogoPath,
       'countryCode': effectiveCountry, 'currencySymbol': effectiveCurr,
       'bankName': bankName, 'bankAccountName': bankAccountName, 'bankAccountNo': bankAccountNo, 'bankCode': bankCode, 'bankExtra': bankExtra, 'paymentLink': paymentLink,
+      'openingCashBalance': effectiveOpenCash, 'openingBankBalance': effectiveOpenBank, 'openingBalanceDate': effectiveOpenDate,
     };
     await appSettingsNotifier.syncBusinessContext(currencySymbol: effectiveCurr, countryCode: effectiveCountry);
 
@@ -1853,6 +2147,14 @@ class DatabaseHelper {
   static String getFiscalYear(DateTime date, int fyStartMonth) =>
       dbGetFiscalYear(date, fyStartMonth);
 
+  static Future<String> generateBatchId({required bool isVendor, String? fyPrefix}) async {
+    final db = await getDatabase();
+    final biz = await getBusinessInfo();
+    final fyStartMonth = (biz['fyStartMonth'] as int?) ?? 4;
+    final prefix = fyPrefix ?? dbGetFiscalYear(DateTime.now(), fyStartMonth);
+    return db.ordersDao.generateNextSequence(isVendor ? 'VPAY' : 'PAY', prefix);
+  }
+
   static Future<String> generateNextSequence(AppDatabase txn, String docType, String fyPrefix) =>
       txn.ordersDao.generateNextSequence(docType, fyPrefix);
 
@@ -2004,13 +2306,34 @@ class DatabaseHelper {
     for (final e in expRows) {
       if (!_inDateRange(e['date'], range)) continue;
       final amt = (e['amount'] as num?)?.toDouble() ?? 0.0;
-      final isRev = (e['type'] as String? ?? 'Expense') == 'Revenue';
-      if (isRev) {
+      final type = (e['type'] as String? ?? 'Expense');
+      if (type == 'Transfer') continue; // Pure balance shift between Cash & Bank — excluded from P&L
+      if (type == 'Revenue') {
         otherRev += amt;
+      } else if ((e['isReimbursement'] as int? ?? 0) == 1) {
+        exp -= amt; // Expense refund reduces operating expense rather than inflating revenue
       } else {
         exp += amt;
       }
     }
+
+    // Apply issued Credit Notes (A/R) & Debit Notes (A/P) using their issueDate (never mutating past invoice periods).
+    final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
+    double cnAdj = 0.0;
+    double dnAdj = 0.0;
+    for (final n in issuedNotes) {
+      if (!_inDateRange(n['issueDate'], range)) continue;
+      final affectsTax = (n['affectsTax'] as int? ?? 1) == 1;
+      final amt = affectsTax
+          ? ((n['subtotal'] as num?)?.toDouble() ?? 0.0)
+          : ((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
+      if (n['side'] == 'AP') {
+        dnAdj += amt;
+      } else {
+        cnAdj += amt;
+      }
+    }
+
     return {
       'revenue': rev,
       'rentalRevenue': rentalRev,
@@ -2018,11 +2341,13 @@ class DatabaseHelper {
       'penalties': pen,
       'otherRevenue': otherRev,
       'discounts': disc,
+      'creditNotes': cnAdj,
+      'debitNotes': dnAdj,
       'badDebt': bd,
       'roundOff': roundOffNet,
       'expenses': exp,
       'vendorRentals': vendorRentalExp,
-      'net': (rev + pen + otherRev + roundOffNet) - disc - exp - vendorRentalExp - bd,
+      'net': (rev + pen + otherRev + roundOffNet + dnAdj) - disc - cnAdj - exp - vendorRentalExp - bd,
     };
   }
 

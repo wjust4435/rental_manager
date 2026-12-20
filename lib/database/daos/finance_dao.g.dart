@@ -17,6 +17,11 @@ mixin _$FinanceDaoMixin on DatabaseAccessor<AppDatabase> {
   $AttachmentsTable get attachments => attachedDatabase.attachments;
   $SequencesTable get sequences => attachedDatabase.sequences;
   $BusinessInfosTable get businessInfos => attachedDatabase.businessInfos;
+  $CreditDebitNotesTable get creditDebitNotes =>
+      attachedDatabase.creditDebitNotes;
+  $NoteAllocationsTable get noteAllocations => attachedDatabase.noteAllocations;
+  $CreditDebitNoteItemsTable get creditDebitNoteItems =>
+      attachedDatabase.creditDebitNoteItems;
   FinanceDaoManager get managers => FinanceDaoManager(this);
 }
 
@@ -48,4 +53,13 @@ class FinanceDaoManager {
       $$SequencesTableTableManager(_db.attachedDatabase, _db.sequences);
   $$BusinessInfosTableTableManager get businessInfos =>
       $$BusinessInfosTableTableManager(_db.attachedDatabase, _db.businessInfos);
+  $$CreditDebitNotesTableTableManager get creditDebitNotes =>
+      $$CreditDebitNotesTableTableManager(
+          _db.attachedDatabase, _db.creditDebitNotes);
+  $$NoteAllocationsTableTableManager get noteAllocations =>
+      $$NoteAllocationsTableTableManager(
+          _db.attachedDatabase, _db.noteAllocations);
+  $$CreditDebitNoteItemsTableTableManager get creditDebitNoteItems =>
+      $$CreditDebitNoteItemsTableTableManager(
+          _db.attachedDatabase, _db.creditDebitNoteItems);
 }
