@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:rental_manager/demo_business_seeder.dart';
+import 'package:rental_manager/l10n/app_localizations.dart';
 import 'package:rental_manager/main.dart';
 
 import 'generated_migrations/schema.dart';
@@ -19,7 +20,7 @@ import 'generated_migrations/schema.dart';
 void main() {
   testWidgets('App loads test', (WidgetTester tester) async {
     await tester.pumpWidget(const RentalManagerApp());
-    expect(find.text('Rental Manager'), findsOneWidget);
+    expect(find.text('Rental ERP'), findsOneWidget);
   });
 
   group('Direct Sale (A/R) Accounting Logic', () {
@@ -225,6 +226,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Scaffold(
@@ -393,6 +396,8 @@ void main() {
     testWidgets('Shows Rental Order and Direct Sale options on A/R side', (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Builder(
@@ -418,6 +423,8 @@ void main() {
     testWidgets('Shows Purchase Order and Rent from Supplier options on A/P side', (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Builder(
@@ -435,9 +442,9 @@ void main() {
       await tester.tap(find.text('Open AP'));
       await tester.pumpAndSettle();
 
-      expect(find.text('New Vendor Order'), findsOneWidget);
+      expect(find.text('New Supplier Order'), findsOneWidget);
       expect(find.text('Purchase Order (Buy)'), findsOneWidget);
-      expect(find.text('Rent from Vendor (Hire-In)'), findsOneWidget);
+      expect(find.text('Rent from Supplier (Hire-In)'), findsOneWidget);
     });
   });
 
@@ -449,6 +456,8 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: AppProvider(
           notifier: appSettingsNotifier,
           child: Scaffold(
@@ -601,6 +610,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Scaffold(
@@ -700,6 +711,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: customSettings,
             child: Scaffold(
@@ -729,6 +742,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: customSettings,
             child: const SettingsScreen(),
@@ -773,6 +788,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Builder(
@@ -805,6 +822,8 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: const SettingsScreen(isFdroid: true),
@@ -828,6 +847,62 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('open the F-Droid app on your device'), findsOneWidget);
+    });
+
+    testWidgets('SettingsScreen hides Check for Updates on Google Play builds', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: const SettingsScreen(isPlay: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Privacy & Terms'),
+        300.0,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Check for Updates'), findsNothing);
+      expect(find.text('Updates via F-Droid'), findsNothing);
+      expect(find.text('Offline-first policy & terms'), findsOneWidget);
+
+      await tester.tap(find.text('Privacy & Terms'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('managed directly by Google Play'), findsOneWidget);
+    });
+
+    testWidgets('Localization supports all 6 Latin-script locales and translates SettingsScreen', (WidgetTester tester) async {
+      expect(
+        AppLocalizations.supportedLocales.map((l) => l.languageCode).toSet(),
+        {'en', 'es', 'fr', 'pt', 'de', 'id'},
+      );
+
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('es'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AppProvider(
+            notifier: appSettingsNotifier,
+            child: const SettingsScreen(isPlay: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Configuración'), findsOneWidget);
+      expect(find.text('APARIENCIA'), findsOneWidget);
+      expect(find.text('NEGOCIO'), findsOneWidget);
     });
 
     test('AppUpdateService sanitizes filenames and resolves SHA-256 checksums safely', () {
@@ -967,6 +1042,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Scaffold(
@@ -1022,6 +1099,8 @@ void main() {
         AppProvider(
           notifier: appSettingsNotifier,
           child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             home: Builder(
               builder: (context) => Scaffold(
                 body: ElevatedButton(
@@ -1539,6 +1618,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: PaymentHistoryScreen(ledgerType: 'Customer Ledger (A/R)', debugTestRows: arRows),
@@ -1626,6 +1707,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: PaymentHistoryScreen(key: const ValueKey('ap_bulk_test'), ledgerType: 'Vendor Ledger (A/P)', debugTestRows: apRows),
@@ -1696,6 +1779,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: customSettings,
             child: PaymentHistoryScreen(ledgerType: 'Customer Ledger (A/R)', debugTestRows: arRows),
@@ -1753,6 +1838,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: customSettings,
             child: PaymentHistoryScreen(key: const ValueKey('ap_always_open'), ledgerType: 'Vendor Ledger (A/P)', debugTestRows: apRows),
@@ -1809,6 +1896,8 @@ void main() {
       String? picked;
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: Builder(
               builder: (ctx) => ElevatedButton(
@@ -1970,6 +2059,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
             notifier: appSettingsNotifier,
             child: Scaffold(
@@ -2357,6 +2448,170 @@ void main() {
       final allocMap = await db.financeDao.getAllocatedCreditByTarget('order');
       expect(allocMap[inv1], closeTo(300.0, 0.001));
       expect(allocMap[inv2], closeTo(290.0, 0.001));
+    });
+
+    test('Aging, Tax Liability & P&L accurately reflect issued CN/DN offsets & tax reversals', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({'active_db_file': 'test_cpa_cndn.db'});
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      await DatabaseHelper.setTestDatabase(db);
+      try {
+        await db.into(db.businessInfos).insertOnConflictUpdate(
+          BusinessInfosCompanion.insert(
+            id: const Value(1),
+            name: const Value('CPA Verify Biz'),
+            taxType: const Value('gst'),
+          ),
+        );
+        final itemId = await db.into(db.items).insert(
+          ItemsCompanion.insert(
+            name: 'Scaff Frame',
+            total: const Value(10),
+            defaultRentalRate: const Value(100.0),
+          ),
+        );
+        final supId = await db.into(db.suppliers).insert(
+          SuppliersCompanion.insert(name: 'Apex Supply'),
+        );
+
+        // 1. Returned A/R direct sale: 1000 base + 180 tax (18%) = 1180 due
+        final orderId = await db.into(db.orders).insert(
+          OrdersCompanion.insert(
+            customerName: const Value('Alpha Build'),
+            invoiceNumber: const Value('INV-2026-99'),
+            orderType: const Value('sale'),
+            taxType: const Value('gst'),
+            taxRate: const Value(18.0),
+            taxMode: const Value('exclusive'),
+          ),
+        );
+        await db.into(db.rentals).insert(
+          RentalsCompanion.insert(
+            orderId: Value(orderId),
+            itemId: Value(itemId),
+            contractor: const Value('Alpha Build'),
+            qty: const Value(10),
+            rentalRate: const Value(100.0),
+            orderType: const Value('sale'),
+            checkoutDate: const Value('2026-12-01'),
+            returnDate: const Value('2026-12-01'),
+            returned: const Value(1),
+            taxType: const Value('gst'),
+            taxRate: const Value(18.0),
+            taxMode: const Value('exclusive'),
+          ),
+        );
+
+        // 2. Received A/P purchase order: 500 base + 90 input tax (18%) = 590 payable
+        final poId = await db.into(db.purchaseOrders).insert(
+          PurchaseOrdersCompanion.insert(
+            supplierId: Value(supId),
+            poNumber: const Value('PO-2026-99'),
+            billNumber: const Value('BILL-99'),
+            orderDate: const Value('2026-12-02'),
+            receivedDate: const Value('2026-12-02'),
+            isReceived: const Value(1),
+            subtotal: const Value(500.0),
+            taxAmount: const Value(90.0),
+            grandTotal: const Value(590.0),
+            taxType: const Value('gst'),
+            taxMode: const Value('exclusive'),
+          ),
+        );
+        await db.into(db.purchaseOrderItems).insert(
+          PurchaseOrderItemsCompanion.insert(
+            poId: Value(poId),
+            itemId: Value(itemId),
+            qty: const Value(5),
+            receivedQty: const Value(5),
+            unitCost: const Value(100.0),
+            lineTotal: const Value(500.0),
+            taxRate: const Value(18.0),
+            taxAmount: const Value(90.0),
+          ),
+        );
+
+        // Baseline before CN/DN
+        final arBefore = await DatabaseHelper.getARAging();
+        final apBefore = await DatabaseHelper.getAPAging();
+        final taxBefore = await DatabaseHelper.getTaxLiability('All Time');
+        expect((arBefore.single['total'] as double), closeTo(1180.0, 0.01));
+        expect((apBefore.single['total'] as double), closeTo(590.0, 0.01));
+        expect((taxBefore['collected'] as double), closeTo(180.0, 0.01));
+        expect((taxBefore['inputTax'] as double), closeTo(90.0, 0.01));
+        expect((taxBefore['netPayable'] as double), closeTo(90.0, 0.01));
+
+        // Issue taxable A/R Credit Note: 200 base + 36 tax = 236 auto-allocated to orderId
+        await db.financeDao.createCreditDebitNote(
+          side: 'AR',
+          sourceDocType: 'order',
+          sourceDocId: orderId,
+          partyName: 'Alpha Build',
+          issueDate: '2026-12-10',
+          status: 'issued',
+          reasonCode: 'Qty Shortage',
+          affectsTax: true,
+          subtotal: 200.0,
+          taxRate: 18.0,
+          taxAmount: 36.0,
+          grandTotalOverride: 236.0,
+          autoAllocateCap: 236.0,
+        );
+
+        // Issue non-tax A/R Credit Note: 100 flat penalty waiver (must NOT affect Tax!)
+        await db.financeDao.createCreditDebitNote(
+          side: 'AR',
+          sourceDocType: 'order',
+          sourceDocId: orderId,
+          partyName: 'Alpha Build',
+          issueDate: '2026-12-11',
+          status: 'issued',
+          reasonCode: 'Fine / Penalty',
+          affectsTax: false,
+          subtotal: 100.0,
+          grandTotalOverride: 100.0,
+          autoAllocateCap: 100.0,
+        );
+
+        // Issue taxable A/P Debit Note: 100 base + 18 tax = 118 auto-allocated to poId
+        await db.financeDao.createCreditDebitNote(
+          side: 'AP',
+          sourceDocType: 'purchase_order',
+          sourceDocId: poId,
+          partyName: 'Apex Supply',
+          issueDate: '2026-12-12',
+          status: 'issued',
+          reasonCode: 'Damaged / Quality',
+          affectsTax: true,
+          subtotal: 100.0,
+          taxRate: 18.0,
+          taxAmount: 18.0,
+          grandTotalOverride: 118.0,
+          autoAllocateCap: 118.0,
+        );
+
+        // Verify A/R & A/P Aging reflect CN/DN allocations
+        final arAfter = await DatabaseHelper.getARAging();
+        final apAfter = await DatabaseHelper.getAPAging();
+        expect((arAfter.single['total'] as double), closeTo(1180.0 - 236.0 - 100.0, 0.01));
+        expect((apAfter.single['total'] as double), closeTo(590.0 - 118.0, 0.01));
+
+        // Verify Tax Liability reverses ONLY taxable CN/DN (ignores 100 non-tax CN!)
+        final taxAfter = await DatabaseHelper.getTaxLiability('All Time');
+        expect((taxAfter['base'] as double), closeTo(1000.0 - 200.0, 0.01));
+        expect((taxAfter['collected'] as double), closeTo(180.0 - 36.0, 0.01));
+        expect((taxAfter['inputBase'] as double), closeTo(500.0 - 100.0, 0.01));
+        expect((taxAfter['inputTax'] as double), closeTo(90.0 - 18.0, 0.01));
+        expect((taxAfter['netPayable'] as double), closeTo(144.0 - 72.0, 0.01));
+
+        // Verify P&L net reconciles with CN (200 + 100 = 300) and DN (100)
+        final pnl = await DatabaseHelper.getProfitAndLoss('All Time');
+        expect((pnl['creditNotes'] as double), closeTo(300.0, 0.01));
+        expect((pnl['debitNotes'] as double), closeTo(100.0, 0.01));
+        expect((pnl['net'] as double), closeTo(1000.0 - 300.0 + 100.0, 0.01));
+      } finally {
+        await DatabaseHelper.closeDatabase();
+      }
     });
   });
 }

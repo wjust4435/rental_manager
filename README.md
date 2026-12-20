@@ -1,7 +1,7 @@
-# Rental Manager
-**Professional offline-first rental management system for Android**
+# Rental ERP *(formerly Rental Manager)*
+**Professional offline-first rental ERP & rental management app for Android**
 
-Comprehensive Flutter application for rental businesses to manage inventory, customers, orders, invoices, payments, and financial reporting—all from a local SQLite database with zero internet dependency.
+Comprehensive Flutter application for rental businesses to manage inventory, customers, suppliers, orders, invoices, payments, credit/debit notes, and financial reporting—all from a local SQLite database with zero internet dependency.
 
 ## License
 GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICENSE).
@@ -9,8 +9,9 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `3.0.0`
+- **App Version:** `3.1.0`
 - **Database Schema:** `v55`
+- **Languages:** English, Español, Français, Português, Deutsch, Bahasa Indonesia *(auto-follows Android device language)*
 - **Platform:** Android (Flutter)
 - **Showcase & Interactive App Demo:** [rental-manager-ab0a02.gitlab.io](https://rental-manager-ab0a02.gitlab.io/) *(Mirror: [GitHub Pages](https://wjust4435.github.io/rental_manager/))*
 
@@ -95,11 +96,11 @@ Unified **Document Center** (`Sales Docs (A/R)` & `Purchase Docs (A/P)`) for Pro
 Open rental alerts, due-date-aware pending payment reminders, daily summary digest (fires once per day max), custom notification icon matching app branding, individual toggles.
 
 ### ⚙️ Settings
-**Appearance:** Light/Dark/System theme, 3 app icon variants (`icon2` default), UI density (`Compact` default / `Comfortable`), **Tap-to-Expand Card Breakdown** (enabled by default for collapsible order, PO, and bulk payment history cards), font size, font style (`IBM Plex Sans Condensed` / `Roboto`).  
+**Appearance:** Light/Dark/System theme, UI density (`Compact` default / `Comfortable`), **Tap-to-Expand Card Breakdown** (enabled by default for collapsible order, PO, and bulk payment history cards), font size, font style (`IBM Plex Sans Condensed` / `Roboto`).  
 **Business:** Shortcut to per-business Region, Currency & Bank details, open rental alert threshold, symmetric payment tolerance (`±` round-off), Customer Auto-ID & Supplier Auto-ID prefixes/sequences, PDF signature toggles, Logo on 57mm Thermal toggle, invoice editing permissions.  
 **Dashboard:** Top customers toggle, payment timestamp toggle.  
-**Regional:** Number grouping format (Match Business Region / Indian / International / European), date format, time format (12h/24h).  
-**About:** In-app SHA-256 verified APK updater with Markdown release notes (GitHub/GitLab builds; store-managed on F-Droid builds), Privacy & Terms.
+**Regional:** App Language (`System Default`, `English`, `Español`, `Français`, `Português`, `Deutsch`, `Bahasa Indonesia`), number grouping format (Match Business Region / Indian / International / European), date format, time format (12h/24h).  
+**About:** In-app SHA-256 verified APK updater with Markdown release notes (GitHub/GitLab builds; store-managed on Google Play & F-Droid builds), Privacy & Terms.
 
 ### 💾 Backup & Restore & Media Integrity
 Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 verified attachments across orders, POs, parties, expenses, and payment proofs), immediate in-app workspace refresh on restore, legacy `.db` restore support, and attachment integrity diagnostics.

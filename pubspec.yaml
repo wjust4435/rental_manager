@@ -1,7 +1,7 @@
 name: rental_manager
 description: Offline rental and inventory manager for any item type
 publish_to: none
-version: 3.0.0+26
+version: 3.1.0+27
 
 # ---------------------------------------------------------------------------
 # License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
@@ -55,6 +55,7 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  generate: true
   fonts:
     - family: Roboto
       fonts:

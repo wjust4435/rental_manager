@@ -1,0 +1,7 @@
+Rental ERP v3.1.0 (formerly Rental Manager):
+- Rebranded display name to Rental ERP (seamless in-place upgrade)
+- Added 6 languages: English, Spanish, French, Portuguese, German, Indonesian (auto-follows Android)
+- Unified "Vendor" labels to "Supplier" across UI & locales
+- Fixed P&L, Aging Summary & Tax Liability math for issued Credit/Debit Notes
+- Fixed Non-Tax tag alignment, popup overflow & Aging tabular totals
+- Gradle 8.14.9 upgrade & single default icon

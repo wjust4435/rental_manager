@@ -1289,7 +1289,7 @@ class PdfService {
     final String docTitle = isVendorRental
         ? (showAsBill ? 'VENDOR RENTAL BILL' : 'HIRE-IN ORDER')
         : (showAsBill ? 'VENDOR BILL' : 'PURCHASE ORDER');
-    final String footerRecordText = isVendorRental ? 'Equipment Hire Record — Rental Manager' : 'Procurement Record — Rental Manager';
+    final String footerRecordText = isVendorRental ? 'Equipment Hire Record — Rental ERP' : 'Procurement Record — Rental ERP';
 
     final doc = pw.Document();
     final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);

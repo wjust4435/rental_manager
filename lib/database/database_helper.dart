@@ -2395,16 +2395,17 @@ class DatabaseHelper {
       includeItemName: true,
       includeDueTerms: true,
     );
-    final groups = groupRentalsByInvoice(lines)
-        .where((g) => g.isFullyReturned && !g.isSettled && g.balance > 0.01)
-        .toList();
+    final allocMap = await db.financeDao.getAllocatedCreditByTarget('order');
+    final groups = groupRentalsByInvoice(lines).where((g) => g.isFullyReturned).toList();
 
     final now = DateTime.now();
     final pureNow = DateTime(now.year, now.month, now.day);
     final byCustomer = <String, Map<String, dynamic>>{};
 
     for (final g in groups) {
-      final bal = g.balance;
+      final cnApplied = g.orderId != null ? (allocMap[g.orderId!] ?? 0.0) : 0.0;
+      final bal = (g.balance - cnApplied).clamp(0.0, double.infinity);
+      if (bal <= 0.01) continue;
       final dueParsed = g.dueDate.isNotEmpty ? dbSafeParseDate(g.dueDate) : null;
       DateTime anchor;
       bool hasDueDate = false;
@@ -2432,6 +2433,8 @@ class DatabaseHelper {
   }
 
   static Future<List<Map<String, dynamic>>> getAPAging() async {
+    final db = await getDatabase();
+    final allocMap = await db.financeDao.getAllocatedCreditByTarget('purchase_order');
     final pos = await getPurchaseOrders(isReceived: true);
     final now = DateTime.now();
     final pureNow = DateTime(now.year, now.month, now.day);
@@ -2441,7 +2444,9 @@ class DatabaseHelper {
       final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
       if (isCancelled) continue;
 
-      final bal = poBalance(po);
+      final poId = po['id'] as int?;
+      final dnApplied = poId != null ? (allocMap[poId] ?? 0.0) : 0.0;
+      final bal = (poBalance(po) - dnApplied).clamp(0.0, double.infinity);
       if (bal <= 0.01) continue;
 
       final supplierName = po['supplierName'] as String? ?? 'Unknown Supplier';
@@ -2558,11 +2563,94 @@ class DatabaseHelper {
       }
     }
 
+    // Reverse Output Tax (A/R Credit Notes) & Input Tax Credit (A/P Debit Notes) using issueDate
+    // (never mutating past filed invoice/bill periods).
+    final biz = await getBusinessInfo();
+    final rawBizTaxType = (biz['taxType'] as String? ?? 'tax').toLowerCase();
+    final noteTaxType = rawBizTaxType == 'none' ? 'tax' : rawBizTaxType;
+
+    final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
+    double outputCnBase = 0.0;
+    double outputCnTax = 0.0;
+    double inputDnBase = 0.0;
+    double inputDnTax = 0.0;
+
+    for (final n in issuedNotes) {
+      if ((n['affectsTax'] as int? ?? 1) != 1) continue;
+      if (!_inDateRange(n['issueDate'], range)) continue;
+      final bool isAP = n['side'] == 'AP';
+      final noteId = n['id'] as int;
+      final noteItems = await db.financeDao.getCreditDebitNoteItems(noteId);
+
+      if (noteItems.isNotEmpty) {
+        for (final it in noteItems) {
+          final rate = (it['taxRate'] as num?)?.toDouble() ?? 0.0;
+          final tAmt = (it['taxAmount'] as num?)?.toDouble() ?? 0.0;
+          final lineGross = (it['lineTotal'] as num?)?.toDouble() ?? 0.0;
+          final lineBase = (lineGross - tAmt).clamp(0.0, double.infinity);
+          if (isAP) {
+            inputBase -= lineBase;
+            inputTax -= tAmt;
+            inputDnBase += lineBase;
+            inputDnTax += tAmt;
+          } else {
+            totalBase -= lineBase;
+            totalTax -= tAmt;
+            outputCnBase += lineBase;
+            outputCnTax += tAmt;
+          }
+          if (rate > 0 || tAmt > 0) {
+            final targetMap = isAP ? inputSlabTotals : slabTotals;
+            final key = '$noteTaxType|${rate.toStringAsFixed(2)}';
+            final cur = targetMap.putIfAbsent(key, () => {
+              'type': noteTaxType,
+              'rate': rate,
+              'base': 0.0,
+              'tax': 0.0,
+            });
+            cur['base'] = (cur['base'] as double) - lineBase;
+            cur['tax'] = (cur['tax'] as double) - tAmt;
+          }
+        }
+      } else {
+        final base = (n['subtotal'] as num?)?.toDouble() ?? 0.0;
+        final rate = (n['taxRate'] as num?)?.toDouble() ?? 0.0;
+        final tAmt = (n['taxAmount'] as num?)?.toDouble() ?? 0.0;
+        if (isAP) {
+          inputBase -= base;
+          inputTax -= tAmt;
+          inputDnBase += base;
+          inputDnTax += tAmt;
+        } else {
+          totalBase -= base;
+          totalTax -= tAmt;
+          outputCnBase += base;
+          outputCnTax += tAmt;
+        }
+        if (rate > 0 || tAmt > 0) {
+          final targetMap = isAP ? inputSlabTotals : slabTotals;
+          final key = '$noteTaxType|${rate.toStringAsFixed(2)}';
+          final cur = targetMap.putIfAbsent(key, () => {
+            'type': noteTaxType,
+            'rate': rate,
+            'base': 0.0,
+            'tax': 0.0,
+          });
+          cur['base'] = (cur['base'] as double) - base;
+          cur['tax'] = (cur['tax'] as double) - tAmt;
+        }
+      }
+    }
+
     return {
       'base': totalBase,
       'collected': totalTax,
       'inputBase': inputBase,
       'inputTax': inputTax,
+      'outputCnBase': outputCnBase,
+      'outputCnTax': outputCnTax,
+      'inputDnBase': inputDnBase,
+      'inputDnTax': inputDnTax,
       'netPayable': totalTax - inputTax,
       'slabs': slabTotals.values.toList(),
       'inputSlabs': inputSlabTotals.values.toList(),

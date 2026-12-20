@@ -19,11 +19,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Standard AGP syntax for Kotlin JVM target
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     defaultConfig {
         applicationId = "com.wjust4435.rental_manager"
         minSdk = flutter.minSdkVersion
@@ -89,6 +84,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 flutter {
     source = "../.."
 }
@@ -97,7 +98,7 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
-// Include REQUEST_INSTALL_PACKAGES only for non-F-Droid builds (--dart-define=FLAVOR=fdroid omits it)
+// Include REQUEST_INSTALL_PACKAGES only for direct-distribution builds (--dart-define=FLAVOR=fdroid or FLAVOR=play omits it)
 val dartDefinesRaw = project.findProperty("dart-defines")?.toString() ?: ""
 val decodedDartDefines = dartDefinesRaw.split(",")
     .filter { it.isNotBlank() }
@@ -108,10 +109,13 @@ val decodedDartDefines = dartDefinesRaw.split(",")
     }
 val isFdroidFlavor = decodedDartDefines.any { it.equals("FLAVOR=fdroid", ignoreCase = true) } ||
     project.findProperty("fdroid")?.toString()?.toBoolean() == true
+val isPlayFlavor = decodedDartDefines.any { it.equals("FLAVOR=play", ignoreCase = true) } ||
+    project.findProperty("play")?.toString()?.toBoolean() == true
+val usesStoreUpdates = isFdroidFlavor || isPlayFlavor
 
 androidComponents {
     onVariants { variant ->
-        if (!isFdroidFlavor) {
+        if (!usesStoreUpdates) {
             variant.sources.manifests.addStaticManifestFile("src/updater/AndroidManifest.xml")
         }
     }
@@ -119,6 +123,6 @@ androidComponents {
 
 tasks.configureEach {
     if (name.endsWith("MainManifest") || name.endsWith("Manifest")) {
-        inputs.property("isFdroidFlavor", isFdroidFlavor)
+        inputs.property("usesStoreUpdates", usesStoreUpdates)
     }
 }

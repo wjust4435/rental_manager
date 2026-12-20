@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     package="com.wjust4435.rental_manager">
 
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -17,12 +18,14 @@
     </queries>
 
     <application
-        android:label="Rental Manager"
+        android:label="Rental ERP"
         android:name="${applicationName}"
         android:icon="@mipmap/icon2"
         android:roundIcon="@mipmap/icon2_round"
         android:allowBackup="false"
-        android:fullBackupContent="false">
+        android:fullBackupContent="false"
+        android:localeConfig="@xml/locales_config"
+        tools:targetApi="33">
 
         <activity
             android:name=".MainActivity"
@@ -43,42 +46,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity-alias
-            android:name=".icon1"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/icon1"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-
-        <activity-alias
-            android:name=".icon2"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/icon2"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-
-        <activity-alias
-            android:name=".icon3"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/icon3"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <receiver android:exported="false"
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>

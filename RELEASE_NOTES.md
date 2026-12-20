@@ -1,22 +1,23 @@
-Official release for version v3.0.0. Licensed under GNU GPL v3.
+Official release for version v3.1.0. Licensed under GNU GPL v3.
 
 ---
 
-**What's Changed Summary (v2.11.0 → v3.0.0)**
+**What's Changed Summary (v3.0.0 → v3.1.0)**
 
 ✨ Added:
-- **Credit Notes (A/R), Debit Notes (A/P) & Deduction Claims (SQLite v55):** Full itemized lifecycle (Pending Claim → Partial/Full Approval → Issued → Bulk Settle Allocation → Refund → Void) with CPA-compliant A4 & 57mm thermal PDFs, attachments, and strict A/R ↔ A/P parity
-- **Cash & Bank Opening Balances, Transfers & Reimbursements (SQLite v54):** Dedicated Cash & Bank balance ledger with inter-account transfers, opening dates, bad-debt recovery tracking, and atomic reversals
-- **CN/DN Bulk Settle & Audit-Safe Batch Vouchers:** Apply open Credit/Debit Notes alongside cash or at ₹0.00 cash in Bulk Settle; every settlement carries a unique sequential `PAY`/`VPAY` voucher ID, exact invoice → CN/DN → net cash `BREAKOUT`, and full sibling batch retention during search
-- **Universal Global Currency Formatting:** Single rule handling symbol currencies (`-₹200.00`, `-$200.00`) and ISO 3-letter codes (`-SEK 200.00`, `-DKK 200.00`) with negative-zero suppression (`₹0.00`) across UI, P&L, and PDFs
-- **Expense & Revenue Filters + Normalized Categories:** Filter sheet by type (`All`, `Expenses`, `Revenues`, `Transfers`), account (`Cash`/`Bank`), category, vendor, and date preset (`This Month`, `Last Month`, `This FY`, `Custom`), with whitespace/case-normalized category rename/merge and vendor suggestions
-- **Shimmer Skeleton Loading & Unified Mode Badges:** Added `AppUI.skeletonCard`/`skeletonListView` placeholders, centralized `AppUI.orderModeTag` (`RENTAL`, `SALE`, `BUY`, `HIRE-IN`, `CN`, `DN`, `CLAIM`, `CANCELLED`), dedicated `VendorOrdersManagerScreen`, and a 3rd **Credit Notes / Debit Notes** tab in Document Center
+- **Multi-Language Support (6 Latin-Script Locales):** Full app localization for **English**, **Español**, **Français**, **Português**, **Deutsch**, and **Bahasa Indonesia** via Flutter `gen-l10n` (`l10n.yaml` + Android 13+ `locales_config.xml`), with **0 KB extra font size** and **System Default** matching your Android device language automatically
+- **Google Play Store Flavor Separation (`FLAVOR=play`):** Play Store builds cleanly omit `REQUEST_INSTALL_PACKAGES` and hide the in-app updater while guiding users to update via Google Play
+- **CPA Regression Test Suite:** Added automated test verifying A/R & A/P Aging, Tax Liability reversals, and P&L net profit reconciliation with issued taxable and non-tax Credit/Debit Notes
 
 🔧 Modified:
-- **Exact CN/DN Traceability & Search:** Order, PO, History, Outstanding, and CN/DN Manager cards display exact copyable note numbers and target invoices/POs; search works for both invoices/POs and allocated CN/DN numbers across all screens
-- **Cleaner High-Density Cards:** Renamed `PURCHASE` tag to `BUY` (symmetrical with `SALE`), removed redundant overdue/CN/split/payment pills, aligned tax labels (`(12% tax)`), shortened collapsed card summaries (`Total:` / `Est:` + `Paid:` / `Adv:` first), fixed `Record Refund` on cancelled invoices, and improved Dashboard wording & search bar accessibility
-- **Expanded Demo Business Seeder & Web Preview:** Added CN/DN split bulk settle and ₹0-cash scenarios on both A/R and A/P, fixed seeded negative audit signs and sequential batch IDs, refreshed Fastlane screenshots, and updated the interactive web demo in `docs/index.html`
-- **App & Schema Versions:** Updated app version to `3.0.0` (build `26`) and database schema to `v55`
+- **Rebrand to Rental ERP (formerly Rental Manager):** Updated user-visible display labels, docs, PDF footer, and Fastlane store listings (`Rental ERP: Rental Manager`) while keeping Android `applicationId` (`com.wjust4435.rental_manager`) and signing key strictly unchanged for seamless in-place upgrades
+- **CPA Accounting Fixes (Credit/Debit Notes):**
+  - Fixed **P&L Income Statement UI** (`_buildPLTab`) to display non-zero `Credit Notes (A/R)` / `Debit Notes (A/P)` lines and match `DatabaseHelper.getProfitAndLoss()`'s `net` exactly
+  - Fixed **A/R & A/P Aging Summary** (`getARAging()` / `getAPAging()`) to deduct allocated `note_allocations` CN/DN offsets and exclude fully cleared balances
+  - Fixed **Tax Liability Report** (`getTaxLiability()`) to reverse Output Tax (A/R Credit Notes) and Input Tax Credit (A/P Debit Notes) for `affectsTax = 1` notes by `issueDate` (never mutating past filed periods)
+- **Terminology Unification (`Vendor` → `Supplier`):** Standardized user-visible labels across `app_en.arb`, `lib/main.dart`, and widget tests to **Supplier**
+- **UI & Build Polish:** Aligned `Non-Tax` tag flush beneath the status pill on CN/DN cards, wrapped popup menu items in `Flexible` with ellipsis to prevent overflow across longer languages/`font_scale 1.3`, applied `kTabularStyle` on Aging Summary totals, refreshed Fastlane `featureGraphic.png`, upgraded Gradle wrapper to `8.14.9` with pinned `distributionSha256Sum`, migrated `kotlinOptions` to `compilerOptions`, and bumped AGP to `8.13.2`
+- **App & Store Versions:** Updated app version to `3.1.0` (build `27`), database schema remains `v55`
 
 🗑️ Removed:
-- **Duplicate Tag & Clutter Styling:** Removed redundant `Method: Split (...)` tags, `DELIVERY OVERDUE` / `RETURN OVERDUE` header pills, duplicate CN/DN status/amount lines, loud teal styling on CN/DN and round-off adjustments, and the blank `Batch:` tag edge case
+- **Alternate App Icons (`icon1` & `icon3`):** Removed 36 alternate icon resource files, `<activity-alias>` entries, `MainActivity.kt` icon channel, and the Settings App Icon picker to keep a single clean default icon (`icon2`)

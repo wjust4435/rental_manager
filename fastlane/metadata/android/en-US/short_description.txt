@@ -1,1 +1,1 @@
-Offline rental tracking for orders, invoices, payments, and customers.
+Offline rental manager & ERP for orders, invoices, stock, and ledgers.
