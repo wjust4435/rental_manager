@@ -13770,7 +13770,11 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
 
     final String? typeTagLabel = isDiscOnly
         ? 'Discount'
-        : (isSingleCreditNote ? null : (isAdv ? 'Adv/Security' : null));
+        : (isSingleCreditNote
+            ? null
+            : (isAdv
+                ? 'Adv/Security'
+                : (isRef ? (isVendor ? 'Vendor Refund' : 'Refund') : null)));
 
     return AppUI.accentCard(
       context,
@@ -14219,6 +14223,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         ),
         const SizedBox(height: 8),
         Wrap(spacing: 6, runSpacing: 6, children: [
+          if (isRef) AppUI.tag(isVendor ? 'Vendor Refund' : 'Refund', col),
           if (!isDiscOnly && methodLabel.isNotEmpty)
             AppUI.tag(methodLabel, Colors.blueGrey),
           if (!isDiscOnly && sumDisc > 0.0001)
