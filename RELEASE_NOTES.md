@@ -9,6 +9,8 @@ Official release for version v3.0.0. Licensed under GNU GPL v3.
 - **Cash & Bank Opening Balances, Transfers & Reimbursements (SQLite v54):** Dedicated Cash & Bank balance ledger with inter-account transfers, opening dates, bad-debt recovery tracking, and atomic reversals
 - **CN/DN Bulk Settle & Audit-Safe Batch Vouchers:** Apply open Credit/Debit Notes alongside cash or at ₹0.00 cash in Bulk Settle; every settlement carries a unique sequential `PAY`/`VPAY` voucher ID, exact invoice → CN/DN → net cash `BREAKOUT`, and full sibling batch retention during search
 - **Universal Global Currency Formatting:** Single rule handling symbol currencies (`-₹200.00`, `-$200.00`) and ISO 3-letter codes (`-SEK 200.00`, `-DKK 200.00`) with negative-zero suppression (`₹0.00`) across UI, P&L, and PDFs
+- **Expense & Revenue Filters + Normalized Categories:** Filter sheet by type (`All`, `Expenses`, `Revenues`, `Transfers`), account (`Cash`/`Bank`), category, vendor, and date preset (`This Month`, `Last Month`, `This FY`, `Custom`), with whitespace/case-normalized category rename/merge and vendor suggestions
+- **Shimmer Skeleton Loading & Unified Mode Badges:** Added `AppUI.skeletonCard`/`skeletonListView` placeholders, centralized `AppUI.orderModeTag` (`RENTAL`, `SALE`, `BUY`, `HIRE-IN`, `CN`, `DN`, `CLAIM`, `CANCELLED`), dedicated `VendorOrdersManagerScreen`, and a 3rd **Credit Notes / Debit Notes** tab in Document Center
 
 🔧 Modified:
 - **Exact CN/DN Traceability & Search:** Order, PO, History, Outstanding, and CN/DN Manager cards display exact copyable note numbers and target invoices/POs; search works for both invoices/POs and allocated CN/DN numbers across all screens
