@@ -13779,15 +13779,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
           CircleAvatar(radius: 13.5, backgroundColor: col.withValues(alpha: 0.15), child: Icon(isDiscOnly ? Icons.discount_outlined : (isVendor ? (isRef ? Icons.undo : Icons.payment) : (isRef ? Icons.undo : Icons.payments)), color: col, size: 14.5)), const SizedBox(width: 8),
           Expanded(
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 2,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(cust.isEmpty ? 'Unknown' : cust, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-                if (typeTagLabel != null) AppUI.tag(typeTagLabel, col),
-              ],
-            ),
+            child: Text(cust.isEmpty ? 'Unknown' : cust, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
           ),
           const SizedBox(width: 8),
           Text(
@@ -13868,6 +13860,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           ),
         const SizedBox(height: 6),
         Wrap(spacing: 6, runSpacing: 6, children: [
+          if (typeTagLabel != null) AppUI.tag(typeTagLabel, col),
           if (!isSingleCreditNote && (!isDiscOnly || mth.isNotEmpty))
             AppUI.tag(mth.isEmpty ? 'Method: N/A' : 'Method: $mth', Colors.blueGrey),
           if (!isDiscOnly && disc > 0.0001)
@@ -15723,16 +15716,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 2,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(e['category'], style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-                                AppUI.tag(tagType, col),
-                                AppUI.tag(_acctLabel(fromAcct), Colors.blueGrey),
-                              ],
-                            ),
+                            child: Text(e['category'], style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
                           ),
                           const SizedBox(width: 8),
                           Text(
@@ -15822,27 +15806,26 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                           padding: const EdgeInsets.only(top: 4),
                           child: Text('Note: ${e['notes']}', style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Theme.of(context).textTheme.bodySmall?.color)),
                         ),
-                      if (isTransfer || mth.isNotEmpty || attCount > 0) ...[
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            if (isTransfer)
-                              AppUI.tag('${_acctLabel(fromAcct)} → ${_acctLabel(toAcct)}', Colors.blueGrey)
-                            else if (mth.isNotEmpty)
-                              AppUI.tag('Method: $mth', Colors.blueGrey),
-                            if (attCount > 0)
-                              GestureDetector(
-                                onTap: () async {
-                                  await AttachmentSheet.show(context, entityType: 'expense', entityId: expId, title: 'Receipts — ${e['category']}');
-                                  _load();
-                                },
-                                child: AppUI.tag('Receipts: $attCount', Colors.teal),
-                              ),
-                          ],
-                        ),
-                      ],
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          AppUI.tag(tagType, col),
+                          if (isTransfer)
+                            AppUI.tag('${_acctLabel(fromAcct)} → ${_acctLabel(toAcct)}', Colors.blueGrey)
+                          else if (mth.isNotEmpty)
+                            AppUI.tag('Method: $mth', Colors.blueGrey),
+                          if (attCount > 0)
+                            GestureDetector(
+                              onTap: () async {
+                                await AttachmentSheet.show(context, entityType: 'expense', entityId: expId, title: 'Receipts — ${e['category']}');
+                                _load();
+                              },
+                              child: AppUI.tag('Receipts: $attCount', Colors.teal),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
