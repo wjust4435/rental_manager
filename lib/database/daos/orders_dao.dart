@@ -88,7 +88,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     }
 
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
@@ -106,7 +106,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
   Future<List<Map<String, dynamic>>> getRentalsByOrder(int orderId) async {
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
@@ -122,7 +122,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
   Future<List<Map<String, dynamic>>> getFilteredLedgerRawLines() async {
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, COALESCE(orders.customerName, '') as orderCustomerName, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, COALESCE(orders.customerName, '') as orderCustomerName, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
@@ -229,7 +229,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
   }) async {
     assert(orderId != null || rentalId != null);
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
       "FROM rentals JOIN items ON rentals.itemId=items.id "

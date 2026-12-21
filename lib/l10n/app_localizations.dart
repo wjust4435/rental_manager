@@ -4534,6 +4534,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Item details unavailable.'**
   String get cndnItemDetailsUnavailable;
+
+  /// No description provided for @biDefaultTaxRateLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default {taxType} %'**
+  String biDefaultTaxRateLabel(Object taxType);
+
+  /// No description provided for @biDefaultTaxRateHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Fallback when item tax % is blank'**
+  String get biDefaultTaxRateHelper;
+
+  /// No description provided for @invTaxPercentHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter 0 for no tax • Leave blank to use business tax rate'**
+  String get invTaxPercentHelper;
 }
 
 class _AppLocalizationsDelegate

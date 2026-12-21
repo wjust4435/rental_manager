@@ -29,7 +29,7 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase>
   PurchaseOrdersDao(super.attachedDatabase);
 
   static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day'), '^') 
+               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, ''), '^') 
                 FROM purchase_order_items poi 
                 LEFT JOIN items i ON poi.itemId = i.id 
                 WHERE poi.poId = po.id) as itemsSummary''';
@@ -43,7 +43,7 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase>
   Future<List<Map<String, dynamic>>> getPurchaseOrderItemsWithName(int poId) async {
     final rows = await customSelect(
       '''
-      SELECT poi.*, COALESCE(i.name, 'Item #' || poi.itemId) as itemName
+      SELECT poi.*, COALESCE(i.name, 'Item #' || poi.itemId) as itemName, COALESCE(i.unit, '') as unit
       FROM purchase_order_items poi
       LEFT JOIN items i ON poi.itemId = i.id
       WHERE poi.poId = ?

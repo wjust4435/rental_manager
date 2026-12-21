@@ -29,6 +29,7 @@ part 'finance_dao.g.dart';
     CreditDebitNotes,
     NoteAllocations,
     CreditDebitNoteItems,
+    Items,
   ],
 )
 class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
@@ -1616,11 +1617,18 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
   }
 
   Future<List<Map<String, dynamic>>> getCreditDebitNoteItems(int noteId) async {
-    final rows = await (select(creditDebitNoteItems)
-          ..where((i) => i.noteId.equals(noteId))
-          ..orderBy([(i) => OrderingTerm.asc(i.id)]))
-        .get();
-    return rows.map((r) => r.toJson()).toList();
+    final rows = await customSelect(
+      '''
+      SELECT cdni.*, COALESCE(i.unit, '') as unit
+      FROM credit_debit_note_items cdni
+      LEFT JOIN items i ON cdni.itemId = i.id
+      WHERE cdni.noteId = ?
+      ORDER BY cdni.id ASC
+      ''',
+      variables: [Variable.withInt(noteId)],
+      readsFrom: {creditDebitNoteItems, items},
+    ).get();
+    return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
 
   /// Atomically applies one or more open Credit/Debit Note amounts to target Invoices/Bills.

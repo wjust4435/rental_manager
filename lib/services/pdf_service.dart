@@ -451,7 +451,8 @@ class PdfService {
       final tRateStr = '${tRate == tRate.roundToDouble() ? tRate.toStringAsFixed(0) : tRate.toStringAsFixed(1)}%';
       final tCode = (r['taxCode'] as String? ?? '').trim();
       final nameWithCode = tCode.isNotEmpty ? '${r['itemName']} ($tCode)' : (r['itemName'] ?? '').toString();
-      final qtyStr = (r['qty'] ?? 0).toString();
+      final uomRaw = (r['unit'] as String? ?? '').trim();
+      final qtyStr = uomRaw.isNotEmpty ? '${r['qty'] ?? 0} $uomRaw' : (r['qty'] ?? 0).toString();
       final rateStr = '${formatMoney(((r['rentalRate'] as num?)?.toDouble() ?? 0.0))}$unitSuffix';
 
       if (is57mm) {
@@ -685,7 +686,8 @@ class PdfService {
               ? '$itemTitle\n$outStr - ${retStr.isEmpty ? 'Active' : retStr}'
               : itemTitle);
       final itemTitle57mm = isSale ? itemTitle : '$itemTitle | Ret: $retStr';
-      final qtyStr = (r['qty'] ?? 0).toString();
+      final uomRaw = (r['unit'] as String? ?? '').trim();
+      final qtyStr = uomRaw.isNotEmpty ? '${r['qty'] ?? 0} $uomRaw' : (r['qty'] ?? 0).toString();
       final unitPrice = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
       final rateStr = isSale
           ? formatMoney(unitPrice)
@@ -1143,7 +1145,8 @@ class PdfService {
               : (hasPartialSplit ? 'Pending' : ''));
       final nameWithCode = statusNote.isNotEmpty ? '$baseName\n($statusNote)' : baseName;
       final title57mm = statusNote.isNotEmpty ? '$baseName [$statusNote]' : baseName;
-      final qtyStr = qty.toString();
+      final uomRaw = (item['unit'] as String? ?? '').trim();
+      final qtyStr = uomRaw.isNotEmpty ? '$qty $uomRaw' : qty.toString();
       final costStr = isVendorRental
           ? '${formatMoney(unitCost)}${unit == 'month' ? '/mo' : '/d'}'
           : formatMoney(unitCost);
@@ -1608,9 +1611,7 @@ class PdfService {
                           child: pw.Align(
                             alignment: pw.Alignment.center,
                             child: pw.Text(
-                              ((it['qty'] as num?)?.toDouble() ?? 1.0).toStringAsFixed(
-                                ((it['qty'] as num?)?.toDouble() ?? 1.0) == ((it['qty'] as num?)?.toDouble() ?? 1.0).roundToDouble() ? 0 : 2,
-                              ),
+                              '${((it['qty'] as num?)?.toDouble() ?? 1.0).toStringAsFixed(((it['qty'] as num?)?.toDouble() ?? 1.0) == ((it['qty'] as num?)?.toDouble() ?? 1.0).roundToDouble() ? 0 : 2)}${(it['unit'] as String? ?? '').trim().isNotEmpty ? ' ${(it['unit'] as String).trim()}' : ''}',
                               style: ts(d: -0.5),
                             ),
                           ),
@@ -1664,7 +1665,9 @@ class PdfService {
                 final qty = (it['qty'] as num?)?.toDouble() ?? 1.0;
                 final unitRate = (it['unitRate'] as num?)?.toDouble() ?? 0.0;
                 final lineBaseTotal = (it['lineTotal'] as num?)?.toDouble() ?? (qty * unitRate);
-                final qtyStr = qty == qty.roundToDouble() ? qty.toStringAsFixed(0) : qty.toStringAsFixed(2);
+                final uomRaw = (it['unit'] as String? ?? '').trim();
+                final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
+                final qtyStr = '${qty == qty.roundToDouble() ? qty.toStringAsFixed(0) : qty.toStringAsFixed(2)}$uomSuffix';
                 final name = (it['itemName'] as String? ?? 'Item').trim();
                 final taxCode = ((it['taxCode'] as String?) ?? '').trim();
                 final itTaxRate = (it['taxRate'] as num?)?.toDouble() ?? 0.0;

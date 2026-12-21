@@ -1,0 +1,5 @@
+Rental ERP v3.2.0:
+- Updated fastlane & showcase store screenshots across core business modules.
+- Refreshed high-res promo hero graphic and feature graphic assets for Play Store & web docs.
+- Added Play Store App Bundle (.aab) build flow with zero-permission manifest separation.
+- Enhanced SQLite schema stability and accounting ledger reconciliation.

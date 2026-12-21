@@ -737,5 +737,8 @@
     "expNoRecordsFound":  "Keine Einträge gefunden.",
     "expClearFilters":  "Filter zurücksetzen",
     "cndnAddAnotherItem":  "Weiteren Artikel hinzufügen",
-    "cndnItemDetailsUnavailable":  "Artikeldetails nicht verfügbar."
+    "cndnItemDetailsUnavailable":  "Artikeldetails nicht verfügbar.",
+    "biDefaultTaxRateLabel":  "Standard-{taxType} %",
+    "biDefaultTaxRateHelper":  "Falls Artikel-Steuersatz leer ist",
+    "invTaxPercentHelper":  "0 für steuerfrei • Leer lassen für Unternehmens-Steuersatz"
 }

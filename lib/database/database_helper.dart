@@ -136,6 +136,7 @@ class DatabaseHelper {
         'taxCode': parts.length >= 7 ? parts[6] : '',
         'receivedDate': parts.length >= 12 ? parts[11].trim() : '',
         'billingUnit': parts.length >= 13 && parts[12].trim() == 'month' ? 'month' : 'day',
+        'unit': parts.length >= 14 ? parts[13].trim() : '',
       });
     }
     parsedItems.sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
@@ -1109,6 +1110,7 @@ class DatabaseHelper {
     double? defaultTaxRate,
     String taxCode = '',
     String billingUnit = 'day',
+    String unit = '',
     double? defaultRentalRate,
     double? defaultSalePrice,
   }) async {
@@ -1124,6 +1126,7 @@ class DatabaseHelper {
       defaultTaxRate: defaultTaxRate,
       taxCode: taxCode,
       billingUnit: billingUnit,
+      unit: unit,
       defaultRentalRate: defaultRentalRate,
       defaultSalePrice: defaultSalePrice,
     );
@@ -1141,6 +1144,7 @@ class DatabaseHelper {
     double? defaultTaxRate,
     String taxCode = '',
     String billingUnit = 'day',
+    String unit = '',
     double? defaultRentalRate,
     double? defaultSalePrice,
     int? lostQty,
@@ -1158,6 +1162,7 @@ class DatabaseHelper {
       defaultTaxRate: defaultTaxRate,
       taxCode: taxCode,
       billingUnit: billingUnit,
+      unit: unit,
       defaultRentalRate: defaultRentalRate,
       defaultSalePrice: defaultSalePrice,
       lostQty: lostQty,

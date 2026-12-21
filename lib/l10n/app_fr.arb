@@ -737,5 +737,8 @@
     "expNoRecordsFound":  "Aucun enregistrement trouvé.",
     "expClearFilters":  "Effacer les filtres",
     "cndnAddAnotherItem":  "Ajouter un article",
-    "cndnItemDetailsUnavailable":  "Détails indisponibles."
+    "cndnItemDetailsUnavailable":  "Détails indisponibles.",
+    "biDefaultTaxRateLabel":  "{taxType} par défaut %",
+    "biDefaultTaxRateHelper":  "Utilisé si le taux article est vide",
+    "invTaxPercentHelper":  "Entrez 0 sans taxe • Laissez vide pour le taux par défaut"
 }

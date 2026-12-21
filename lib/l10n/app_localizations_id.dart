@@ -2390,4 +2390,16 @@ class AppLocalizationsId extends AppLocalizations {
 
   @override
   String get cndnItemDetailsUnavailable => 'Detail barang tidak tersedia.';
+
+  @override
+  String biDefaultTaxRateLabel(Object taxType) {
+    return '$taxType default %';
+  }
+
+  @override
+  String get biDefaultTaxRateHelper => 'Dipakai jika % pajak barang kosong';
+
+  @override
+  String get invTaxPercentHelper =>
+      'Isi 0 tanpa pajak • Kosongkan untuk tarif pajak bisnis';
 }

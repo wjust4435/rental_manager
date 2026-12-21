@@ -141,6 +141,11 @@ class AppDatabase extends _$AppDatabase {
         },
         beforeOpen: (OpeningDetails details) async {
           await customStatement('PRAGMA foreign_keys = OFF;');
+          try {
+            await customStatement('PRAGMA journal_mode = WAL;');
+            await customStatement('PRAGMA synchronous = NORMAL;');
+            await customStatement('PRAGMA cache_size = -16000;');
+          } catch (_) {}
           await healSchema();
           await _createIndexes();
           await into(businessInfos).insert(
@@ -154,14 +159,26 @@ class AppDatabase extends _$AppDatabase {
     await execute("CREATE INDEX IF NOT EXISTS idx_items_name ON items(name)");
     await execute("CREATE INDEX IF NOT EXISTS idx_rentals_checkout ON rentals(checkoutDate)");
     await execute("CREATE INDEX IF NOT EXISTS idx_rentals_returned ON rentals(returned)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_rentals_order ON rentals(orderId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_rentals_customer ON rentals(customerId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_rentals_item ON rentals(itemId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customerId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_order ON payment_logs(orderId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_fallback ON payment_logs(fallbackRentalId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_vendor_payment_logs_po ON vendor_payment_logs(poId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_po_supplier ON purchase_orders(supplierId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_po_received ON purchase_orders(isReceived)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_po_date ON purchase_orders(orderDate)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_poi_po ON purchase_order_items(poId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_poi_item ON purchase_order_items(itemId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_maintenance_item ON maintenance_logs(itemId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entityType, entityId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_source ON credit_debit_notes(sourceDocType, sourceDocId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_side_status ON credit_debit_notes(side, status)");
     await execute("CREATE INDEX IF NOT EXISTS idx_note_alloc_note ON note_allocations(noteId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_note_alloc_target ON note_allocations(targetDocType, targetDocId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_note ON credit_debit_note_items(noteId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_item ON credit_debit_note_items(itemId)");
   }
 
   Future<void> _runLegacyUpgrades(int oldV) async {
@@ -626,6 +643,7 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("items", "defaultTaxRate REAL DEFAULT NULL");
     await safeAddColumn("items", "taxCode TEXT DEFAULT ''");
     await safeAddColumn("items", "billingUnit TEXT DEFAULT 'day'");
+    await safeAddColumn("items", "unit TEXT DEFAULT ''");
     await safeAddColumn("items", "defaultRentalRate REAL DEFAULT NULL");
     await safeAddColumn("items", "defaultSalePrice REAL DEFAULT NULL");
 

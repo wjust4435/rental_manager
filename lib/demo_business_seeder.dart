@@ -267,12 +267,12 @@ class DemoBusinessSeeder {
       }
 
       final items = [
-        (1, 'Balli (Eucalyptus Props)', 'Scaffolding', 65, 30, 2, '10ft-12ft standard props (2 units lost on site)', 110.0, monthsAgoDateOnly(18), 24, 9, 12.0, '4403', 'day', 10.0, 150.0),
-        (2, 'H-Frame Scaffolding', 'Scaffolding', 40, 20, 0, 'Heavy duty 2m x 1.2m frame with cross brace', 1850.0, monthsAgoDateOnly(8), 36, 9, 18.0, '730840', 'day', 25.0, 2200.0),
-        (3, 'MS Planks (Fatta)', 'Scaffolding', 100, 20, 0, '8ft galvanized walkway planks', 420.0, monthsAgoDateOnly(10), 36, 10, 5.0, '7308', 'day', 15.0, 550.0),
-        (4, 'Concrete Mixer (10/7 CFT)', 'Machinery', 3, 3, 0, 'All 3 units currently deployed (0 available)', 48000.0, monthsAgoDateOnly(2), 60, 11, 28.0, '8474', 'day', 600.0, 58000.0),
-        (5, 'Godown Space - Bay A', 'Storage & Space', 4, 1, 0, 'Covered storage bay billed monthly', 120000.0, monthsAgoDateOnly(12), 120, 10, 18.0, '997212', 'month', 10000.0, null),
-        (6, 'Tarpaulin Safety Net', 'Safety Gear', 50, 15, 0, '0% exempt safety netting roll', 250.0, monthsAgoDateOnly(4), 24, 9, 0.0, '6306', 'day', 8.0, 320.0),
+        (1, 'Balli (Eucalyptus Props)', 'Scaffolding', 65, 30, 2, '10ft-12ft standard props (2 units lost on site)', 110.0, monthsAgoDateOnly(18), 24, 9, 12.0, '4403', 'day', 10.0, 150.0, 'pcs'),
+        (2, 'H-Frame Scaffolding', 'Scaffolding', 40, 20, 0, 'Heavy duty 2m x 1.2m frame with cross brace', 1850.0, monthsAgoDateOnly(8), 36, 9, 18.0, '730840', 'day', 25.0, 2200.0, 'set'),
+        (3, 'MS Planks (Fatta)', 'Scaffolding', 100, 20, 0, '8ft galvanized walkway planks', 420.0, monthsAgoDateOnly(10), 36, 10, 5.0, '7308', 'day', 15.0, 550.0, 'pcs'),
+        (4, 'Concrete Mixer (10/7 CFT)', 'Machinery', 3, 3, 0, 'All 3 units currently deployed (0 available)', 48000.0, monthsAgoDateOnly(2), 60, 11, 28.0, '8474', 'day', 600.0, 58000.0, 'unit'),
+        (5, 'Godown Space - Bay A', 'Storage & Space', 4, 1, 0, 'Covered storage bay billed monthly', 120000.0, monthsAgoDateOnly(12), 120, 10, 18.0, '997212', 'month', 10000.0, null, 'sq.ft'),
+        (6, 'Tarpaulin Safety Net', 'Safety Gear', 50, 15, 0, '0% exempt safety netting roll', 250.0, monthsAgoDateOnly(4), 24, 9, 0.0, '6306', 'day', 8.0, 320.0, 'm'),
       ];
       for (final it in items) {
         await txn.insertRow('items', {
@@ -292,6 +292,7 @@ class DemoBusinessSeeder {
           'billingUnit': it.$14,
           'defaultRentalRate': it.$15,
           'defaultSalePrice': it.$16,
+          'unit': it.$17,
         });
       }
 
@@ -871,7 +872,7 @@ class DemoBusinessSeeder {
           'status': 'issued', 'externalRefNo': '',
           'affectsTax': 1, 'subtotal': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'grandTotal': 590.0,
           'refundedAmount': 100.0, 'notes': 'Over-credit: 200 applied, 100 refunded, 290 open on account', 'voidedAt': '',
-          'items': [{'itemId': null, 'itemName': 'Damaged H-Frame scaffolding adjustment', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'taxCode': '730840', 'lineTotal': 590.0}],
+          'items': [{'itemId': 2, 'itemName': 'Damaged H-Frame scaffolding adjustment', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'taxCode': '730840', 'lineTotal': 590.0}],
         },
         {
           'id': 3, 'noteNumber': '', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 13,
@@ -879,7 +880,7 @@ class DemoBusinessSeeder {
           'status': 'pending', 'externalRefNo': 'CDN-DEMO-42',
           'affectsTax': 1, 'subtotal': 300.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'grandTotal': 354.0,
           'refundedAmount': 0.0, 'notes': 'Customer short-paid citing 2 units missing on site', 'voidedAt': '',
-          'items': [{'itemId': null, 'itemName': 'Balli (Eucalyptus Props) — shortage', 'qty': 2.0, 'unitRate': 150.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'taxCode': '4403', 'lineTotal': 354.0}],
+          'items': [{'itemId': 1, 'itemName': 'Balli (Eucalyptus Props) — shortage', 'qty': 2.0, 'unitRate': 150.0, 'taxRate': 18.0, 'taxAmount': 54.0, 'taxCode': '4403', 'lineTotal': 354.0}],
         },
         {
           'id': 4, 'noteNumber': '', 'side': 'AR', 'sourceDocType': 'order', 'sourceDocId': 22,
@@ -903,7 +904,7 @@ class DemoBusinessSeeder {
           'status': 'issued', 'externalRefNo': '',
           'affectsTax': 1, 'subtotal': 400.0, 'taxRate': 18.0, 'taxAmount': 72.0, 'grandTotal': 472.0,
           'refundedAmount': 0.0, 'notes': 'Short receipt on BILL-ADS-201', 'voidedAt': '',
-          'items': [{'itemId': null, 'itemName': 'Timber planks short receipt', 'qty': 4.0, 'unitRate': 100.0, 'taxRate': 18.0, 'taxAmount': 72.0, 'taxCode': '4403', 'lineTotal': 472.0}],
+          'items': [{'itemId': 3, 'itemName': 'Timber planks short receipt', 'qty': 4.0, 'unitRate': 100.0, 'taxRate': 18.0, 'taxAmount': 72.0, 'taxCode': '4403', 'lineTotal': 472.0}],
         },
         {
           'id': 7, 'noteNumber': 'DN-$currFy-2', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 12,
@@ -911,7 +912,7 @@ class DemoBusinessSeeder {
           'status': 'issued', 'externalRefNo': 'VCN-DEMO-09',
           'affectsTax': 1, 'subtotal': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'grandTotal': 590.0,
           'refundedAmount': 0.0, 'notes': 'Overbilling adjustment: 250 applied, 340 open credit', 'voidedAt': '',
-          'items': [{'itemId': null, 'itemName': 'Equipment overbilling adjustment', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'taxCode': '8474', 'lineTotal': 590.0}],
+          'items': [{'itemId': 4, 'itemName': 'Equipment overbilling adjustment', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 18.0, 'taxAmount': 90.0, 'taxCode': '8474', 'lineTotal': 590.0}],
         },
         {
           'id': 8, 'noteNumber': '', 'side': 'AP', 'sourceDocType': 'purchase_order', 'sourceDocId': 10,

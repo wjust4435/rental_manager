@@ -737,5 +737,8 @@
     "expNoRecordsFound":  "Tidak ada catatan ditemukan.",
     "expClearFilters":  "Hapus Filter",
     "cndnAddAnotherItem":  "Tambah Barang Lain",
-    "cndnItemDetailsUnavailable":  "Detail barang tidak tersedia."
+    "cndnItemDetailsUnavailable":  "Detail barang tidak tersedia.",
+    "biDefaultTaxRateLabel":  "{taxType} default %",
+    "biDefaultTaxRateHelper":  "Dipakai jika % pajak barang kosong",
+    "invTaxPercentHelper":  "Isi 0 tanpa pajak • Kosongkan untuk tarif pajak bisnis"
 }

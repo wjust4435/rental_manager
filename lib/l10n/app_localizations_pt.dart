@@ -2393,4 +2393,16 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get cndnItemDetailsUnavailable => 'Detalhes indisponíveis.';
+
+  @override
+  String biDefaultTaxRateLabel(Object taxType) {
+    return '$taxType padrão %';
+  }
+
+  @override
+  String get biDefaultTaxRateHelper => 'Usado se o % do item estiver vazio';
+
+  @override
+  String get invTaxPercentHelper =>
+      'Digite 0 sem imposto • Deixe vazio para taxa da empresa';
 }

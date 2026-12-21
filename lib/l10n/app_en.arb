@@ -737,5 +737,8 @@
     "expNoRecordsFound":  "No records found.",
     "expClearFilters":  "Clear Filters",
     "cndnAddAnotherItem":  "Add Another Item",
-    "cndnItemDetailsUnavailable":  "Item details unavailable."
+    "cndnItemDetailsUnavailable":  "Item details unavailable.",
+    "biDefaultTaxRateLabel":  "Default {taxType} %",
+    "biDefaultTaxRateHelper":  "Fallback when item tax % is blank",
+    "invTaxPercentHelper":  "Enter 0 for no tax • Leave blank to use business tax rate"
 }

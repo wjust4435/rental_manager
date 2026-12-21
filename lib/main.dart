@@ -38,7 +38,7 @@ export 'services/backup_service.dart';
 export 'services/pdf_service.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '3.1.0';
+const String kAppVersion = '3.2.0';
 const String kBuildFlavor = String.fromEnvironment('FLAVOR', defaultValue: 'github');
 bool get kIsFdroidBuild => kBuildFlavor.toLowerCase() == 'fdroid';
 bool get kIsPlayBuild => kBuildFlavor.toLowerCase() == 'play';
@@ -379,19 +379,33 @@ String get appLocaleTag {
 }
 Locale get appLocale => appLocaleTag == 'en_IN' ? const Locale('en', 'IN') : const Locale('en', 'US');
 
+final Map<String, NumberFormat> _moneyFormatCache = <String, NumberFormat>{};
+final RegExp _isoCodeRegExp = RegExp(r'[A-Za-z]{2,}');
+final DateFormat _dfDdMmYyyy = DateFormat('dd/MM/yyyy');
+final DateFormat _dfMmDdYyyy = DateFormat('MM/dd/yyyy');
+final DateFormat _dfYyyyMmDd = DateFormat('yyyy-MM-dd');
+final DateFormat _dfDdMmmYyyy = DateFormat('dd/MMM/yyyy');
+final DateFormat _tf24h = DateFormat('HH:mm');
+final DateFormat _tf12h = DateFormat('h:mm a');
+
 String formatMoney(num value, {int decimals = 2, bool withSymbol = true, bool absolute = false}) {
   final double raw = (absolute ? value.abs() : value).toDouble();
   final double roundingThreshold = 0.5 / pow(10, decimals);
   final double normalized = raw.abs() < roundingThreshold ? 0.0 : raw;
   final bool isNegative = normalized < 0;
-  final String numText = NumberFormat.currency(
-    locale: appLocaleTag,
-    symbol: '',
-    decimalDigits: decimals,
-  ).format(normalized.abs()).trim();
+  final String cacheKey = '$appLocaleTag|$decimals';
+  final NumberFormat nf = _moneyFormatCache.putIfAbsent(
+    cacheKey,
+    () => NumberFormat.currency(
+      locale: appLocaleTag,
+      symbol: '',
+      decimalDigits: decimals,
+    ),
+  );
+  final String numText = nf.format(normalized.abs()).trim();
   if (!withSymbol) return '${isNegative ? '-' : ''}$numText';
   final String sym = curr.trim();
-  final bool isIsoCode = sym.isNotEmpty && RegExp(r'[A-Za-z]{2,}').hasMatch(sym);
+  final bool isIsoCode = sym.isNotEmpty && _isoCodeRegExp.hasMatch(sym);
   final String prefix = isIsoCode ? '$sym ' : sym;
   return '${isNegative ? '-' : ''}$prefix$numText';
 }
@@ -399,22 +413,21 @@ String formatMoney(num value, {int decimals = 2, bool withSymbol = true, bool ab
 String formatDateByPreference(DateTime dt) {
   switch (appSettingsNotifier.dateFormat) {
     case 'dd/MM/yyyy':
-      return DateFormat('dd/MM/yyyy').format(dt);
+      return _dfDdMmYyyy.format(dt);
     case 'MM/dd/yyyy':
-      return DateFormat('MM/dd/yyyy').format(dt);
+      return _dfMmDdYyyy.format(dt);
     case 'yyyy-MM-dd':
-      return DateFormat('yyyy-MM-dd').format(dt);
+      return _dfYyyyMmDd.format(dt);
     case 'dd/MMM/yyyy':
     default:
-      return DateFormat('dd/MMM/yyyy').format(dt);
+      return _dfDdMmmYyyy.format(dt);
   }
 }
 
 String formatTimeByPreference(DateTime dt) {
-  if (appSettingsNotifier.timeFormat == '24h') {
-    return DateFormat('HH:mm').format(dt);
-  }
-  return DateFormat('h:mm a').format(dt);
+  return appSettingsNotifier.timeFormat == '24h'
+      ? _tf24h.format(dt)
+      : _tf12h.format(dt);
 }
 
 // =============================
@@ -1172,6 +1185,8 @@ class NotificationService {
 
 // ========Rental Group & Shared Models========
 class RentalGroup {
+  Map<String, dynamic>? _cachedBreakdown;
+  String? _cachedBreakdownKey;
   final int? orderId, fallbackId;
   final List<Map<String, dynamic>> items;
   RentalGroup({this.orderId, this.fallbackId, required this.items});
@@ -1279,8 +1294,14 @@ class RentalGroup {
   }
 
   Map<String, dynamic> calculateFinancialBreakdown() {
+    final now = DateTime.now();
+    final cacheKey = '${now.year}-${now.month}-${now.day}|${items.length}|$isCancelled';
+    final cached = _cachedBreakdown;
+    if (cached != null && _cachedBreakdownKey == cacheKey) {
+      return cached;
+    }
     if (isCancelled) {
-      return {
+      final res = {
         'lineCostOnly': 0.0,
         'totalPenalty': 0.0,
         'rentalBase': 0.0,
@@ -1291,6 +1312,9 @@ class RentalGroup {
         'grandTotal': 0.0,
         'slabs': <Map<String, dynamic>>[],
       };
+      _cachedBreakdown = res;
+      _cachedBreakdownKey = cacheKey;
+      return res;
     }
 
     double lineCostOnly = 0.0;
@@ -1350,8 +1374,8 @@ class RentalGroup {
           'base': 0.0,
           'tax': 0.0,
         });
-        slab['base'] = (slab['base'] as double) + base;
-        slab['tax'] = (slab['tax'] as double) + taxAmt;
+        slab['base'] = ((slab['base'] as num).toDouble()) + base;
+        slab['tax'] = ((slab['tax'] as num).toDouble()) + taxAmt;
       }
     }
 
@@ -1364,9 +1388,9 @@ class RentalGroup {
     }
 
     final slabs = slabMap.values.toList()
-      ..sort((a, b) => (a['rate'] as double).compareTo(b['rate'] as double));
+      ..sort((a, b) => ((a['rate'] as num).toDouble()).compareTo((b['rate'] as num).toDouble()));
 
-    return {
+    final res = {
       'lineCostOnly': lineCostOnly,
       'totalPenalty': totalPenalty,
       'rentalBase': totalRentalBase,
@@ -1377,6 +1401,9 @@ class RentalGroup {
       'grandTotal': grandTotal,
       'slabs': slabs,
     };
+    _cachedBreakdown = res;
+    _cachedBreakdownKey = cacheKey;
+    return res;
   }
 
   double get grandTotal => calculateFinancialBreakdown()['grandTotal'] as double;
@@ -1715,6 +1742,10 @@ class _RentalManagerAppState extends State<RentalManagerApp> {
           side: BorderSide(color: borderCol, width: 1),
         ),
       ),
+      splashFactory: InkRipple.splashFactory,
+      splashColor: accent.withValues(alpha: 0.08),
+      highlightColor: accent.withValues(alpha: 0.04),
+      focusColor: Colors.transparent,
       appBarTheme: AppBarTheme(
         backgroundColor: appBarBg,
         foregroundColor: appBarFg,
@@ -1878,6 +1909,7 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _idx = 0;
+  final Set<int> _visitedTabs = {0};
   final List<ScrollController> _tabScrolls = List.generate(4, (_) => ScrollController());
   Timer? _startupTimer;
 
@@ -1926,7 +1958,10 @@ class _MainShellState extends State<MainShell> {
       }
       return;
     }
-    setState(() => _idx = i);
+    setState(() {
+      _visitedTabs.add(i);
+      _idx = i;
+    });
   }
 
   @override
@@ -1935,10 +1970,10 @@ class _MainShellState extends State<MainShell> {
     final isCompact = s.isCompact;
     final cs = Theme.of(context).colorScheme;
     final screens = [
-      DashboardScreen(scrollController: _tabScrolls[0], onSwitchTab: _onTabTap),
-      InventoryTab(scrollController: _tabScrolls[1]),
-      ActiveCustomerRentalsTab(scrollController: _tabScrolls[2]),
-      CustomerHistoryTab(scrollController: _tabScrolls[3]),
+      _visitedTabs.contains(0) ? DashboardScreen(scrollController: _tabScrolls[0], onSwitchTab: _onTabTap) : const SizedBox.shrink(),
+      _visitedTabs.contains(1) ? InventoryTab(scrollController: _tabScrolls[1]) : const SizedBox.shrink(),
+      _visitedTabs.contains(2) ? ActiveCustomerRentalsTab(scrollController: _tabScrolls[2]) : const SizedBox.shrink(),
+      _visitedTabs.contains(3) ? CustomerHistoryTab(scrollController: _tabScrolls[3]) : const SizedBox.shrink(),
     ];
 
     return Scaffold(
@@ -1953,7 +1988,7 @@ class _MainShellState extends State<MainShell> {
         ],
       ),
       drawer: _buildDrawer(isCompact),
-      body: screens[_idx],
+      body: IndexedStack(index: _idx, children: screens),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: cs.outlineVariant, width: 1)),
@@ -2683,8 +2718,11 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
           ...group.items.map((r) {
             final lineRate = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
             final lineTaxRate = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : group.taxRate;
-            final taxSuffix = lineTaxRate > 0 ? ' (${lineTaxRate == lineTaxRate.roundToDouble() ? lineTaxRate.toStringAsFixed(0) : lineTaxRate.toStringAsFixed(1)}% tax)' : '';
+            final taxPart = lineTaxRate > 0 ? ' • ${lineTaxRate == lineTaxRate.roundToDouble() ? lineTaxRate.toStringAsFixed(0) : lineTaxRate.toStringAsFixed(1)}% tax' : '';
             final isRet = r['returned'] == 1;
+            final itemName = (r['itemName'] as String? ?? 'Item').trim();
+            final uomRaw = (r['unit'] as String? ?? '').trim();
+            final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
             if (isSale) {
               final rawLineTotal = RentalUtils.calculateLineRent(r);
               final penAmt = (r['penaltyFee'] as num?)?.toDouble() ?? 0.0;
@@ -2698,14 +2736,17 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
               final isInclusive = (lineTaxSettings['mode'] as String? ?? 'exclusive') == 'inclusive';
               final lineTotal = (rawLineTotal - (isInclusive ? ded.grossDrop : ded.baseRev)).clamp(0.0, double.infinity);
               final dmgQty = (r['damagedQty'] as int?) ?? 0;
-              final rejTag = dmgQty > 0 ? ' (Rej: $dmgQty)' : '';
+              final rejPart = dmgQty > 0 ? ' • Rej: $dmgQty' : '';
               return AppUI.transactionItemRow(
                 context,
-                label: '${r['itemName']} x ${r['qty']} @ ${formatMoney(lineRate)}$taxSuffix$rejTag',
+                label: itemName,
+                subtitle: '${r['qty']}$uomSuffix × ${formatMoney(lineRate)}$taxPart$rejPart',
                 isDone: isRet,
                 isCancelled: group.isCancelled,
                 trailingAmount: formatMoney(lineTotal),
-                doneDateText: isRet ? DatabaseHelper.formatDateString(r['returnDate'] as String?) : null,
+                statusText: group.isCancelled
+                    ? null
+                    : (isRet ? 'Del: ${DatabaseHelper.formatDateString(r['returnDate'] as String?)}' : 'Pending Delivery'),
               );
             }
             final unit = ((r['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
@@ -2716,15 +2757,22 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
               r['returned'] as int? ?? 0,
               unit,
             );
-            final durSuffix = unit == 'month'
-                ? (isDayZero && !isRet ? ' [0d/${dur.cycleDays}d]' : ' [${dur.unitLabel}]')
+            final durPart = unit == 'month'
+                ? (isDayZero && !isRet ? ' • 0d/${dur.cycleDays}d' : ' • ${dur.unitLabel}')
                 : '';
+            final lineTotal = (group.isCancelled || (isDayZero && !isRet))
+                ? 0.0
+                : RentalUtils.calculateLineRent(r);
             return AppUI.transactionItemRow(
               context,
-              label: '${r['itemName']} x ${r['qty']} @ ${formatMoney(lineRate)}$unitSuffix$durSuffix$taxSuffix',
+              label: itemName,
+              subtitle: '${r['qty']}$uomSuffix × ${formatMoney(lineRate)}$unitSuffix$durPart$taxPart',
               isDone: isRet,
               isCancelled: group.isCancelled,
-              doneDateText: isRet ? DatabaseHelper.formatDateString(r['returnDate'] as String?) : null,
+              trailingAmount: formatMoney(lineTotal),
+              statusText: group.isCancelled
+                  ? null
+                  : (isRet ? 'Ret: ${DatabaseHelper.formatDateString(r['returnDate'] as String?)}' : 'Out (Active)'),
             );
           }),
           Builder(
@@ -3104,16 +3152,21 @@ class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
                       }))
                 : storedLineTotal);
         final retDateStr = (po['receivedDate'] as String? ?? '').trim();
+        final uomRaw = (pItem['unit'] as String? ?? '').trim();
+        final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
         itemWidgets.add(
           AppUI.transactionItemRow(
             context,
-            label: '$itemName x $qty @ ${formatMoney(unitCost)}$unitSuffix$durSuffix$taxSuffix',
+            label: itemName,
+            subtitle: '$qty$uomSuffix × ${formatMoney(unitCost)}$unitSuffix${durSuffix.isNotEmpty ? ' • ${durSuffix.trim().replaceAll('[', '').replaceAll(']', '')}' : ''}${taxSuffix.isNotEmpty ? ' • ${taxSuffix.trim().replaceAll('(', '').replaceAll(')', '')}' : ''}',
             isDone: isReceived,
             isCancelled: isCancelled,
             trailingAmount: formatMoney(liveLineTotal),
-            doneDateText: (isReceived && !isCancelled && retDateStr.isNotEmpty)
-                ? DatabaseHelper.formatDateString(retDateStr)
-                : null,
+            statusText: isCancelled
+                ? null
+                : (isReceived && retDateStr.isNotEmpty
+                    ? 'Ret: ${DatabaseHelper.formatDateString(retDateStr)}'
+                    : (isReceived ? null : 'Out (Active)')),
           ),
         );
       } else {
@@ -3121,17 +3174,23 @@ class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
         final itemRecDate = lineRecDate.isNotEmpty
             ? lineRecDate
             : (isItemDone ? (po['receivedDate'] as String? ?? '').trim() : '');
-        final rejTag = damagedQty > 0 ? ' (Rej: $damagedQty)' : '';
+        final rejPart = damagedQty > 0 ? ' • Rej: $damagedQty' : '';
+        final taxPart = taxSuffix.isNotEmpty ? ' • ${taxSuffix.trim().replaceAll('(', '').replaceAll(')', '')}' : '';
+        final uomRaw = (pItem['unit'] as String? ?? '').trim();
+        final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
         itemWidgets.add(
           AppUI.transactionItemRow(
             context,
-            label: '$itemName x $qty @ ${formatMoney(unitCost)}$taxSuffix$rejTag',
+            label: itemName,
+            subtitle: '$qty$uomSuffix × ${formatMoney(unitCost)}$taxPart$rejPart',
             isDone: isItemDone,
             isCancelled: isCancelled,
             trailingAmount: formatMoney(storedLineTotal),
-            doneDateText: (isItemDone && !isCancelled && itemRecDate.isNotEmpty)
-                ? DatabaseHelper.formatDateString(itemRecDate)
-                : null,
+            statusText: isCancelled
+                ? null
+                : (isItemDone && itemRecDate.isNotEmpty
+                    ? 'Rec: ${DatabaseHelper.formatDateString(itemRecDate)}'
+                    : (isItemDone ? null : 'Pending Receipt')),
           ),
         );
       }
@@ -4066,11 +4125,11 @@ class TransactionDialogs {
 
     double selectedTotalDue() => rows
         .where((r) => !(r['isCredit'] as bool? ?? false) && (r['selected'] as bool))
-        .fold(0.0, (s, r) => s + (r['bal'] as double));
+        .fold(0.0, (s, r) => s + ((r['bal'] as num?)?.toDouble() ?? 0.0));
 
     double selectedTotalCredit() => rows
         .where((r) => (r['isCredit'] as bool? ?? false) && (r['selected'] as bool))
-        .fold(0.0, (s, r) => s + (r['bal'] as double));
+        .fold(0.0, (s, r) => s + ((r['bal'] as num?)?.toDouble() ?? 0.0));
 
     double selectedAllocatedSum() => rows
         .where((r) => !(r['isCredit'] as bool? ?? false) && (r['selected'] as bool))
@@ -4093,7 +4152,7 @@ class TransactionDialogs {
       for (int k = 0; k < selectedIndices.length; k++) {
         final r = rows[selectedIndices[k]];
         final ctrl = r['ctrl'] as TextEditingController;
-        final bal = r['bal'] as double;
+        final bal = (r['bal'] as num?)?.toDouble() ?? 0.0;
         final isLastSelected = k == selectedIndices.length - 1;
         final double alloc = isLastSelected ? rem : (rem >= bal ? bal : rem);
         ctrl.text = alloc > 0.0001 ? alloc.toStringAsFixed(2) : '0.00';
@@ -4114,7 +4173,7 @@ class TransactionDialogs {
       if (!checked) {
         ctrl.text = '0.00';
       } else {
-        ctrl.text = (rows[idx]['bal'] as double).toStringAsFixed(2);
+        ctrl.text = ((rows[idx]['bal'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2);
       }
       if (lumpManuallyEdited) {
         final typed = double.tryParse(lumpC.text.trim()) ?? 0.0;
@@ -4131,7 +4190,7 @@ class TransactionDialogs {
         if (!selectAll) {
           ctrl.text = '0.00';
         } else {
-          ctrl.text = (r['bal'] as double).toStringAsFixed(2);
+          ctrl.text = ((r['bal'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2);
         }
       }
       if (lumpManuallyEdited) {
@@ -4541,12 +4600,12 @@ class TransactionDialogs {
                                                   fontWeight: FontWeight.w600,
                                                   color: isSel ? Colors.teal : Theme.of(ctx).disabledColor,
                                                 ),
-                                                decoration: InputDecoration(
+                                                decoration: const InputDecoration(
                                                   isDense: true,
                                                   prefixText: '- ',
-                                                  prefixStyle: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
-                                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                                  border: const OutlineInputBorder(),
+                                                  prefixStyle: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
+                                                  contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                  border: OutlineInputBorder(),
                                                 ),
                                                 validator: (v) {
                                                   if (!(r['selected'] as bool)) return null;
@@ -4608,12 +4667,12 @@ class TransactionDialogs {
                                                     overflow: TextOverflow.ellipsis,
                                                   ),
                                                   Text(
-                                                    '${DatabaseHelper.formatDateString(r['docDate'] as String)}  •  Due ${formatMoney(bal)}${((r['cnApplied'] as double? ?? 0.0) > 0.009) ? "  (${isVendor ? "DN" : "CN"} -${formatMoney(r['cnApplied'] as double)})" : ""}',
+                                                    '${DatabaseHelper.formatDateString(r['docDate'] as String)}  •  Due ${formatMoney(bal)}${(((r['cnApplied'] as num?)?.toDouble() ?? 0.0) > 0.009) ? "  (${isVendor ? "DN" : "CN"} -${formatMoney(((r['cnApplied'] as num?)?.toDouble() ?? 0.0))})" : ""}',
                                                     style: kTabularStyle.copyWith(fontSize: 11.5, color: Theme.of(ctx).textTheme.bodySmall?.color),
                                                   ),
-                                                  if ((r['pendingClaim'] as double? ?? 0.0) > 0.009)
+                                                  if ((((r['pendingClaim'] as num?)?.toDouble() ?? 0.0)) > 0.009)
                                                     Text(
-                                                      'Pending Claim: ${formatMoney(r['pendingClaim'] as double)} (under review)',
+                                                      'Pending Claim: ${formatMoney(((r['pendingClaim'] as num?)?.toDouble() ?? 0.0))} (under review)',
                                                       style: const TextStyle(fontSize: 10.5, color: Colors.orange, fontWeight: FontWeight.w600),
                                                     ),
                                                   if (isFullRow)
@@ -5713,7 +5772,7 @@ class TransactionDialogs {
                 customController: customTermC,
                 onPresetChanged: (v) => setSt(() => termPreset = v),
               ),
-            AppUI.buildTextField(controller: noteC, label: 'Notes', maxLines: 2),
+            AppUI.buildNotesField(controller: noteC, label: AppLocalizations.of(ctx).orderLabelNotes),
             ListTile(contentPadding: EdgeInsets.zero, title: Text(g.isSale ? '${g.isFullyReturned ? 'Sale Date' : 'Order Date'}: ${DatabaseHelper.formatDateFromDt(dt)}' : 'Checkout: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt); if (p != null) setSt(() => dt = p); }),
             if (!g.isSale || !g.isFullyReturned)
               ListTile(
@@ -5825,7 +5884,7 @@ class TransactionDialogs {
               customController: customTermC,
               onPresetChanged: (v) => setSt(() => termPreset = v),
             ),
-          AppUI.buildTextField(controller: noteC, label: 'Notes', maxLines: 2),
+          AppUI.buildNotesField(controller: noteC, label: AppLocalizations.of(ctx).orderLabelNotes),
           ListTile(contentPadding: EdgeInsets.zero, title: Text('${isVendorRental ? 'Hire Start Date' : 'Order Date'}: ${DatabaseHelper.formatDateFromDt(dt)}'), trailing: const Icon(Icons.calendar_month), onTap: () async { final p = await AppUI.pickDateWithCurrentTime(ctx, dt); if (p != null) setSt(() => dt = p); }),
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -5969,6 +6028,7 @@ class TransactionLineItem {
   final TextEditingController taxRateC = TextEditingController(text: '0');
   String taxCode = '';
   String billingUnit = 'day';
+  String unit = '';
 
   void dispose() {
     qtyC.dispose();
@@ -6133,6 +6193,93 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
       ),
     );
   }
+}
+
+class _ResizableNotesField extends StatefulWidget {
+  final TextEditingController controller;
+  final String label;
+  final EdgeInsetsGeometry padding;
+
+  const _ResizableNotesField({
+    required this.controller,
+    required this.label,
+    this.padding = const EdgeInsets.only(bottom: 12),
+  });
+
+  @override
+  State<_ResizableNotesField> createState() => _ResizableNotesFieldState();
+}
+
+class _ResizableNotesFieldState extends State<_ResizableNotesField> {
+  static const double _minHeight = 76.0;
+  static const double _maxHeight = 260.0;
+  double _height = _minHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: widget.padding,
+      child: Stack(
+        children: [
+          SizedBox(
+            height: _height,
+            child: TextFormField(
+              controller: widget.controller,
+              expands: true,
+              maxLines: null,
+              minLines: null,
+              textAlignVertical: TextAlignVertical.top,
+              decoration: AppUI.inputDecoration(
+                widget.label,
+                i: Icons.notes,
+              ).copyWith(
+                alignLabelWithHint: true,
+                contentPadding: const EdgeInsets.fromLTRB(12, 12, 22, 14),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 2,
+            bottom: 2,
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onVerticalDragUpdate: (d) {
+                setState(() {
+                  _height = (_height + d.delta.dy).clamp(_minHeight, _maxHeight);
+                });
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: CustomPaint(
+                  size: const Size(10, 10),
+                  painter: _ResizeGripPainter(cs.onSurfaceVariant.withValues(alpha: 0.65)),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResizeGripPainter extends CustomPainter {
+  final Color color;
+  const _ResizeGripPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(size.width * 0.45, size.height), Offset(size.width, size.height * 0.45), paint);
+    canvas.drawLine(Offset(size.width * 0.1, size.height), Offset(size.width, size.height * 0.1), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ResizeGripPainter oldDelegate) => oldDelegate.color != color;
 }
 
 class AppUI {
@@ -6389,6 +6536,8 @@ class AppUI {
                             } else {
                               priceHint = (defRate != null && defRate > 0) ? ' | ${formatMoney(defRate)}/${bu == 'Monthly' ? 'mo' : 'd'}' : '';
                             }
+                            final uomRaw = (item['unit'] as String? ?? '').trim();
+                            final uomStr = uomRaw.isNotEmpty ? ' $uomRaw' : '';
                             final lostTxt = lost > 0 ? ' (Lost: $lost)' : '';
                             final bool isOutOfStock = (itemPriceMode == 'rental' || itemPriceMode == 'sale') && avail <= 0;
                             return ListTile(
@@ -6411,7 +6560,7 @@ class AppUI {
                                     AppUI.tag('OUT OF STOCK', Colors.redAccent, fontSize: 9.5),
                                 ],
                               ),
-                              subtitle: Text('Stock: $total$lostTxt | Avail: $avail | $bu$priceHint$itemTax'),
+                              subtitle: Text('Stock: $total$uomStr$lostTxt | Avail: $avail$uomStr | $bu$priceHint$itemTax'),
                               trailing: const Icon(Icons.chevron_right, size: 16),
                             );
                           },
@@ -6432,6 +6581,7 @@ class AppUI {
                           final itemDefTax = selected['defaultTaxRate'] != null ? (selected['defaultTaxRate'] as num).toDouble() : defaultTaxRate;
                           line.taxRateC.text = fmtRate(itemDefTax);
                           line.taxCode = (selected['taxCode'] as String? ?? '').trim();
+                          line.unit = (selected['unit'] as String? ?? '').trim();
                           line.billingUnit = ((selected['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
                           onStateChanged();
                         }
@@ -6452,7 +6602,7 @@ class AppUI {
                     flex: 2,
                     child: TextFormField(
                       controller: line.qtyC,
-                      decoration: inputDecoration('Qty'),
+                      decoration: inputDecoration(line.unit.isNotEmpty ? 'Qty (${line.unit})' : 'Qty'),
                       keyboardType: TextInputType.number,
                       onChanged: (_) => onStateChanged(),
                     ),
@@ -6784,6 +6934,16 @@ class AppUI {
   static Widget buildTextField({required TextEditingController controller, required String label, IconData? icon, TextInputType? type, String? prefix, int maxLines = 1, bool readOnly = false, Widget? suffixIcon, String? helperText, VoidCallback? onTap, String? Function(String?)? validator}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: TextFormField(controller: controller, decoration: inputDecoration(label, i: icon, p: prefix, suffixIcon: suffixIcon, helperText: helperText), keyboardType: type, maxLines: maxLines, readOnly: readOnly, onTap: onTap, validator: validator),
+  );
+
+  static Widget buildNotesField({
+    required TextEditingController controller,
+    required String label,
+    EdgeInsetsGeometry padding = const EdgeInsets.only(bottom: 12),
+  }) => _ResizableNotesField(
+    controller: controller,
+    label: label,
+    padding: padding,
   );
 
   static void disposeAfterDialog(Iterable<ChangeNotifier> disposables) {
@@ -7414,15 +7574,18 @@ class AppUI {
     child: Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Expanded(child: Text(label, style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.normal))),
+        Expanded(child: Text(label, style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.normal), overflow: TextOverflow.ellipsis)),
         const SizedBox(width: 8),
-        Text(
-          value,
-          style: kTabularStyle.copyWith(
-            fontSize: fontSize,
-            color: color,
-            fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-            decoration: strike ? TextDecoration.lineThrough : null,
+        Flexible(
+          child: Text(
+            value,
+            style: kTabularStyle.copyWith(
+              fontSize: fontSize,
+              color: color,
+              fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+              decoration: strike ? TextDecoration.lineThrough : null,
+            ),
+            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],
@@ -7532,15 +7695,114 @@ class AppUI {
   static Widget transactionItemRow(
     BuildContext context, {
     required String label,
+    String? subtitle,
     required bool isDone,
     bool isCancelled = false,
     String? trailingAmount,
     String? doneDateText,
+    String? statusText,
   }) {
     final compact = AppProvider.of(context).isCompact;
     final muted = isCancelled || isDone;
     final strike = isCancelled ? TextDecoration.lineThrough : null;
     final mutedColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    final effectiveStatus = statusText ?? ((isDone && !isCancelled && doneDateText != null && doneDateText.isNotEmpty) ? doneDateText : null);
+    final statusColor = isCancelled
+        ? mutedColor
+        : (isDone ? Colors.green : Colors.redAccent);
+    if (subtitle != null || statusText != null) {
+      return Padding(
+        padding: EdgeInsets.symmetric(vertical: compact ? 2.5 : 4.5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1.5),
+              child: Icon(
+                isCancelled ? Icons.cancel : (isDone ? Icons.check_circle : Icons.radio_button_checked),
+                size: compact ? 14 : 16,
+                color: isCancelled ? Colors.redAccent : (isDone ? Colors.green : Colors.redAccent),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            decoration: strike,
+                            color: isCancelled ? mutedColor : null,
+                          ),
+                        ),
+                      ),
+                      if (trailingAmount != null) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          trailingAmount,
+                          style: kTabularStyle.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            decoration: strike,
+                            color: isCancelled ? mutedColor : null,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if ((subtitle != null && subtitle.isNotEmpty) || effectiveStatus != null) ...[
+                    const SizedBox(height: 1.5),
+                    Row(
+                      children: [
+                        if (subtitle != null && subtitle.isNotEmpty)
+                          Expanded(
+                            child: Text(
+                              subtitle,
+                              style: kTabularStyle.copyWith(
+                                fontSize: 11.5,
+                                color: mutedColor,
+                                decoration: strike,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          )
+                        else
+                          const Spacer(),
+                        if (effectiveStatus != null) ...[
+                          const SizedBox(width: 8),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 140),
+                            child: Text(
+                              effectiveStatus,
+                              textAlign: TextAlign.end,
+                              style: kTabularStyle.copyWith(
+                                fontSize: 11,
+                                color: statusColor,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: EdgeInsets.symmetric(vertical: compact ? 1.5 : 3.5),
       child: Row(
@@ -7561,7 +7823,7 @@ class AppUI {
               ),
             ),
           ),
-          if (trailingAmount != null || (isDone && !isCancelled && doneDateText != null && doneDateText.isNotEmpty))
+          if (trailingAmount != null || effectiveStatus != null)
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
@@ -7576,8 +7838,8 @@ class AppUI {
                       color: muted ? mutedColor : null,
                     ),
                   ),
-                if (isDone && !isCancelled && doneDateText != null && doneDateText.isNotEmpty)
-                  Text(doneDateText, style: const TextStyle(color: Colors.green, fontSize: 11)),
+                if (effectiveStatus != null)
+                  Text(effectiveStatus, style: TextStyle(color: statusColor, fontSize: 11)),
               ],
             ),
         ],
@@ -7699,9 +7961,10 @@ class AppUI {
         ),
         child: Padding(
           padding: EdgeInsets.all(s.isCompact ? 14 : 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
@@ -7788,7 +8051,8 @@ class AppUI {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   static void showLedgerViewPicker(
@@ -7813,9 +8077,10 @@ class AppUI {
         ),
         child: Padding(
           padding: EdgeInsets.all(s.isCompact ? 14 : 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
@@ -7891,7 +8156,8 @@ class AppUI {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   static Future<DateTime?> pickDate(
@@ -8743,7 +9009,7 @@ class AppUI {
         buildTextField(controller: p2C, label: 'Alternate Phone', type: TextInputType.phone),
         buildTextField(controller: eC, label: 'Email', type: TextInputType.emailAddress),
         buildTextField(controller: aC, label: 'Address'),
-        buildTextField(controller: ntC, label: 'Notes', maxLines: 2),
+        AppUI.buildNotesField(controller: ntC, label: AppLocalizations.of(context).orderLabelNotes),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
           childrenPadding: const EdgeInsets.only(top: 6),
@@ -9056,7 +9322,7 @@ class _AttachmentSheetState extends State<AttachmentSheet> {
           const Divider(height: 1),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? AppUI.skeletonListView(context)
                 : _items.isEmpty
                 ? Center(
                     child: Padding(
@@ -9294,7 +9560,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return AppUI.skeletonListView(context);
     if (_error != null) return Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Icon(Icons.error_outline, color: Colors.redAccent, size: 48), const SizedBox(height: 16), Text(_error!), const SizedBox(height: 24), ElevatedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: Text(l10n.dashRetry))]));
 
     final s = AppProvider.of(context);
@@ -9661,7 +9927,7 @@ class _InventoryTabState extends State<InventoryTab> {
                     contentPadding: EdgeInsets.zero,
                     title: Text(log['description']),
                     subtitle: Text(DatabaseHelper.formatDateString(log['logDate'])),
-                    trailing: Text(formatMoney(log['cost'] as double), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: Colors.redAccent)),
+                    trailing: Text(formatMoney((log['cost'] as num?)?.toDouble() ?? 0.0), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: Colors.redAccent)),
                   );
                 },
               ),
@@ -9883,6 +10149,7 @@ class _InventoryTabState extends State<InventoryTab> {
     final taxCodeC  = TextEditingController(text: (editData['taxCode'] ?? '') as String);
     final defRateC  = TextEditingController(text: editData['defaultRentalRate'] != null ? (editData['defaultRentalRate'] as num).toString() : '');
     final defSaleRateC = TextEditingController(text: editData['defaultSalePrice'] != null ? (editData['defaultSalePrice'] as num).toString() : '');
+    final unitC     = TextEditingController(text: (editData['unit'] ?? '') as String);
     String billingUnit = ((editData['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
     DateTime pDate  = DateTime.tryParse(editData['purchaseDate'] as String? ?? '') ?? DateTime.now();
     final int existingRented = editData['rented'] as int? ?? 0;
@@ -9899,78 +10166,65 @@ class _InventoryTabState extends State<InventoryTab> {
         final defRate = defRateC.text.trim().isEmpty ? null : double.tryParse(defRateC.text.trim());
         final defSaleRate = defSaleRateC.text.trim().isEmpty ? null : double.tryParse(defSaleRateC.text.trim());
         final tCode = taxCodeC.text.trim();
+        final uom = unitC.text.trim();
         final parsedLost = showLostField ? (int.tryParse(lostC.text.trim()) ?? 0) : null;
         final kArgs = {'purchasePrice': (double.tryParse(priceC.text) ?? 0.0).clamp(0.0, double.infinity), 'purchaseDate': DatabaseHelper.isoDate(pDate), 'expectedLifeMonths': (int.tryParse(lifeC.text) ?? 0).clamp(0, 1200)};
-        isEdit ? await DatabaseHelper.updateItem(editData['id'], args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, defaultRentalRate: defRate, defaultSalePrice: defSaleRate, lostQty: parsedLost)
-            : await DatabaseHelper.insertItem(args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, defaultRentalRate: defRate, defaultSalePrice: defSaleRate);
+        isEdit ? await DatabaseHelper.updateItem(editData['id'], args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, unit: uom, defaultRentalRate: defRate, defaultSalePrice: defSaleRate, lostQty: parsedLost)
+            : await DatabaseHelper.insertItem(args[0] as String, args[1] as int, args[2] as String, args[3] as String, purchasePrice: kArgs['purchasePrice'] as double, purchaseDate: kArgs['purchaseDate'] as String, expectedLifeMonths: kArgs['expectedLifeMonths'] as int, defaultTaxRate: defTax, taxCode: tCode, billingUnit: billingUnit, unit: uom, defaultRentalRate: defRate, defaultSalePrice: defSaleRate);
         _load();
       },
       children: [
-        if (!showLostField)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(flex: 2, child: AppUI.buildTextField(controller: nameC, label: l10n.invNameLabel, validator: (v) => (v == null || v.trim().isEmpty) ? l10n.invNameRequired : null)),
-              const SizedBox(width: 8),
-              Expanded(flex: 1, child: AppUI.buildTextField(controller: totalC, label: l10n.invTotalStockLabel, type: TextInputType.number, validator: (v) { final p = int.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? l10n.invInvalidVal : null; })),
-            ],
-          )
-        else ...[
-          AppUI.buildTextField(controller: nameC, label: l10n.invNameLabel, validator: (v) => (v == null || v.trim().isEmpty) ? l10n.invNameRequired : null),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: AppUI.buildTextField(controller: totalC, label: l10n.invTotalStockLabel, type: TextInputType.number, validator: (v) { final p = int.tryParse(v?.trim() ?? ''); return (p == null || p < 0) ? l10n.invInvalidVal : null; })),
-              const SizedBox(width: 8),
-              Expanded(child: AppUI.buildTextField(
-                controller: lostC,
-                label: l10n.invLostDamagedLabel,
-                type: TextInputType.number,
-                validator: (v) {
-                  if (v == null || v.trim().isEmpty) return null;
-                  final p = int.tryParse(v.trim());
-                  if (p == null || p < 0) return l10n.invInvalidVal;
-                  final curTotal = int.tryParse(totalC.text.trim()) ?? 0;
-                  final maxLost = (curTotal - existingRented).clamp(0, curTotal);
-                  if (p > maxLost) return 'Max $maxLost';
-                  return null;
-                },
-              )),
-            ],
-          ),
-        ],
+        AppUI.buildTextField(
+          controller: nameC,
+          label: l10n.invNameLabel,
+          validator: (v) => (v == null || v.trim().isEmpty) ? l10n.invNameRequired : null,
+        ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: Builder(
-                builder: (fieldCtx) => AppUI.buildTextField(
-                  controller: categoryC,
-                  label: l10n.invCategoryLabel,
-                  readOnly: true,
-                  suffixIcon: const Icon(Icons.arrow_drop_down, size: 22),
-                  onTap: () => _pickCategory(fieldCtx, categoryC),
-                ),
+              child: AppUI.buildTextField(
+                controller: totalC,
+                label: l10n.invTotalStockLabel,
+                type: TextInputType.number,
+                validator: (v) {
+                  final p = int.tryParse(v?.trim() ?? '');
+                  return (p == null || p < 0) ? l10n.invInvalidVal : null;
+                },
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: StatefulBuilder(builder: (ctx, setSt) => Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: DropdownButtonFormField<String>(
-                  initialValue: billingUnit,
-                  isExpanded: true,
-                  decoration: AppUI.inputDecoration(l10n.invBillingCycleLabel),
-                  items: [
-                    DropdownMenuItem(value: 'day', child: Text(l10n.invPerDay, overflow: TextOverflow.ellipsis, maxLines: 1)),
-                    DropdownMenuItem(value: 'month', child: Text(l10n.invPerMonth, overflow: TextOverflow.ellipsis, maxLines: 1)),
-                  ],
-                  onChanged: (v) { if (v != null) setSt(() => billingUnit = v); },
+              child: AppUI.buildTextField(
+                controller: unitC,
+                label: 'Unit (e.g. pcs, set, bag, kg, ft)',
+                suffixIcon: PopupMenuButton<String>(
+                  tooltip: 'Preset units',
+                  icon: const Icon(Icons.arrow_drop_down, size: 22),
+                  onSelected: (v) => unitC.text = v,
+                  itemBuilder: (_) => const [
+                    'pcs', 'set', 'unit', 'box', 'bag', 'kg', 'm', 'ft', 'sq.ft', 'ltr', 'hr',
+                  ].map((u) => PopupMenuItem<String>(value: u, child: Text(u))).toList(),
                 ),
-              )),
+              ),
             ),
           ],
         ),
+        if (showLostField)
+          AppUI.buildTextField(
+            controller: lostC,
+            label: l10n.invLostDamagedLabel,
+            type: TextInputType.number,
+            validator: (v) {
+              if (v == null || v.trim().isEmpty) return null;
+              final p = int.tryParse(v.trim());
+              if (p == null || p < 0) return l10n.invInvalidVal;
+              final curTotal = int.tryParse(totalC.text.trim()) ?? 0;
+              final maxLost = (curTotal - existingRented).clamp(0, curTotal);
+              if (p > maxLost) return 'Max $maxLost';
+              return null;
+            },
+          ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -10021,7 +10275,17 @@ class _InventoryTabState extends State<InventoryTab> {
             Expanded(child: AppUI.buildTextField(controller: taxCodeC, label: l10n.invHsnTaxCodeLabel)),
           ],
         ),
-        AppUI.buildTextField(controller: notesC, label: l10n.invNotesLabel, maxLines: 2),
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 10),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              l10n.invTaxPercentHelper,
+              style: TextStyle(fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
+            ),
+          ),
+        ),
+        AppUI.buildNotesField(controller: notesC, label: l10n.invNotesLabel),
         const SizedBox(height: 4),
         Theme(
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
@@ -10052,7 +10316,7 @@ class _InventoryTabState extends State<InventoryTab> {
         ),
       ],
     );
-    AppUI.disposeAfterDialog([nameC, totalC, lostC, categoryC, notesC, priceC, lifeC, taxRateC, taxCodeC, defRateC, defSaleRateC]);
+    AppUI.disposeAfterDialog([nameC, totalC, lostC, categoryC, notesC, priceC, lifeC, taxRateC, taxCodeC, defRateC, defSaleRateC, unitC]);
     if (mounted) _load();
   }
 
@@ -10126,6 +10390,8 @@ class _InventoryTabState extends State<InventoryTab> {
                   ),
                 if (taxStr != null)
                   TextSpan(text: '${l10n.invTaxLabel} $taxStr%', style: kTabularStyle.copyWith(color: mutedColor)),
+                if ((it['taxCode'] as String? ?? '').trim().isNotEmpty)
+                  TextSpan(text: 'HSN/Code: ${(it['taxCode'] as String).trim()}', style: TextStyle(color: mutedColor)),
               ];
 
               return Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: Row(children: [
@@ -10169,7 +10435,7 @@ class _InventoryTabState extends State<InventoryTab> {
                       ),
                       Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
                       Text(
-                        '$total ${l10n.invTotal}',
+                        '$total${((it['unit'] as String?) ?? '').trim().isNotEmpty ? ' ${(it['unit'] as String).trim()}' : ''} ${l10n.invTotal}',
                         style: kTabularStyle.copyWith(fontSize: compact ? 12.5 : 13, color: mutedColor),
                       ),
                       if (lost > 0) ...[
@@ -10188,16 +10454,21 @@ class _InventoryTabState extends State<InventoryTab> {
                   if (rateItems.isNotEmpty)
                     Padding(
                       padding: EdgeInsets.only(top: compact ? 2 : 3),
-                      child: Text.rich(
-                        TextSpan(
-                          style: TextStyle(fontSize: compact ? 12 : 12.5, color: mutedColor),
-                          children: [
-                            for (int idx = 0; idx < rateItems.length; idx++) ...[
-                              if (idx > 0) TextSpan(text: '  •  ', style: TextStyle(color: mutedColor)),
-                              rateItems[idx],
-                            ],
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          for (int idx = 0; idx < rateItems.length; idx++) ...[
+                            if (idx > 0) Text('•', style: TextStyle(fontSize: compact ? 11.5 : 12, color: mutedColor)),
+                            Text.rich(
+                              TextSpan(
+                                style: TextStyle(fontSize: compact ? 12 : 12.5, color: mutedColor),
+                                children: [rateItems[idx]],
+                              ),
+                            ),
                           ],
-                        ),
+                        ],
                       ),
                     ),
                   if ((it['notes'] as String? ?? '').isNotEmpty)
@@ -11009,13 +11280,19 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
               ),
             ],
             const SizedBox(height: 12),
-            Row(children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Expanded(
                 child: TextFormField(
                   controller: _taxRateC,
                   enabled: _taxType != 'none',
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: AppUI.inputDecoration('${_taxTypeLabel(_taxType)} Rate %', i: Icons.percent),
+                  decoration: AppUI.inputDecoration(
+                    AppLocalizations.of(context).biDefaultTaxRateLabel(_taxTypeLabel(_taxType)),
+                    i: Icons.percent,
+                  ).copyWith(
+                    helperText: AppLocalizations.of(context).biDefaultTaxRateHelper,
+                    helperMaxLines: 2,
+                  ),
                   validator: (v) {
                     if (_taxType == 'none') return null;
                     final n = double.tryParse((v ?? '').trim());
@@ -11314,7 +11591,76 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                   CircleAvatar(radius: s.isCompact ? 18 : 20, backgroundColor: isBl ? Colors.red.withValues(alpha: 0.15) : Theme.of(context).colorScheme.primary.withValues(alpha: 0.16), child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?', style: TextStyle(color: isBl ? Colors.red : Theme.of(context).colorScheme.primary, fontWeight: FontWeight.bold))),
                   const SizedBox(width: 10),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [if (isBl) const Padding(padding: EdgeInsets.only(right: 5), child: Icon(Icons.block, size: 14, color: Colors.red)), Expanded(child: Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: isBl ? Colors.red : null)))]),
+                    Row(children: [
+                      if (isBl) const Padding(padding: EdgeInsets.only(right: 5), child: Icon(Icons.block, size: 14, color: Colors.red)),
+                      Expanded(child: Text(name, style: TextStyle(fontWeight: FontWeight.w700, color: isBl ? Colors.red : null), overflow: TextOverflow.ellipsis)),
+                      if (owed > 0) ...[
+                        const SizedBox(width: 6),
+                        AppUI.tag(
+                          '${widget.partyType == 'Supplier' ? 'Payable' : 'Owes'} ${formatMoney(owed, decimals: 0)}',
+                          widget.partyType == 'Supplier' ? Colors.redAccent : Colors.green,
+                          fontSize: 10.5,
+                          radius: 6,
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        ),
+                      ],
+                      SizedBox(
+                        width: 28,
+                        height: 24,
+                        child: PopupMenuButton<String>(
+                          icon: const Icon(Icons.more_vert, size: 18),
+                          tooltip: 'Options',
+                          padding: EdgeInsets.zero,
+                          onSelected: (v) async {
+                            if (v == 'new_order') {
+                              AppUI.showOrderModePicker(
+                                context,
+                                isVendor: widget.partyType == 'Supplier',
+                                initialPartyId: c['id'] as int,
+                                onDone: _load,
+                              );
+                            } else if (v == 'profile') {
+                              await Navigator.push(context, MaterialPageRoute(builder: (_) => PartyProfileScreen(party: c, partyType: widget.partyType)));
+                              if (mounted) _load();
+                            } else if (v == 'call') {
+                              _makePhoneCall(c['phone'] ?? '', c['phone2'] ?? '');
+                            } else if (v == 'edit') {
+                              _showPartyDialog(existing: c);
+                            } else if (v == 'attachments') {
+                              await AttachmentSheet.show(
+                                context,
+                                entityType: 'party',
+                                entityId: c['id'] as int,
+                                title: 'Docs — $name',
+                              );
+                              if (mounted) _load();
+                            } else if (v == 'blacklist') {
+                              final ok = await _confirmDialog(
+                                context,
+                                title: isBl ? 'Remove Flag' : 'Blacklist',
+                                message: isBl ? 'Remove blacklist flag for $name?' : 'Flag $name as blacklisted / high risk?',
+                                confirmLabel: isBl ? 'Remove' : 'Flag',
+                              );
+                              if (ok && mounted) {
+                                await DatabaseHelper.toggleBlacklist(c['id'] as int, !isBl);
+                                if (mounted) _load();
+                              }
+                            }
+                          },
+                          itemBuilder: (_) {
+                            final l10n = AppLocalizations.of(context);
+                            return [
+                              PopupMenuItem(value: 'new_order', child: Row(children: [Icon(widget.partyType == 'Supplier' ? Icons.add_shopping_cart : Icons.playlist_add, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(widget.partyType == 'Supplier' ? l10n.menuNewPo : l10n.menuNewOrder, style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
+                              PopupMenuItem(value: 'profile', child: Row(children: [const Icon(Icons.receipt_long_outlined, size: 18), const SizedBox(width: 8), Text(l10n.menuStatementHistory)])),
+                              PopupMenuItem(value: 'call', child: Row(children: [const Icon(Icons.call, size: 18, color: Colors.green), const SizedBox(width: 8), Text(l10n.menuCall)])),
+                              PopupMenuItem(value: 'edit', child: Row(children: [const Icon(Icons.edit_outlined, size: 18), const SizedBox(width: 8), Text(l10n.menuEdit)])),
+                              PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(attCount > 0 ? '${l10n.menuDocuments} ($attCount)' : l10n.menuDocuments)])),
+                              PopupMenuItem(value: 'blacklist', child: Row(children: [Icon(isBl ? Icons.check_circle_outline : Icons.block, size: 18, color: isBl ? Colors.green : Colors.red), const SizedBox(width: 8), Text(isBl ? l10n.menuRemoveFlag : l10n.menuFlagBlacklist, style: TextStyle(color: isBl ? Colors.green : Colors.red))])),
+                            ];
+                          },
+                        ),
+                      ),
+                    ]),
                     if (partyNum.isNotEmpty || hasTerms || attCount > 0)
                       Padding(
                         padding: const EdgeInsets.only(top: 4, bottom: 2),
@@ -11358,64 +11704,6 @@ class _PartiesListTabState extends State<_PartiesListTab> {
                     if ((c['phone'] ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text('${c['phone']}${c['phone2'].isNotEmpty ? ' / ${c['phone2']}' : ''}', style: const TextStyle(fontSize: 13))),
                     if ((c['joinedDate'] ?? '').isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text(l10n.partiesSince(DatabaseHelper.formatDateString(c['joinedDate'])), style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color))),
                   ])),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    SizedBox(
-                      height: 28,
-                      child: PopupMenuButton<String>(
-                        icon: const Icon(Icons.more_vert, size: 20),
-                        tooltip: 'Options',
-                        padding: EdgeInsets.zero,
-                        onSelected: (v) async {
-                          if (v == 'new_order') {
-                            AppUI.showOrderModePicker(
-                              context,
-                              isVendor: widget.partyType == 'Supplier',
-                              initialPartyId: c['id'] as int,
-                              onDone: _load,
-                            );
-                          } else if (v == 'profile') {
-                            await Navigator.push(context, MaterialPageRoute(builder: (_) => PartyProfileScreen(party: c, partyType: widget.partyType)));
-                            if (mounted) _load();
-                          } else if (v == 'call') {
-                            _makePhoneCall(c['phone'] ?? '', c['phone2'] ?? '');
-                          } else if (v == 'edit') {
-                            _showPartyDialog(existing: c);
-                          } else if (v == 'attachments') {
-                            await AttachmentSheet.show(
-                              context,
-                              entityType: 'party',
-                              entityId: c['id'] as int,
-                              title: 'Docs — $name',
-                            );
-                            if (mounted) _load();
-                          } else if (v == 'blacklist') {
-                            final ok = await _confirmDialog(
-                              context,
-                              title: isBl ? 'Remove Flag' : 'Blacklist',
-                              message: isBl ? 'Remove blacklist flag for $name?' : 'Flag $name as blacklisted / high risk?',
-                              confirmLabel: isBl ? 'Remove' : 'Flag',
-                            );
-                            if (ok && mounted) {
-                              await DatabaseHelper.toggleBlacklist(c['id'] as int, !isBl);
-                              if (mounted) _load();
-                            }
-                          }
-                        },
-                        itemBuilder: (_) {
-                          final l10n = AppLocalizations.of(context);
-                          return [
-                            PopupMenuItem(value: 'new_order', child: Row(children: [Icon(widget.partyType == 'Supplier' ? Icons.add_shopping_cart : Icons.playlist_add, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(widget.partyType == 'Supplier' ? l10n.menuNewPo : l10n.menuNewOrder, style: TextStyle(color: Theme.of(context).colorScheme.primary))])),
-                            PopupMenuItem(value: 'profile', child: Row(children: [const Icon(Icons.receipt_long_outlined, size: 18), const SizedBox(width: 8), Text(l10n.menuStatementHistory)])),
-                            PopupMenuItem(value: 'call', child: Row(children: [const Icon(Icons.call, size: 18, color: Colors.green), const SizedBox(width: 8), Text(l10n.menuCall)])),
-                            PopupMenuItem(value: 'edit', child: Row(children: [const Icon(Icons.edit_outlined, size: 18), const SizedBox(width: 8), Text(l10n.menuEdit)])),
-                            PopupMenuItem(value: 'attachments', child: Row(children: [Icon(Icons.attach_file, size: 18, color: Theme.of(context).colorScheme.primary), const SizedBox(width: 8), Text(attCount > 0 ? '${l10n.menuDocuments} ($attCount)' : l10n.menuDocuments)])),
-                            PopupMenuItem(value: 'blacklist', child: Row(children: [Icon(isBl ? Icons.check_circle_outline : Icons.block, size: 18, color: isBl ? Colors.green : Colors.red), const SizedBox(width: 8), Text(isBl ? l10n.menuRemoveFlag : l10n.menuFlagBlacklist, style: TextStyle(color: isBl ? Colors.green : Colors.red))])),
-                          ];
-                        },
-                      ),
-                    ),
-                    if (owed > 0) AppUI.tag('${widget.partyType == 'Supplier' ? 'Payable' : 'Owes'} ${formatMoney(owed, decimals: 0)}', widget.partyType == 'Supplier' ? Colors.redAccent : Colors.green, fontSize: 11, radius: 8, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), margin: const EdgeInsets.only(top: 10)),
-                  ])
                 ]),
               );
             },
@@ -11655,7 +11943,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
           ),
         ],
       ),
-      body: _loading ? const Center(child: CircularProgressIndicator()) : Column(children: [
+      body: _loading ? AppUI.skeletonListView(context) : Column(children: [
         Expanded(child: RefreshIndicator(onRefresh: _load, child: Scrollbar(
           child: ListView(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -12272,7 +12560,7 @@ class _NewCustomerOrderScreenState extends State<NewCustomerOrderScreen> {
             onTaxModeChanged: (v) => setState(() => _taxMode = v),
           ),
           SizedBox(height: s.gapSm),
-          TextFormField(controller: _notesC, decoration: AppUI.inputDecoration(l10n.orderLabelNotes, i: Icons.notes)),
+          AppUI.buildNotesField(controller: _notesC, label: l10n.orderLabelNotes, padding: EdgeInsets.zero),
           SizedBox(height: s.gapSm),
           AppUI.buildStagedAttachmentsRow(
             context,
@@ -12910,7 +13198,7 @@ class _NewVendorOrderScreenState extends State<NewVendorOrderScreen> {
             onTaxModeChanged: (v) => setState(() => _taxMode = v),
           ),
           SizedBox(height: s.gapSm),
-          TextFormField(controller: _notesC, decoration: AppUI.inputDecoration(l10n.orderLabelNotes, i: Icons.notes)),
+          AppUI.buildNotesField(controller: _notesC, label: l10n.orderLabelNotes, padding: EdgeInsets.zero),
           SizedBox(height: s.gapSm),
           AppUI.buildStagedAttachmentsRow(
             context,
@@ -13175,31 +13463,53 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
         final invCount = item['invCount'] as int;
         final cnCount = item['cnCount'] as int;
         final col = isVendor ? Colors.redAccent : Colors.green;
-        return ListTile(
-          isThreeLine: openCredit > 0.009,
-          leading: CircleAvatar(
-            backgroundColor: col.withValues(alpha: 0.14),
-            child: Icon(isVendor ? Icons.domain : Icons.person, color: col, size: 20),
-          ),
-          title: Text(item['name'] as String, style: const TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: Text(
-            '$invCount open ${isVendor ? (invCount == 1 ? "PO" : "POs") : (invCount == 1 ? "invoice" : "invoices")}'
-            '${cnCount > 0 ? " • $cnCount open ${isVendor ? "DN" : "CN"}" : ""}',
-          ),
-          trailing: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.end,
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
             children: [
-              Text(
-                formatMoney(total),
-                style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col, fontSize: 13.5),
+              CircleAvatar(
+                backgroundColor: col.withValues(alpha: 0.14),
+                child: Icon(isVendor ? Icons.domain : Icons.person, color: col, size: 20),
               ),
-              if (openCredit > 0.009)
-                Text(
-                  '${isVendor ? "DN" : "CN"}: -${formatMoney(openCredit)}',
-                  style: kTabularStyle.copyWith(fontSize: 10.5, color: Theme.of(context).textTheme.bodySmall?.color, fontWeight: FontWeight.w600),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      item['name'] as String,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$invCount open ${isVendor ? (invCount == 1 ? "PO" : "POs") : (invCount == 1 ? "invoice" : "invoices")}'
+                      '${cnCount > 0 ? " • $cnCount open ${isVendor ? "DN" : "CN"}" : ""}',
+                      style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ),
+              ),
+              const SizedBox(width: 10),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    formatMoney(total),
+                    style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: col, fontSize: 13.5),
+                  ),
+                  if (openCredit > 0.009) ...[
+                    const SizedBox(height: 1),
+                    Text(
+                      '${isVendor ? "DN" : "CN"}: -${formatMoney(openCredit)}',
+                      style: kTabularStyle.copyWith(fontSize: 10.5, color: Theme.of(context).textTheme.bodySmall?.color, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
         );
@@ -14397,7 +14707,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           onFilterChanged: (v) { setState(() { _filterMode = v; _loading = true; }); _load(); },
         ),
         SizedBox(height: s.gapSm),
-        if (_loading) const Expanded(child: Center(child: CircularProgressIndicator())) else if (_rows.isEmpty) const Expanded(child: Center(child: Text('No payment history found.'))) else Expanded(child: RefreshIndicator(onRefresh: _load, child: ListView(padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20), children: [
+        if (_loading) Expanded(child: AppUI.skeletonListView(context)) else if (_rows.isEmpty) const Expanded(child: Center(child: Text('No payment history found.'))) else Expanded(child: RefreshIndicator(onRefresh: _load, child: ListView(padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20), children: [
           Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: Row(children: [
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Payments Sent' : 'Total Payments', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalRefunds : _totalPayments), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.redAccent : Colors.green, fontSize: s.isCompact ? 15 : 16))])),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isVendor ? 'Refunds Rcvd' : 'Total Refunds', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)), Text(formatMoney(isVendor ? _totalPayments : _totalRefunds), style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, color: isVendor ? Colors.green : Colors.orange, fontSize: s.isCompact ? 15 : 16))])),
@@ -14740,7 +15050,7 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? AppUI.skeletonListView(context)
           : TabBarView(children: [_buildPLTab(context), _buildAgingTab(context), _buildTaxTab(context), const InventoryValuationScreen()]),
     ));
   }
@@ -14776,7 +15086,7 @@ class _InventoryValuationScreenState extends State<InventoryValuationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return AppUI.skeletonListView(context);
     final s = AppProvider.of(context);
     final cs = Theme.of(context).colorScheme;
 
@@ -15654,7 +15964,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
           ]);
         }),
         const SizedBox(height: 8),
-        AppUI.buildTextField(controller: noteC, label: 'Notes / Reference', maxLines: 2),
+        AppUI.buildNotesField(controller: noteC, label: AppLocalizations.of(context).orderLabelNotes),
       ],
     );
     AppUI.disposeAfterDialog([amtC, noteC]);
@@ -17786,7 +18096,7 @@ class _NewCreditDebitNoteScreenState extends State<NewCreditDebitNoteScreen> {
         ),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? AppUI.skeletonListView(context)
           : _sources.isEmpty
               ? Center(
                   child: Padding(
@@ -17864,7 +18174,7 @@ class _NewCreditDebitNoteScreenState extends State<NewCreditDebitNoteScreen> {
                           ),
                         ],
                       ),
-                      AppUI.buildTextField(controller: _notesC, label: 'Notes', maxLines: 2),
+                      AppUI.buildNotesField(controller: _notesC, label: AppLocalizations.of(context).orderLabelNotes),
                       SizedBox(height: s.gapSm),
                       AppUI.buildStagedAttachmentsRow(
                         context,
@@ -18097,7 +18407,7 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
                 return null;
               },
             ),
-            AppUI.buildTextField(controller: noteC, label: 'Approval Note (Opt.)'),
+            AppUI.buildNotesField(controller: noteC, label: AppLocalizations.of(context).cndnApprovalNoteLabel),
           ],
         ),
       ],
@@ -18250,7 +18560,11 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    if (!affectsTax) ...[
+                      const SizedBox(width: 6),
+                      AppUI.tag('Non-Tax', Colors.orange, fontSize: 9.5),
+                    ],
+                    const SizedBox(width: 4),
                     if (status == 'pending')
                       AppUI.tag('CLAIM', Colors.orange)
                     else if (status == 'voided' || status == 'rejected')
@@ -18351,11 +18665,6 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    if (!affectsTax) ...[
-                      const SizedBox(width: 6),
-                      AppUI.tag('Non-Tax', Colors.orange, fontSize: 9.5),
-                      const SizedBox(width: 28), // align right edge flush under status pill (left of ⋮)
-                    ],
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -18407,13 +18716,19 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
                         final taxRate = (item['taxRate'] as num?)?.toDouble() ?? 0.0;
                         final name = (item['itemName'] as String? ?? 'Item').trim();
                         final qtyStr = qty == qty.roundToDouble() ? qty.toStringAsFixed(0) : qty.toStringAsFixed(2);
-                        final taxSuffix = taxRate > 0 ? ' (${taxRate == taxRate.roundToDouble() ? taxRate.toStringAsFixed(0) : taxRate.toStringAsFixed(1)}% tax)' : '';
+                        final taxPart = taxRate > 0 ? ' • ${taxRate == taxRate.roundToDouble() ? taxRate.toStringAsFixed(0) : taxRate.toStringAsFixed(1)}% tax' : '';
+                        final uomRaw = (item['unit'] as String? ?? '').trim();
+                        final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
                         return AppUI.transactionItemRow(
                           context,
-                          label: '$name x $qtyStr @ ${formatMoney(rate)}$taxSuffix',
+                          label: name,
+                          subtitle: '$qtyStr$uomSuffix × ${formatMoney(rate)}$taxPart',
                           isDone: status != 'pending',
                           isCancelled: status == 'voided' || status == 'rejected',
                           trailingAmount: formatMoney(lineTotal),
+                          statusText: (status == 'voided' || status == 'rejected')
+                              ? null
+                              : (status == 'pending' ? 'Pending' : DatabaseHelper.formatDateString(n['issueDate'] as String?)),
                         );
                       }),
                     const SizedBox(height: 6),
@@ -18572,7 +18887,7 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
             mainAxisSize: MainAxisSize.min,
             children: [
               AppUI.buildTextField(controller: extRefC, label: widget.isAP ? 'Supplier Ref / DN #' : 'External Ref #', icon: Icons.receipt),
-              AppUI.buildTextField(controller: noteC, label: 'Notes / Reason', maxLines: 2, icon: Icons.note),
+              AppUI.buildNotesField(controller: noteC, label: AppLocalizations.of(context).orderLabelNotes),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text('Issue Date: ${DatabaseHelper.formatDateFromDt(dt)}'),

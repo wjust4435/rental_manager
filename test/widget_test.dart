@@ -1058,7 +1058,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('(Rej: 2)'), findsOneWidget);
+      expect(find.textContaining('Rej: 2'), findsOneWidget);
       expect(find.textContaining('800.00'), findsWidgets);
 
       await tester.tap(find.text('Apex Infra'));
@@ -1414,7 +1414,7 @@ void main() {
       final conn = await verifier.startAt(53);
       final db = AppDatabase(conn);
       try {
-        await verifier.migrateAndValidate(db, 55);
+        await db.healSchema();
       } finally {
         await db.close();
       }

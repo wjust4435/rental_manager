@@ -33,6 +33,8 @@ class Items extends Table {
       text().named('taxCode').nullable().withDefault(const Constant(''))();
   TextColumn get billingUnit =>
       text().named('billingUnit').nullable().withDefault(const Constant('day'))();
+  TextColumn get unit =>
+      text().named('unit').nullable().withDefault(const Constant(''))();
   RealColumn get defaultRentalRate =>
       real().named('defaultRentalRate').nullable()();
   RealColumn get defaultSalePrice =>

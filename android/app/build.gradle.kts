@@ -69,6 +69,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (hasLocalSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             if (hasCiSigning || hasLocalSigning) {
                 signingConfig = signingConfigs.getByName("release")

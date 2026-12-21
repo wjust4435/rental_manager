@@ -2390,4 +2390,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cndnItemDetailsUnavailable => 'Item details unavailable.';
+
+  @override
+  String biDefaultTaxRateLabel(Object taxType) {
+    return 'Default $taxType %';
+  }
+
+  @override
+  String get biDefaultTaxRateHelper => 'Fallback when item tax % is blank';
+
+  @override
+  String get invTaxPercentHelper =>
+      'Enter 0 for no tax • Leave blank to use business tax rate';
 }

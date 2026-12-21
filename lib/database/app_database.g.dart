@@ -111,6 +111,13 @@ class $ItemsTable extends Items with TableInfo<$ItemsTable, Item> {
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant('day'));
+  static const VerificationMeta _unitMeta = const VerificationMeta('unit');
+  @override
+  late final GeneratedColumn<String> unit = GeneratedColumn<String>(
+      'unit', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
   static const VerificationMeta _defaultRentalRateMeta =
       const VerificationMeta('defaultRentalRate');
   @override
@@ -139,6 +146,7 @@ class $ItemsTable extends Items with TableInfo<$ItemsTable, Item> {
         defaultTaxRate,
         taxCode,
         billingUnit,
+        unit,
         defaultRentalRate,
         defaultSalePrice
       ];
@@ -221,6 +229,10 @@ class $ItemsTable extends Items with TableInfo<$ItemsTable, Item> {
           billingUnit.isAcceptableOrUnknown(
               data['billingUnit']!, _billingUnitMeta));
     }
+    if (data.containsKey('unit')) {
+      context.handle(
+          _unitMeta, unit.isAcceptableOrUnknown(data['unit']!, _unitMeta));
+    }
     if (data.containsKey('defaultRentalRate')) {
       context.handle(
           _defaultRentalRateMeta,
@@ -270,6 +282,8 @@ class $ItemsTable extends Items with TableInfo<$ItemsTable, Item> {
           .read(DriftSqlType.string, data['${effectivePrefix}taxCode']),
       billingUnit: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}billingUnit']),
+      unit: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}unit']),
       defaultRentalRate: attachedDatabase.typeMapping.read(
           DriftSqlType.double, data['${effectivePrefix}defaultRentalRate']),
       defaultSalePrice: attachedDatabase.typeMapping.read(
@@ -298,6 +312,7 @@ class Item extends DataClass implements Insertable<Item> {
   final double? defaultTaxRate;
   final String? taxCode;
   final String? billingUnit;
+  final String? unit;
   final double? defaultRentalRate;
   final double? defaultSalePrice;
   const Item(
@@ -315,6 +330,7 @@ class Item extends DataClass implements Insertable<Item> {
       this.defaultTaxRate,
       this.taxCode,
       this.billingUnit,
+      this.unit,
       this.defaultRentalRate,
       this.defaultSalePrice});
   @override
@@ -355,6 +371,9 @@ class Item extends DataClass implements Insertable<Item> {
     }
     if (!nullToAbsent || billingUnit != null) {
       map['billingUnit'] = Variable<String>(billingUnit);
+    }
+    if (!nullToAbsent || unit != null) {
+      map['unit'] = Variable<String>(unit);
     }
     if (!nullToAbsent || defaultRentalRate != null) {
       map['defaultRentalRate'] = Variable<double>(defaultRentalRate);
@@ -401,6 +420,7 @@ class Item extends DataClass implements Insertable<Item> {
       billingUnit: billingUnit == null && nullToAbsent
           ? const Value.absent()
           : Value(billingUnit),
+      unit: unit == null && nullToAbsent ? const Value.absent() : Value(unit),
       defaultRentalRate: defaultRentalRate == null && nullToAbsent
           ? const Value.absent()
           : Value(defaultRentalRate),
@@ -428,6 +448,7 @@ class Item extends DataClass implements Insertable<Item> {
       defaultTaxRate: serializer.fromJson<double?>(json['defaultTaxRate']),
       taxCode: serializer.fromJson<String?>(json['taxCode']),
       billingUnit: serializer.fromJson<String?>(json['billingUnit']),
+      unit: serializer.fromJson<String?>(json['unit']),
       defaultRentalRate:
           serializer.fromJson<double?>(json['defaultRentalRate']),
       defaultSalePrice: serializer.fromJson<double?>(json['defaultSalePrice']),
@@ -451,6 +472,7 @@ class Item extends DataClass implements Insertable<Item> {
       'defaultTaxRate': serializer.toJson<double?>(defaultTaxRate),
       'taxCode': serializer.toJson<String?>(taxCode),
       'billingUnit': serializer.toJson<String?>(billingUnit),
+      'unit': serializer.toJson<String?>(unit),
       'defaultRentalRate': serializer.toJson<double?>(defaultRentalRate),
       'defaultSalePrice': serializer.toJson<double?>(defaultSalePrice),
     };
@@ -471,6 +493,7 @@ class Item extends DataClass implements Insertable<Item> {
           Value<double?> defaultTaxRate = const Value.absent(),
           Value<String?> taxCode = const Value.absent(),
           Value<String?> billingUnit = const Value.absent(),
+          Value<String?> unit = const Value.absent(),
           Value<double?> defaultRentalRate = const Value.absent(),
           Value<double?> defaultSalePrice = const Value.absent()}) =>
       Item(
@@ -493,6 +516,7 @@ class Item extends DataClass implements Insertable<Item> {
             defaultTaxRate.present ? defaultTaxRate.value : this.defaultTaxRate,
         taxCode: taxCode.present ? taxCode.value : this.taxCode,
         billingUnit: billingUnit.present ? billingUnit.value : this.billingUnit,
+        unit: unit.present ? unit.value : this.unit,
         defaultRentalRate: defaultRentalRate.present
             ? defaultRentalRate.value
             : this.defaultRentalRate,
@@ -526,6 +550,7 @@ class Item extends DataClass implements Insertable<Item> {
       taxCode: data.taxCode.present ? data.taxCode.value : this.taxCode,
       billingUnit:
           data.billingUnit.present ? data.billingUnit.value : this.billingUnit,
+      unit: data.unit.present ? data.unit.value : this.unit,
       defaultRentalRate: data.defaultRentalRate.present
           ? data.defaultRentalRate.value
           : this.defaultRentalRate,
@@ -552,6 +577,7 @@ class Item extends DataClass implements Insertable<Item> {
           ..write('defaultTaxRate: $defaultTaxRate, ')
           ..write('taxCode: $taxCode, ')
           ..write('billingUnit: $billingUnit, ')
+          ..write('unit: $unit, ')
           ..write('defaultRentalRate: $defaultRentalRate, ')
           ..write('defaultSalePrice: $defaultSalePrice')
           ..write(')'))
@@ -574,6 +600,7 @@ class Item extends DataClass implements Insertable<Item> {
       defaultTaxRate,
       taxCode,
       billingUnit,
+      unit,
       defaultRentalRate,
       defaultSalePrice);
   @override
@@ -594,6 +621,7 @@ class Item extends DataClass implements Insertable<Item> {
           other.defaultTaxRate == this.defaultTaxRate &&
           other.taxCode == this.taxCode &&
           other.billingUnit == this.billingUnit &&
+          other.unit == this.unit &&
           other.defaultRentalRate == this.defaultRentalRate &&
           other.defaultSalePrice == this.defaultSalePrice);
 }
@@ -613,6 +641,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
   final Value<double?> defaultTaxRate;
   final Value<String?> taxCode;
   final Value<String?> billingUnit;
+  final Value<String?> unit;
   final Value<double?> defaultRentalRate;
   final Value<double?> defaultSalePrice;
   const ItemsCompanion({
@@ -630,6 +659,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
     this.defaultTaxRate = const Value.absent(),
     this.taxCode = const Value.absent(),
     this.billingUnit = const Value.absent(),
+    this.unit = const Value.absent(),
     this.defaultRentalRate = const Value.absent(),
     this.defaultSalePrice = const Value.absent(),
   });
@@ -648,6 +678,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
     this.defaultTaxRate = const Value.absent(),
     this.taxCode = const Value.absent(),
     this.billingUnit = const Value.absent(),
+    this.unit = const Value.absent(),
     this.defaultRentalRate = const Value.absent(),
     this.defaultSalePrice = const Value.absent(),
   }) : name = Value(name);
@@ -666,6 +697,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
     Expression<double>? defaultTaxRate,
     Expression<String>? taxCode,
     Expression<String>? billingUnit,
+    Expression<String>? unit,
     Expression<double>? defaultRentalRate,
     Expression<double>? defaultSalePrice,
   }) {
@@ -684,6 +716,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
       if (defaultTaxRate != null) 'defaultTaxRate': defaultTaxRate,
       if (taxCode != null) 'taxCode': taxCode,
       if (billingUnit != null) 'billingUnit': billingUnit,
+      if (unit != null) 'unit': unit,
       if (defaultRentalRate != null) 'defaultRentalRate': defaultRentalRate,
       if (defaultSalePrice != null) 'defaultSalePrice': defaultSalePrice,
     });
@@ -704,6 +737,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
       Value<double?>? defaultTaxRate,
       Value<String?>? taxCode,
       Value<String?>? billingUnit,
+      Value<String?>? unit,
       Value<double?>? defaultRentalRate,
       Value<double?>? defaultSalePrice}) {
     return ItemsCompanion(
@@ -721,6 +755,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
       defaultTaxRate: defaultTaxRate ?? this.defaultTaxRate,
       taxCode: taxCode ?? this.taxCode,
       billingUnit: billingUnit ?? this.billingUnit,
+      unit: unit ?? this.unit,
       defaultRentalRate: defaultRentalRate ?? this.defaultRentalRate,
       defaultSalePrice: defaultSalePrice ?? this.defaultSalePrice,
     );
@@ -771,6 +806,9 @@ class ItemsCompanion extends UpdateCompanion<Item> {
     if (billingUnit.present) {
       map['billingUnit'] = Variable<String>(billingUnit.value);
     }
+    if (unit.present) {
+      map['unit'] = Variable<String>(unit.value);
+    }
     if (defaultRentalRate.present) {
       map['defaultRentalRate'] = Variable<double>(defaultRentalRate.value);
     }
@@ -797,6 +835,7 @@ class ItemsCompanion extends UpdateCompanion<Item> {
           ..write('defaultTaxRate: $defaultTaxRate, ')
           ..write('taxCode: $taxCode, ')
           ..write('billingUnit: $billingUnit, ')
+          ..write('unit: $unit, ')
           ..write('defaultRentalRate: $defaultRentalRate, ')
           ..write('defaultSalePrice: $defaultSalePrice')
           ..write(')'))
@@ -12105,6 +12144,7 @@ typedef $$ItemsTableCreateCompanionBuilder = ItemsCompanion Function({
   Value<double?> defaultTaxRate,
   Value<String?> taxCode,
   Value<String?> billingUnit,
+  Value<String?> unit,
   Value<double?> defaultRentalRate,
   Value<double?> defaultSalePrice,
 });
@@ -12123,6 +12163,7 @@ typedef $$ItemsTableUpdateCompanionBuilder = ItemsCompanion Function({
   Value<double?> defaultTaxRate,
   Value<String?> taxCode,
   Value<String?> billingUnit,
+  Value<String?> unit,
   Value<double?> defaultRentalRate,
   Value<double?> defaultSalePrice,
 });
@@ -12199,6 +12240,9 @@ class $$ItemsTableFilterComposer extends Composer<_$AppDatabase, $ItemsTable> {
 
   ColumnFilters<String> get billingUnit => $composableBuilder(
       column: $table.billingUnit, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get unit => $composableBuilder(
+      column: $table.unit, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<double> get defaultRentalRate => $composableBuilder(
       column: $table.defaultRentalRate,
@@ -12285,6 +12329,9 @@ class $$ItemsTableOrderingComposer
   ColumnOrderings<String> get billingUnit => $composableBuilder(
       column: $table.billingUnit, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get unit => $composableBuilder(
+      column: $table.unit, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<double> get defaultRentalRate => $composableBuilder(
       column: $table.defaultRentalRate,
       builder: (column) => ColumnOrderings(column));
@@ -12344,6 +12391,9 @@ class $$ItemsTableAnnotationComposer
 
   GeneratedColumn<String> get billingUnit => $composableBuilder(
       column: $table.billingUnit, builder: (column) => column);
+
+  GeneratedColumn<String> get unit =>
+      $composableBuilder(column: $table.unit, builder: (column) => column);
 
   GeneratedColumn<double> get defaultRentalRate => $composableBuilder(
       column: $table.defaultRentalRate, builder: (column) => column);
@@ -12410,6 +12460,7 @@ class $$ItemsTableTableManager extends RootTableManager<
             Value<double?> defaultTaxRate = const Value.absent(),
             Value<String?> taxCode = const Value.absent(),
             Value<String?> billingUnit = const Value.absent(),
+            Value<String?> unit = const Value.absent(),
             Value<double?> defaultRentalRate = const Value.absent(),
             Value<double?> defaultSalePrice = const Value.absent(),
           }) =>
@@ -12428,6 +12479,7 @@ class $$ItemsTableTableManager extends RootTableManager<
             defaultTaxRate: defaultTaxRate,
             taxCode: taxCode,
             billingUnit: billingUnit,
+            unit: unit,
             defaultRentalRate: defaultRentalRate,
             defaultSalePrice: defaultSalePrice,
           ),
@@ -12446,6 +12498,7 @@ class $$ItemsTableTableManager extends RootTableManager<
             Value<double?> defaultTaxRate = const Value.absent(),
             Value<String?> taxCode = const Value.absent(),
             Value<String?> billingUnit = const Value.absent(),
+            Value<String?> unit = const Value.absent(),
             Value<double?> defaultRentalRate = const Value.absent(),
             Value<double?> defaultSalePrice = const Value.absent(),
           }) =>
@@ -12464,6 +12517,7 @@ class $$ItemsTableTableManager extends RootTableManager<
             defaultTaxRate: defaultTaxRate,
             taxCode: taxCode,
             billingUnit: billingUnit,
+            unit: unit,
             defaultRentalRate: defaultRentalRate,
             defaultSalePrice: defaultSalePrice,
           ),
