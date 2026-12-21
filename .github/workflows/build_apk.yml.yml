@@ -60,17 +60,17 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           OUT="build/app/outputs/flutter-apk"
-          mv "$OUT/app-arm64-v8a-release.apk" "$OUT/Rental_Manager_${TAG}_arm64-v8a_Modern-Phones.apk"
-          mv "$OUT/app-armeabi-v7a-release.apk" "$OUT/Rental_Manager_${TAG}_armeabi-v7a_Older-Phones.apk"
-          mv "$OUT/app-x86_64-release.apk" "$OUT/Rental_Manager_${TAG}_x86_64_Emulators.apk"
+          mv "$OUT/app-arm64-v8a-release.apk" "$OUT/Rental_ERP_${TAG}_arm64-v8a_Modern-Phones.apk"
+          mv "$OUT/app-armeabi-v7a-release.apk" "$OUT/Rental_ERP_${TAG}_armeabi-v7a_Older-Phones.apk"
+          mv "$OUT/app-x86_64-release.apk" "$OUT/Rental_ERP_${TAG}_x86_64_Emulators.apk"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Rental Manager ${{ github.ref_name }}"
+          name: "Rental ERP ${{ github.ref_name }}"
           body_path: RELEASE_NOTES.md
           generate_release_notes: false
           files: |
-            build/app/outputs/flutter-apk/Rental_Manager_${{ github.ref_name }}_*.apk
+            build/app/outputs/flutter-apk/Rental_ERP_${{ github.ref_name }}_*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
