@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
 import 'database/app_database.dart';
+import 'database/daos/finance_dao.dart';
 
 /// Isolated, dynamic relative-date seeder for the built-in DEMO BUSINESS sandbox.
 /// All dates are computed relative to [DateTime.now()] at seed/reset time so
@@ -827,31 +828,98 @@ class DemoBusinessSeeder {
       await txn.insertRow('maintenance_logs', {'id': 2, 'itemId': 2, 'description': 'Cross-brace welding & anti-rust primer', 'cost': 920.0, 'logDate': isoAt(-7)});
       await txn.insertRow('maintenance_logs', {'id': 3, 'itemId': 1, 'description': 'End-cap hooping & termite treatment', 'cost': 480.0, 'logDate': thisMonthIso(2)});
 
-      // Expenses & Non-Operational Revenues (This Month, Last Month, Earlier This FY)
+      // Seed default Expense & Revenue Main/Sub-Categories + 2 custom user-created examples with custom icons
+      int nextCatId = 1;
+      int order = 0;
+      for (final group in FinanceDao.defaultExpenseTree) {
+        final parentId = nextCatId++;
+        await txn.insertRow('expense_categories', {
+          'id': parentId, 'type': 'Expense', 'name': group.name, 'parentId': null,
+          'iconKey': group.iconKey, 'isSystem': 1, 'sortOrder': order++,
+        });
+        int subOrder = 0;
+        for (final sub in group.subs) {
+          await txn.insertRow('expense_categories', {
+            'id': nextCatId++, 'type': 'Expense', 'name': sub, 'parentId': parentId,
+            'iconKey': group.iconKey, 'isSystem': 1, 'sortOrder': subOrder++,
+          });
+        }
+      }
+      final customExpParentId = nextCatId++;
+      await txn.insertRow('expense_categories', {
+        'id': customExpParentId, 'type': 'Expense', 'name': 'Site Cranes', 'parentId': null,
+        'iconKey': 'construction', 'isSystem': 0, 'sortOrder': order++,
+      });
+      await txn.insertRow('expense_categories', {
+        'id': nextCatId++, 'type': 'Expense', 'name': 'Operator Fee', 'parentId': customExpParentId,
+        'iconKey': 'engineering', 'isSystem': 0, 'sortOrder': 0,
+      });
+
+      order = 0;
+      for (final group in FinanceDao.defaultRevenueTree) {
+        final parentId = nextCatId++;
+        await txn.insertRow('expense_categories', {
+          'id': parentId, 'type': 'Revenue', 'name': group.name, 'parentId': null,
+          'iconKey': group.iconKey, 'isSystem': 1, 'sortOrder': order++,
+        });
+        int subOrder = 0;
+        for (final sub in group.subs) {
+          await txn.insertRow('expense_categories', {
+            'id': nextCatId++, 'type': 'Revenue', 'name': sub, 'parentId': parentId,
+            'iconKey': group.iconKey, 'isSystem': 1, 'sortOrder': subOrder++,
+          });
+        }
+      }
+      final customRevParentId = nextCatId++;
+      await txn.insertRow('expense_categories', {
+        'id': customRevParentId, 'type': 'Revenue', 'name': 'Equipment Training', 'parentId': null,
+        'iconKey': 'groups', 'isSystem': 0, 'sortOrder': order++,
+      });
+      await txn.insertRow('expense_categories', {
+        'id': nextCatId++, 'type': 'Revenue', 'name': 'Safety Workshop', 'parentId': customRevParentId,
+        'iconKey': 'safety_check', 'isSystem': 0, 'sortOrder': 0,
+      });
+
+      // Expenses, Non-Operational Revenues, Reimbursements & Transfers (This Month, Last Month, Earlier This FY)
+      // Covers: default Main+Sub, custom Main+Sub, blank optional Sub, reimbursement (undo), and Cash <-> Bank transfer
       final expenses = [
-        (1, thisMonthIso(4), 'Warehouse Rent', 12000.0, 'Bank', 'Sample Estate Management', 'Monthly yard & godown lease', 'Expense'),
-        (2, thisMonthIso(2), 'Repairs & Maintenance', 480.0, 'Cash', 'Demo Timber Workshop', 'Maintenance: Balli end-cap treatment', 'Expense'),
-        (3, thisMonthIso(1), 'Fuel & Transport', 1250.0, 'UPI', 'Sample Fuel Station', 'Tempo diesel & site delivery slip attached', 'Expense'),
-        (4, thisMonthIso(3), 'Retired Asset Sale', 3500.0, 'Bank', 'Sample Machinery Traders', 'Sold old electric vibrator motor', 'Revenue'),
-        (5, isoAt(-17), 'Repairs & Maintenance', 1850.0, 'UPI', 'Demo Service Center', 'Concrete Mixer drum bearing overhaul', 'Expense'),
-        (6, isoAt(-7), 'Repairs & Maintenance', 920.0, 'Cash', 'Sample Welding Shop', 'H-Frame scaffolding welding', 'Expense'),
-        (7, prevMonthIso(12), 'Payroll', 18000.0, 'Bank', 'Yard Staff (Demo Team)', 'Monthly yard helper wages', 'Expense'),
-        (8, prevMonthIso(15), 'Utilities', 1450.0, 'UPI', 'Sample Utility Provider', 'Yard electricity & water bill', 'Expense'),
-        (9, prevMonthIso(18), 'Scrap Material', 850.0, 'Cash', 'Demo Scrap Yard', 'Damaged steel pipe scrap sale', 'Revenue'),
-        (10, isoAt(-80), 'Office Supplies', 640.0, 'Cash', 'Sample Office Supplies', '57mm thermal paper rolls & challan pads', 'Expense'),
-        (11, isoAt(-78), 'Sub-leasing', 4000.0, 'Bank', 'Demo Logistics Partner', 'Temporary forklift parking sub-lease', 'Revenue'),
+        (1, thisMonthIso(4), 'Warehouse & Rent', 'Yard / Godown Rent', 12000.0, 'Bank', 'Sample Estate Management', 'Monthly yard & godown lease', 'Expense', 'bank', '', 0),
+        (2, thisMonthIso(2), 'Repairs & Maintenance', 'Painting / Coating', 480.0, 'Cash', 'Demo Timber Workshop', 'Maintenance: Balli end-cap treatment', 'Expense', 'cash', '', 0),
+        (3, thisMonthIso(1), 'Fuel & Transport', 'Diesel / Petrol', 1250.0, 'UPI', 'Sample Fuel Station', 'Tempo diesel & site delivery slip attached', 'Expense', 'bank', '', 0),
+        (4, thisMonthIso(3), 'Retired Asset Sale', 'Old Machinery', 3500.0, 'Bank', 'Sample Machinery Traders', 'Sold old electric vibrator motor', 'Revenue', 'bank', '', 0),
+        (5, isoAt(-17), 'Repairs & Maintenance', 'Spare Parts', 1850.0, 'UPI', 'Demo Service Center', 'Concrete Mixer drum bearing overhaul', 'Expense', 'bank', '', 0),
+        (6, isoAt(-7), 'Repairs & Maintenance', 'Welding & Fabrication', 920.0, 'Cash', 'Sample Welding Shop', 'H-Frame scaffolding welding', 'Expense', 'cash', '', 0),
+        (7, prevMonthIso(12), 'Staff & Payroll', 'Daily Wages', 18000.0, 'Bank', 'Yard Staff (Demo Team)', 'Monthly yard helper wages', 'Expense', 'bank', '', 0),
+        (8, prevMonthIso(15), 'Utilities', 'Electricity', 1450.0, 'UPI', 'Sample Utility Provider', 'Yard electricity & water bill', 'Expense', 'bank', '', 0),
+        (9, prevMonthIso(18), 'Scrap Material', 'Iron / Steel Scrap', 850.0, 'Cash', 'Demo Scrap Yard', 'Damaged steel pipe scrap sale', 'Revenue', 'cash', '', 0),
+        (10, isoAt(-80), 'Office & Admin', 'Stationery', 640.0, 'Cash', 'Sample Office Supplies', '57mm thermal paper rolls & challan pads', 'Expense', 'cash', '', 0),
+        (11, isoAt(-78), 'Sub-leasing', 'Yard Space', 4000.0, 'Bank', 'Demo Logistics Partner', 'Temporary forklift parking sub-lease', 'Revenue', 'bank', '', 0),
+        // Custom user-created Main + Sub-Category (Expense)
+        (12, thisMonthIso(5), 'Site Cranes', 'Operator Fee', 2400.0, 'Bank', 'Sample Crane Services', 'Tower lift night-shift operator charge', 'Expense', 'bank', '', 0),
+        // Custom user-created Main + Sub-Category (Revenue)
+        (13, thisMonthIso(6), 'Equipment Training', 'Safety Workshop', 1800.0, 'UPI', 'Beta Sample Civil Co.', 'On-site scaffolding safety briefing', 'Revenue', 'bank', '', 0),
+        // Optional blank Sub-Category example
+        (14, thisMonthIso(2), 'Other Expense', '', 350.0, 'Cash', 'Local Tea & Snacks', 'Crew refreshments (no sub-category)', 'Expense', 'cash', '', 0),
+        // Expense Reimbursement (reduces operating expense, never inflates revenue)
+        (15, thisMonthIso(0), 'Fuel & Transport', 'Toll & Parking', 320.0, 'UPI', 'Alpha Demo Builders', 'Toll refund from customer site delivery', 'Expense', 'bank', '', 1),
+        // Cash -> Bank Transfer (excluded from P&L)
+        (16, thisMonthIso(1), 'Cash → Bank', '', 5000.0, 'Transfer', '', 'Daily cash counter deposit to bank', 'Transfer', 'cash', 'bank', 0),
       ];
       for (final e in expenses) {
         await txn.insertRow('expenses', {
           'id': e.$1,
           'date': e.$2,
           'category': e.$3,
-          'amount': e.$4,
-          'paymentMethod': e.$5,
-          'vendor': e.$6,
+          'subcategory': e.$4,
+          'amount': e.$5,
+          'paymentMethod': e.$6,
+          'vendor': e.$7,
           'receiptPath': '',
-          'notes': e.$7,
-          'type': e.$8,
+          'notes': e.$8,
+          'type': e.$9,
+          'accountType': e.$10,
+          'toAccountType': e.$11,
+          'isReimbursement': e.$12,
         });
       }
 

@@ -224,12 +224,15 @@ void main() {
         ],
       );
 
+      SharedPreferences.setMockInitialValues({});
+      final expandSettings = AppSettingsNotifier();
+      await tester.runAsync(() => expandSettings.setExpandOrderCardBreakdown(true));
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
-            notifier: appSettingsNotifier,
+            notifier: expandSettings,
             child: Scaffold(
               body: ListView(
                 children: [
@@ -608,12 +611,15 @@ void main() {
         'itemsSummary': 'Tower Crane|1|1500.0|4500.0|18.0|810.0||0|2|11|0||day',
       };
 
+      SharedPreferences.setMockInitialValues({});
+      final expandSettings = AppSettingsNotifier();
+      await tester.runAsync(() => expandSettings.setExpandOrderCardBreakdown(true));
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
-            notifier: appSettingsNotifier,
+            notifier: expandSettings,
             child: Scaffold(
               body: ListView(
                 children: [
@@ -735,10 +741,10 @@ void main() {
       expect(find.text('Total Billed:'), findsOneWidget);
     });
 
-    testWidgets('SettingsScreen displays Tap-to-Expand Card Breakdown enabled by default and allows toggling', (WidgetTester tester) async {
+    testWidgets('SettingsScreen displays Tap-to-Expand Card Breakdown disabled by default and allows toggling', (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final customSettings = AppSettingsNotifier();
-      expect(customSettings.expandOrderCardBreakdown, isTrue);
+      expect(customSettings.expandOrderCardBreakdown, isFalse);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -754,15 +760,15 @@ void main() {
 
       final toggleFinder = find.widgetWithText(SwitchListTile, 'Tap-to-Expand Card Breakdown');
       expect(toggleFinder, findsOneWidget);
-      expect(tester.widget<SwitchListTile>(toggleFinder).value, isTrue);
+      expect(tester.widget<SwitchListTile>(toggleFinder).value, isFalse);
 
       await tester.runAsync(() async {
         await tester.tap(toggleFinder);
       });
       await tester.pumpAndSettle();
 
-      expect(customSettings.expandOrderCardBreakdown, isFalse);
-      expect(tester.widget<SwitchListTile>(toggleFinder).value, isFalse);
+      expect(customSettings.expandOrderCardBreakdown, isTrue);
+      expect(tester.widget<SwitchListTile>(toggleFinder).value, isTrue);
     });
 
     testWidgets('AppUI.showUpdateAvailableDialog renders Markdown release notes cleanly', (WidgetTester tester) async {
@@ -1616,12 +1622,15 @@ void main() {
         },
       ];
 
+      SharedPreferences.setMockInitialValues({});
+      final expandSettings = AppSettingsNotifier();
+      await tester.runAsync(() => expandSettings.setExpandOrderCardBreakdown(true));
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
-            notifier: appSettingsNotifier,
+            notifier: expandSettings,
             child: PaymentHistoryScreen(ledgerType: 'Customer Ledger (A/R)', debugTestRows: arRows),
           ),
         ),
@@ -1710,7 +1719,7 @@ void main() {
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
           home: AppProvider(
-            notifier: appSettingsNotifier,
+            notifier: expandSettings,
             child: PaymentHistoryScreen(key: const ValueKey('ap_bulk_test'), ledgerType: 'Vendor Ledger (A/P)', debugTestRows: apRows),
           ),
         ),
@@ -2116,9 +2125,11 @@ void main() {
       await tester.pumpAndSettle();
 
       // A/P Pending PO 3-dot keeps 'View Ledger'
-      await tester.tap(find.byIcon(Icons.more_vert).at(3));
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
       await tester.pumpAndSettle();
-      expect(find.text('View Ledger'), findsNWidgets(3));
+      await tester.tap(find.byIcon(Icons.more_vert).last);
+      await tester.pumpAndSettle();
+      expect(find.text('View Ledger'), findsNWidgets(2));
     });
 
     test('v54 Cash/Bank opening balances, transfers, reimbursements & P&L invariant', () async {
@@ -2611,6 +2622,221 @@ void main() {
         expect((pnl['net'] as double), closeTo(1000.0 - 300.0 + 100.0, 0.01));
       } finally {
         await DatabaseHelper.closeDatabase();
+      }
+    });
+
+    test('computeDashboardAnalytics handles empty, negative, transfer, reimbursement, CN/DN, and buckets', () {
+      // 1. Empty business baseline
+      final empty = DatabaseHelper.computeDashboardAnalytics(
+        rentalRows: const [],
+        receivedActivePOs: const [],
+        vendorRentalRows: const [],
+        nonPoExpenses: const [],
+        issuedNotes: const [],
+        now: DateTime(2026, 12, 25),
+      );
+      expect(empty['pendingCollections'], 0.0);
+      expect(empty['openArCount'], 0);
+      expect(empty['refundDueTotal'], 0.0);
+      expect(empty['pendingPayables'], 0.0);
+      expect(empty['openPoCount'], 0);
+      expect(empty['overpaidPoTotal'], 0.0);
+      final emptyMonth = (empty['periods'] as Map)['month'] as Map<String, dynamic>;
+      expect(emptyMonth['netProfit'], 0.0);
+      expect(emptyMonth['deltaPercent'], isNull); // No division-by-zero / NaN / Infinity
+      expect((emptyMonth['buckets'] as List).length, 4);
+
+      // 2. Active data reconciling Net Profit, buckets, Transfer exclusion, reimbursement & CN/DN
+      final data = DatabaseHelper.computeDashboardAnalytics(
+        rentalRows: [
+          // Rental returned in W2 of Dec 2026: 10 qty * 100/day * 2 days = 2000 (excl tax)
+          {
+            'id': 1, 'orderId': 1, 'itemId': 1, 'itemName': 'Mixer',
+            'contractor': 'Alpha Co', 'orderType': 'rental', 'orderOrderType': 'rental',
+            'qty': 10, 'rentalRate': 100.0, 'billingUnit': 'day',
+            'checkoutDate': '2026-12-08', 'returnDate': '2026-12-10',
+            'returned': 1, 'isCancelled': 0, 'isSettled': 0,
+            'advanceDeposit': 500.0, 'paidAmount': 500.0, 'discount': 0.0, 'roundOff': 0.0,
+            'badDebt': 0.0, 'penaltyFee': 0.0, 'taxRate': 0.0, 'taxAmount': 0.0,
+          },
+          // Delivered direct sale in W4 of Dec 2026: 1 qty * 800 = 800, overpaid by 200 (refund due!)
+          {
+            'id': 2, 'orderId': 2, 'itemId': 2, 'itemName': 'Plank',
+            'contractor': 'Beta Co', 'orderType': 'sale', 'orderOrderType': 'sale',
+            'qty': 1, 'rentalRate': 800.0, 'billingUnit': 'day',
+            'checkoutDate': '2026-12-23', 'returnDate': '2026-12-23',
+            'returned': 1, 'isCancelled': 0, 'isSettled': 0,
+            'advanceDeposit': 1000.0, 'paidAmount': 1000.0, 'discount': 0.0, 'roundOff': 0.0,
+            'badDebt': 0.0, 'penaltyFee': 0.0, 'taxRate': 0.0, 'taxAmount': 0.0,
+          },
+          // Prior month rental (Nov 2026): 1000 base so deltaPercent compares cleanly
+          {
+            'id': 3, 'orderId': 3, 'itemId': 1, 'itemName': 'Mixer',
+            'contractor': 'Alpha Co', 'orderType': 'rental', 'orderOrderType': 'rental',
+            'qty': 1, 'rentalRate': 1000.0, 'billingUnit': 'day',
+            'checkoutDate': '2026-11-10', 'returnDate': '2026-11-11',
+            'returned': 1, 'isCancelled': 0, 'isSettled': 1,
+            'advanceDeposit': 1000.0, 'paidAmount': 1000.0, 'discount': 0.0, 'roundOff': 0.0,
+            'badDebt': 0.0, 'penaltyFee': 0.0, 'taxRate': 0.0, 'taxAmount': 0.0,
+          },
+        ],
+        receivedActivePOs: [
+          {'id': 10, 'subtotal': 600.0, 'grandTotal': 600.0, 'amountPaid': 200.0, 'isReceived': 1, 'isCancelled': 0},
+          {'id': 11, 'subtotal': 300.0, 'grandTotal': 300.0, 'amountPaid': 450.0, 'isReceived': 1, 'isCancelled': 0},
+        ],
+        vendorRentalRows: const [],
+        nonPoExpenses: [
+          {'date': '2026-12-10', 'amount': 500.0, 'type': 'Expense', 'isReimbursement': 0},
+          {'date': '2026-12-10', 'amount': 100.0, 'type': 'Expense', 'isReimbursement': 1}, // reduces exp to 400
+          {'date': '2026-12-10', 'amount': 9999.0, 'type': 'Transfer', 'isReimbursement': 0}, // excluded!
+        ],
+        issuedNotes: [
+          {'issueDate': '2026-12-15', 'side': 'AR', 'affectsTax': 1, 'subtotal': 200.0, 'grandTotal': 236.0},
+          {'issueDate': '2026-12-20', 'side': 'AP', 'affectsTax': 0, 'subtotal': 50.0, 'grandTotal': 50.0},
+        ],
+        now: DateTime(2026, 12, 25),
+      );
+
+      expect(data['openArCount'], 1);
+      expect(data['pendingCollections'], closeTo(1500.0, 0.01));
+      expect(data['refundDueTotal'], closeTo(200.0, 0.01));
+      expect(data['openPoCount'], 1);
+      expect(data['pendingPayables'], closeTo(400.0, 0.01));
+      expect(data['overpaidPoTotal'], closeTo(150.0, 0.01));
+
+      final periods = data['periods'] as Map<String, dynamic>;
+      final month = periods['month'] as Map<String, dynamic>;
+      // Rental (2000) + Sale (800) + DN (50) - CN (200) - NetExp (400) = 2250
+      expect(month['netProfit'], closeTo(2250.0, 0.01));
+      expect(month['prevNetProfit'], closeTo(1000.0, 0.01));
+      expect(month['deltaPercent'], closeTo(125.0, 0.01));
+
+      final mBuckets = (month['buckets'] as List).cast<Map<String, dynamic>>();
+      expect(mBuckets[1]['label'], 'W2');
+      expect(mBuckets[1]['rentals'], closeTo(2000.0, 0.01));
+      expect(mBuckets[1]['expenses'], closeTo(400.0, 0.01));
+      expect(mBuckets[3]['label'], 'W4');
+      expect(mBuckets[3]['sales'], closeTo(800.0, 0.01));
+
+      final week = periods['week'] as Map<String, dynamic>;
+      expect((week['buckets'] as List).length, 7);
+      final quarter = periods['quarter'] as Map<String, dynamic>;
+      final qBuckets = (quarter['buckets'] as List).cast<Map<String, dynamic>>();
+      expect(qBuckets.map((b) => b['label']).toList(), ['Oct', 'Nov', 'Dec']);
+    });
+
+    test('All 10 region tax schemas resolve labels, reg labels, and inclusive/exclusive math cleanly', () {
+      const cases = <({String cc, String type, double rate, String expectedReg, String expectedLabel})>[
+        (cc: 'IN', type: 'gst', rate: 18.0, expectedReg: 'GSTIN', expectedLabel: 'GST'),
+        (cc: 'US', type: 'sales', rate: 8.5, expectedReg: 'Sales Tax ID / EIN', expectedLabel: 'Sales Tax'),
+        (cc: 'GB', type: 'vat', rate: 20.0, expectedReg: 'VAT No.', expectedLabel: 'VAT'),
+        (cc: 'EU', type: 'vat', rate: 19.0, expectedReg: 'VAT No.', expectedLabel: 'VAT'),
+        (cc: 'AE', type: 'vat', rate: 5.0, expectedReg: 'TRN', expectedLabel: 'VAT'),
+        (cc: 'AU', type: 'gst', rate: 10.0, expectedReg: 'ABN', expectedLabel: 'GST'),
+        (cc: 'CA', type: 'gst', rate: 13.0, expectedReg: 'GST/HST No.', expectedLabel: 'GST'),
+        (cc: 'JP', type: 'consumption', rate: 10.0, expectedReg: 'Invoice Reg. No.', expectedLabel: 'Consumption Tax'),
+        (cc: 'CN', type: 'vat', rate: 13.0, expectedReg: 'VAT No.', expectedLabel: 'VAT'),
+        (cc: 'OTHER', type: 'none', rate: 0.0, expectedReg: 'Tax Reg. No.', expectedLabel: 'Tax'),
+      ];
+
+      for (final c in cases) {
+        final excl = DatabaseHelper.buildTaxSettings(c.type, 'exclusive', c.rate, 'REG123', countryCode: c.cc);
+        expect(excl['type'], c.type);
+        expect(excl['label'], c.expectedLabel);
+        expect(excl['regLabel'], c.expectedReg);
+        expect(DatabaseHelper.taxRegLabel(c.type, countryCode: c.cc), c.expectedReg);
+
+        final bdExcl = DatabaseHelper.taxBreakdown(1000.0, excl);
+        final expectedTax = c.type == 'none' ? 0.0 : 1000.0 * (c.rate / 100.0);
+        expect(bdExcl['taxableBase'], closeTo(1000.0, 0.01));
+        expect(bdExcl['taxAmount'], closeTo(expectedTax, 0.01));
+        expect(bdExcl['grandTotal'], closeTo(1000.0 + expectedTax, 0.01));
+
+        final incl = DatabaseHelper.buildTaxSettings(c.type, 'inclusive', c.rate, 'REG123', countryCode: c.cc);
+        final bdIncl = DatabaseHelper.taxBreakdown(1000.0, incl);
+        expect(bdIncl['grandTotal'], closeTo(1000.0, 0.01));
+        expect(bdIncl['taxableBase']! + bdIncl['taxAmount']!, closeTo(1000.0, 0.01));
+      }
+    });
+
+    test('v56 Expense & Revenue Main/Sub-Categories seed, persist icons, rename/delete safely, and keep P&L invariant', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      try {
+        // Insert a legacy expense BEFORE seeding to ensure legacy categories are preserved
+        final legacyId = await db.financeDao.insertExpenseRevenue(
+          '2026-12-20',
+          'Expense',
+          'Legacy Custom Fee',
+          500.0,
+          'Cash',
+          'Vendor X',
+          'Old row',
+        );
+        expect(legacyId, greaterThan(0));
+
+        // Seed defaults + reconcile legacy
+        final expTree = await db.financeDao.getExpenseCategoryTree(type: 'Expense');
+        final revTree = await db.financeDao.getExpenseCategoryTree(type: 'Revenue');
+        expect(expTree.length, 9); // 8 defaults + 1 preserved legacy custom
+        expect(revTree.length, 6);
+        expect(expTree.any((m) => m['name'] == 'Legacy Custom Fee'), isTrue);
+        expect(expTree.every((m) => ((m['iconKey'] as String?) ?? '').isNotEmpty), isTrue);
+
+        // Create custom main + sub-category with custom iconKey
+        final mainId = await db.financeDao.upsertExpenseCategory(
+          type: 'Expense',
+          name: 'Site Cranes',
+          iconKey: 'construction',
+        );
+        final subId = await db.financeDao.upsertExpenseCategory(
+          type: 'Expense',
+          name: 'Operator Fee',
+          parentId: mainId,
+          iconKey: 'engineering',
+        );
+
+        final expId = await db.financeDao.insertExpenseRevenue(
+          '2026-12-25',
+          'Expense',
+          'Site Cranes',
+          1200.0,
+          'Bank',
+          'Crane Co',
+          'Night shift',
+          subcategory: 'Operator Fee',
+        );
+
+        // Search matches subcategory
+        final found = await db.financeDao.getExpenses(search: 'Operator Fee');
+        expect(found.single['id'], expId);
+        expect(found.single['subcategory'], 'Operator Fee');
+
+        // Rename main + sub cascades safely to expenses
+        await db.financeDao.upsertExpenseCategory(
+          id: mainId,
+          type: 'Expense',
+          name: 'Heavy Cranes',
+          iconKey: 'construction',
+        );
+        await db.financeDao.upsertExpenseCategory(
+          id: subId,
+          type: 'Expense',
+          name: 'Crane Operator',
+          parentId: mainId,
+          iconKey: 'engineering',
+        );
+        final afterRename = await db.financeDao.getExpenses(search: 'Crane Operator');
+        expect(afterRename.single['category'], 'Heavy Cranes');
+        expect(afterRename.single['subcategory'], 'Crane Operator');
+
+        // Delete main reassigns existing entries safely to 'Other Expense'
+        await db.financeDao.deleteExpenseCategory(mainId);
+        final afterDelete = await db.financeDao.getExpenses();
+        final reassigned = afterDelete.firstWhere((r) => r['id'] == expId);
+        expect(reassigned['category'], 'Other Expense');
+        expect((reassigned['amount'] as num).toDouble(), closeTo(1200.0, 0.01));
+      } finally {
+        await db.close();
       }
     });
   });

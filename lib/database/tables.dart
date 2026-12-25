@@ -299,6 +299,8 @@ class Expenses extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get date => text()();
   TextColumn get category => text()();
+  TextColumn get subcategory =>
+      text().nullable().withDefault(const Constant(''))();
   RealColumn get amount => real()();
   TextColumn get paymentMethod => text().named('paymentMethod').nullable()();
   TextColumn get vendor => text().nullable()();
@@ -510,4 +512,21 @@ class CreditDebitNoteItems extends Table {
   TextColumn get taxCode =>
       text().named('taxCode').nullable().withDefault(const Constant(''))();
   RealColumn get lineTotal => real().named('lineTotal').withDefault(const Constant(0.0))();
+}
+
+/// Hierarchical categories & sub-categories for Expenses & Revenues (with string icon keys).
+class ExpenseCategories extends Table {
+  @override
+  String get tableName => 'expense_categories';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get type => text()(); // 'Expense' | 'Revenue'
+  TextColumn get name => text()();
+  IntColumn get parentId => integer().named('parentId').nullable()();
+  TextColumn get iconKey =>
+      text().named('iconKey').withDefault(const Constant('category'))();
+  IntColumn get isSystem =>
+      integer().named('isSystem').withDefault(const Constant(0))();
+  IntColumn get sortOrder =>
+      integer().named('sortOrder').withDefault(const Constant(0))();
 }

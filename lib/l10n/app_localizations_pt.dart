@@ -42,7 +42,7 @@ class AppLocalizationsPt extends AppLocalizations {
   String get drawerPosAndBills => 'Pedidos e Contas';
 
   @override
-  String get drawerLedgers => 'Razões';
+  String get drawerLedgers => 'Razões (A/R ↔ A/P)';
 
   @override
   String get drawerCreditDebitNotes => 'Notas de crédito/débito';

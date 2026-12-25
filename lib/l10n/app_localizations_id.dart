@@ -42,7 +42,7 @@ class AppLocalizationsId extends AppLocalizations {
   String get drawerPosAndBills => 'PO & Tagihan';
 
   @override
-  String get drawerLedgers => 'Buku Besar';
+  String get drawerLedgers => 'Buku Besar (A/R ↔ A/P)';
 
   @override
   String get drawerCreditDebitNotes => 'Nota Kredit & Debit';

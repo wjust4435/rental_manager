@@ -14,6 +14,8 @@ mixin _$FinanceDaoMixin on DatabaseAccessor<AppDatabase> {
       attachedDatabase.purchaseOrderItems;
   $CustomersTable get customers => attachedDatabase.customers;
   $ExpensesTable get expenses => attachedDatabase.expenses;
+  $ExpenseCategoriesTable get expenseCategories =>
+      attachedDatabase.expenseCategories;
   $AttachmentsTable get attachments => attachedDatabase.attachments;
   $SequencesTable get sequences => attachedDatabase.sequences;
   $BusinessInfosTable get businessInfos => attachedDatabase.businessInfos;
@@ -48,6 +50,9 @@ class FinanceDaoManager {
       $$CustomersTableTableManager(_db.attachedDatabase, _db.customers);
   $$ExpensesTableTableManager get expenses =>
       $$ExpensesTableTableManager(_db.attachedDatabase, _db.expenses);
+  $$ExpenseCategoriesTableTableManager get expenseCategories =>
+      $$ExpenseCategoriesTableTableManager(
+          _db.attachedDatabase, _db.expenseCategories);
   $$AttachmentsTableTableManager get attachments =>
       $$AttachmentsTableTableManager(_db.attachedDatabase, _db.attachments);
   $$SequencesTableTableManager get sequences =>

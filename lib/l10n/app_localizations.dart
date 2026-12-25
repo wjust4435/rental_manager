@@ -175,7 +175,7 @@ abstract class AppLocalizations {
   /// No description provided for @drawerLedgers.
   ///
   /// In en, this message translates to:
-  /// **'Ledgers'**
+  /// **'Ledgers (A/R ↔ A/P)'**
   String get drawerLedgers;
 
   /// No description provided for @drawerCreditDebitNotes.

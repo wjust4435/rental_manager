@@ -392,6 +392,33 @@ class DatabaseHelper {
     return db.financeDao.getExpenseCategories(type: type);
   }
 
+  static Future<List<Map<String, dynamic>>> getExpenseCategoryTree({String? type}) async {
+    final db = await getDatabase();
+    return db.financeDao.getExpenseCategoryTree(type: type);
+  }
+
+  static Future<int> upsertExpenseCategory({
+    int? id,
+    required String type,
+    required String name,
+    int? parentId,
+    required String iconKey,
+  }) async {
+    final db = await getDatabase();
+    return db.financeDao.upsertExpenseCategory(
+      id: id,
+      type: type,
+      name: name,
+      parentId: parentId,
+      iconKey: iconKey,
+    );
+  }
+
+  static Future<void> deleteExpenseCategory(int id, {String? reassignToName}) async {
+    final db = await getDatabase();
+    return db.financeDao.deleteExpenseCategory(id, reassignToName: reassignToName);
+  }
+
   static Future<int> renameExpenseCategory(
     String type,
     String oldCategory,
@@ -425,6 +452,7 @@ class DatabaseHelper {
     String method,
     String vendor,
     String notes, {
+    String subcategory = '',
     String accountType = '',
     String toAccountType = '',
     int isReimbursement = 0,
@@ -438,6 +466,7 @@ class DatabaseHelper {
       method,
       vendor,
       notes,
+      subcategory: subcategory,
       accountType: accountType,
       toAccountType: toAccountType,
       isReimbursement: isReimbursement,
@@ -453,6 +482,7 @@ class DatabaseHelper {
     String method,
     String vendor,
     String notes, {
+    String subcategory = '',
     String accountType = '',
     String toAccountType = '',
     int isReimbursement = 0,
@@ -467,6 +497,7 @@ class DatabaseHelper {
       method,
       vendor,
       notes,
+      subcategory: subcategory,
       accountType: accountType,
       toAccountType: toAccountType,
       isReimbursement: isReimbursement,
@@ -901,6 +932,330 @@ class DatabaseHelper {
       'pendingPayables': pendingPayables,
       'topCustomers': topList.take(5).toList(),
     };
+  }
+
+  /// Pure CPA-aligned dashboard analytics calculator covering Week, Month, and Quarter
+  /// in a single pass so UI period toggles are instant and unit-testable without SQLite.
+  static Map<String, dynamic> computeDashboardAnalytics({
+    required List<Map<String, dynamic>> rentalRows,
+    required List<Map<String, dynamic>> receivedActivePOs,
+    required List<Map<String, dynamic>> vendorRentalRows,
+    required List<Map<String, dynamic>> nonPoExpenses,
+    required List<Map<String, dynamic>> issuedNotes,
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final today = DateTime(ref.year, ref.month, ref.day);
+
+    // 1. A/R, A/P, active customers & top customers
+    final allGroups = groupRentalsByInvoice(rentalRows);
+    double pendingCollections = 0.0;
+    double refundDueTotal = 0.0;
+    int openArCount = 0;
+    final activeCustKeys = <String>{};
+    final custStats = <String, ({int invoices, double revenue})>{};
+
+    final activeGroups = <RentalGroup>[];
+    for (final g in allGroups) {
+      if ((g.isFullyReturned || g.isCancelled) && !g.isSettled) {
+        if (!g.isCancelled && g.balance > 0.01) {
+          pendingCollections += g.balance;
+          openArCount++;
+        } else if (g.balance < -0.01) {
+          refundDueTotal += -g.balance;
+        }
+      }
+      if (!g.isCancelled) {
+        activeGroups.add(g);
+        if (!g.isFullyReturned) {
+          final key = g.customerId != null
+              ? 'id:${g.customerId}'
+              : 'n:${g.contractor.trim().toLowerCase()}';
+          if (key != 'n:') activeCustKeys.add(key);
+        }
+        final name = g.contractor.trim();
+        if (name.isNotEmpty && (!g.isSale || g.isFullyReturned)) {
+          final prev = custStats[name] ?? (invoices: 0, revenue: 0.0);
+          custStats[name] = (
+            invoices: prev.invoices + 1,
+            revenue: prev.revenue + g.calculateTotalCost(),
+          );
+        }
+      }
+    }
+
+    final topList = custStats.entries
+        .map((e) => {'name': e.key, 'invoices': e.value.invoices, 'revenue': e.value.revenue})
+        .toList()
+      ..sort((a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
+
+    double pendingPayables = 0.0;
+    double overpaidPoTotal = 0.0;
+    int openPoCount = 0;
+    for (final po in receivedActivePOs) {
+      final bal = poBalance(po);
+      if (bal > 0.01) {
+        pendingPayables += bal;
+        openPoCount++;
+      } else if (bal < -0.01) {
+        overpaidPoTotal += -bal;
+      }
+    }
+
+    // 2. Period window helper matching Financial Reports -> P&L accrual rules
+    const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    DateTime? pureDate(dynamic raw) {
+      final d = dbSafeParseDate(raw);
+      return d == null ? null : DateTime(d.year, d.month, d.day);
+    }
+
+    Map<String, dynamic> buildPeriod({
+      required DateTime curStart,
+      required DateTime curEnd,
+      required DateTime prevStart,
+      required DateTime prevEnd,
+      required List<String> labels,
+      required int Function(DateTime d) bucketIndexOf,
+    }) {
+      bool inRange(DateTime d, DateTime s, DateTime e) => !d.isBefore(s) && !d.isAfter(e);
+
+      final buckets = List.generate(
+        labels.length,
+        (i) => {'label': labels[i], 'rentals': 0.0, 'sales': 0.0, 'expenses': 0.0},
+      );
+
+      double cRental = 0.0, cSales = 0.0, cPen = 0.0, cOther = 0.0, cDisc = 0.0, cBd = 0.0, cRo = 0.0, cExp = 0.0, cVrent = 0.0, cCn = 0.0, cDn = 0.0;
+      double pRental = 0.0, pSales = 0.0, pPen = 0.0, pOther = 0.0, pDisc = 0.0, pBd = 0.0, pRo = 0.0, pExp = 0.0, pVrent = 0.0, pCn = 0.0, pDn = 0.0;
+
+      for (final g in activeGroups) {
+        if (g.isSale && !g.isFullyReturned) continue;
+        final d = pureDate(_groupAccrualDate(g));
+        if (d == null) continue;
+        final isCur = inRange(d, curStart, curEnd);
+        final isPrev = !isCur && inRange(d, prevStart, prevEnd);
+        if (!isCur && !isPrev) continue;
+
+        final fin = g.calculateFinancialBreakdown();
+        final base = (fin['rentalBase'] as num?)?.toDouble() ?? 0.0;
+        final pen = (fin['penaltyBase'] as num?)?.toDouble() ?? 0.0;
+        if (isCur) {
+          if (g.isSale) {
+            cSales += base;
+          } else {
+            cRental += base;
+          }
+          cPen += pen;
+          cDisc += g.discount;
+          cBd += g.badDebt;
+          cRo += g.roundOff;
+          final idx = bucketIndexOf(d);
+          if (idx >= 0 && idx < buckets.length) {
+            if (g.isSale) {
+              buckets[idx]['sales'] = (buckets[idx]['sales'] as double) + base;
+            } else {
+              buckets[idx]['rentals'] = (buckets[idx]['rentals'] as double) + base;
+            }
+          }
+        } else {
+          if (g.isSale) {
+            pSales += base;
+          } else {
+            pRental += base;
+          }
+          pPen += pen;
+          pDisc += g.discount;
+          pBd += g.badDebt;
+          pRo += g.roundOff;
+        }
+      }
+
+      for (final po in vendorRentalRows) {
+        final recStr = (po['receivedDate'] as String? ?? '').trim();
+        final d = pureDate(recStr.isNotEmpty ? recStr : po['orderDate']);
+        if (d == null) continue;
+        final isCur = inRange(d, curStart, curEnd);
+        final isPrev = !isCur && inRange(d, prevStart, prevEnd);
+        if (!isCur && !isPrev) continue;
+
+        final eff = effectivePOFinancials(po);
+        final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
+        final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+        final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
+        final amt = ((eff.subtotal + penalty - poDisc) - poRo).clamp(0.0, double.infinity);
+        if (isCur) {
+          cVrent += amt;
+          final idx = bucketIndexOf(d);
+          if (idx >= 0 && idx < buckets.length) {
+            buckets[idx]['expenses'] = (buckets[idx]['expenses'] as double) + amt;
+          }
+        } else {
+          pVrent += amt;
+        }
+      }
+
+      for (final e in nonPoExpenses) {
+        final d = pureDate(e['date']);
+        if (d == null) continue;
+        final type = (e['type'] as String? ?? 'Expense');
+        if (type == 'Transfer') continue;
+        final isCur = inRange(d, curStart, curEnd);
+        final isPrev = !isCur && inRange(d, prevStart, prevEnd);
+        if (!isCur && !isPrev) continue;
+
+        final amt = (e['amount'] as num?)?.toDouble() ?? 0.0;
+        final isReimb = (e['isReimbursement'] as int? ?? 0) == 1;
+        if (isCur) {
+          if (type == 'Revenue') {
+            cOther += amt;
+          } else if (isReimb) {
+            cExp -= amt;
+            final idx = bucketIndexOf(d);
+            if (idx >= 0 && idx < buckets.length) {
+              buckets[idx]['expenses'] = (buckets[idx]['expenses'] as double) - amt;
+            }
+          } else {
+            cExp += amt;
+            final idx = bucketIndexOf(d);
+            if (idx >= 0 && idx < buckets.length) {
+              buckets[idx]['expenses'] = (buckets[idx]['expenses'] as double) + amt;
+            }
+          }
+        } else {
+          if (type == 'Revenue') {
+            pOther += amt;
+          } else if (isReimb) {
+            pExp -= amt;
+          } else {
+            pExp += amt;
+          }
+        }
+      }
+
+      for (final n in issuedNotes) {
+        final d = pureDate(n['issueDate']);
+        if (d == null) continue;
+        final isCur = inRange(d, curStart, curEnd);
+        final isPrev = !isCur && inRange(d, prevStart, prevEnd);
+        if (!isCur && !isPrev) continue;
+
+        final affectsTax = (n['affectsTax'] as int? ?? 1) == 1;
+        final amt = affectsTax
+            ? ((n['subtotal'] as num?)?.toDouble() ?? 0.0)
+            : ((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
+        if (isCur) {
+          if (n['side'] == 'AP') {
+            cDn += amt;
+          } else {
+            cCn += amt;
+          }
+        } else {
+          if (n['side'] == 'AP') {
+            pDn += amt;
+          } else {
+            pCn += amt;
+          }
+        }
+      }
+
+      for (final b in buckets) {
+        if ((b['expenses'] as double) < 0) b['expenses'] = 0.0;
+      }
+
+      final netProfit = (cRental + cSales + cPen + cOther + cRo + cDn) - cDisc - cCn - cExp - cVrent - cBd;
+      final prevNetProfit = (pRental + pSales + pPen + pOther + pRo + pDn) - pDisc - pCn - pExp - pVrent - pBd;
+      final double? deltaPercent = prevNetProfit.abs() < 0.01
+          ? null
+          : ((netProfit - prevNetProfit) / prevNetProfit.abs()) * 100.0;
+
+      return {
+        'netProfit': netProfit,
+        'prevNetProfit': prevNetProfit,
+        'deltaPercent': deltaPercent,
+        'totalRentals': cRental,
+        'totalSales': cSales,
+        'totalExpenses': (cExp + cVrent).clamp(0.0, double.infinity),
+        'buckets': buckets,
+      };
+    }
+
+    // Week: last 7 calendar days ending today
+    final weekStart = today.subtract(const Duration(days: 6));
+    final prevWeekEnd = weekStart.subtract(const Duration(days: 1));
+    final prevWeekStart = prevWeekEnd.subtract(const Duration(days: 6));
+    final weekLabels = List.generate(7, (i) => weekdayNames[weekStart.add(Duration(days: i)).weekday - 1]);
+    final weekData = buildPeriod(
+      curStart: weekStart,
+      curEnd: today,
+      prevStart: prevWeekStart,
+      prevEnd: prevWeekEnd,
+      labels: weekLabels,
+      bucketIndexOf: (d) => d.difference(weekStart).inDays,
+    );
+
+    // Month: current calendar month (W1: 1-7, W2: 8-14, W3: 15-21, W4: 22-end)
+    final monthStart = DateTime(today.year, today.month, 1);
+    final monthEnd = DateTime(today.year, today.month + 1, 0);
+    final prevMonthStart = DateTime(today.year, today.month - 1, 1);
+    final prevMonthEnd = DateTime(today.year, today.month, 0);
+    final monthData = buildPeriod(
+      curStart: monthStart,
+      curEnd: monthEnd,
+      prevStart: prevMonthStart,
+      prevEnd: prevMonthEnd,
+      labels: const ['W1', 'W2', 'W3', 'W4'],
+      bucketIndexOf: (d) => d.day <= 7 ? 0 : (d.day <= 14 ? 1 : (d.day <= 21 ? 2 : 3)),
+    );
+
+    // Quarter: current calendar quarter (3 actual months)
+    final qStartMonth = ((today.month - 1) ~/ 3) * 3 + 1;
+    final qStart = DateTime(today.year, qStartMonth, 1);
+    final qEnd = DateTime(today.year, qStartMonth + 3, 0);
+    final prevQStart = DateTime(today.year, qStartMonth - 3, 1);
+    final prevQEnd = DateTime(today.year, qStartMonth, 0);
+    final qLabels = List.generate(3, (i) => monthNames[DateTime(today.year, qStartMonth + i, 1).month - 1]);
+    final quarterData = buildPeriod(
+      curStart: qStart,
+      curEnd: qEnd,
+      prevStart: prevQStart,
+      prevEnd: prevQEnd,
+      labels: qLabels,
+      bucketIndexOf: (d) => (d.year - qStart.year) * 12 + (d.month - qStart.month),
+    );
+
+    return {
+      'pendingCollections': pendingCollections,
+      'openArCount': openArCount,
+      'refundDueTotal': refundDueTotal,
+      'pendingPayables': pendingPayables,
+      'openPoCount': openPoCount,
+      'overpaidPoTotal': overpaidPoTotal,
+      'activeCustomers': activeCustKeys.length,
+      'topCustomers': topList.take(5).toList(),
+      'periods': {
+        'week': weekData,
+        'month': monthData,
+        'quarter': quarterData,
+      },
+    };
+  }
+
+  static Future<Map<String, dynamic>> getDashboardAnalytics({DateTime? now}) async {
+    final db = await getDatabase();
+    final rentalRows = await db.ordersDao.getFilteredLedgerRawLines();
+    final receivedActivePOs = await db.reportsDao.getReceivedActivePurchaseOrders();
+    final vendorRentalRows = await db.reportsDao.getVendorRentalAccrualRows();
+    final nonPoExpenses = await db.reportsDao.getNonPoExpenses();
+    final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
+    return computeDashboardAnalytics(
+      rentalRows: rentalRows,
+      receivedActivePOs: receivedActivePOs,
+      vendorRentalRows: vendorRentalRows,
+      nonPoExpenses: nonPoExpenses,
+      issuedNotes: issuedNotes,
+      now: now,
+    );
   }
 
   static Future<List<Map<String, dynamic>>> getOverdueRentals(int overdueDays) async {
@@ -1621,6 +1976,9 @@ class DatabaseHelper {
     }
   }
 
+  static int get cachedFyStartMonth =>
+      ((_cachedBizInfo?['fyStartMonth'] as num?)?.toInt() ?? 4).clamp(1, 12);
+
   static Future<Map<String, dynamic>> getBusinessInfo() async {
     final db = await getDatabase();
     final row = await db.partiesDao.getBusinessInfoRow();
@@ -1723,6 +2081,34 @@ class DatabaseHelper {
         openingBalanceDate: Value(effectiveOpenDate),
       ),
     );
+    _cachedBizInfo = {
+      ...current,
+      'name': name,
+      'phone': phone,
+      'phone2': phone2,
+      'email': email,
+      'address': address,
+      'upiId': upiId,
+      'upiName': upiName,
+      'taxProfile': taxProfile,
+      'taxType': taxType,
+      'taxRate': taxRate,
+      'taxMode': taxMode,
+      'taxRegNo': taxRegNo,
+      'fyStartMonth': fyStartMonth,
+      'logoPath': effectiveLogoPath,
+      'countryCode': effectiveCountry,
+      'currencySymbol': effectiveCurr,
+      'bankName': bankName,
+      'bankAccountName': bankAccountName,
+      'bankAccountNo': bankAccountNo,
+      'bankCode': bankCode,
+      'bankExtra': bankExtra,
+      'paymentLink': paymentLink,
+      'openingCashBalance': effectiveOpenCash,
+      'openingBankBalance': effectiveOpenBank,
+      'openingBalanceDate': effectiveOpenDate,
+    };
 
     _cachedBizInfo = {
       'name': name, 'phone': phone, 'phone2': phone2, 'email': email, 'address': address, 'upiId': upiId, 'upiName': upiName,

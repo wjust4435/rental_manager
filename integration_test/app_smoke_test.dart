@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:rental_manager/database/database_helper.dart';
 import 'package:rental_manager/main.dart' as app;
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Locale-independent, non-destructive integration suite covering every primary
 /// tab, drawer screen, A/R ↔ A/P mirror tab, and order-creation form.
@@ -78,6 +80,18 @@ void main() {
   }
 
   testWidgets('Full non-destructive sweep of every screen & A/R-A/P tab', (tester) async {
+    final origErrorWidgetBuilder = ErrorWidget.builder;
+    final prefs = await SharedPreferences.getInstance();
+    final origDbFile = prefs.getString('active_db_file');
+    await DatabaseHelper.loadOrResetDemoBusiness(reset: false);
+    addTearDown(() async {
+      ErrorWidget.builder = origErrorWidgetBuilder;
+      if (origDbFile != null) {
+        await prefs.setString('active_db_file', origDbFile);
+      } else {
+        await prefs.remove('active_db_file');
+      }
+    });
     app.main();
     await tester.pumpAndSettle(const Duration(seconds: 3));
     await checkNoError(tester, 'Startup Dashboard');
@@ -158,5 +172,7 @@ void main() {
     // 5. Final check back on Dashboard
     expect(find.byType(NavigationBar), findsOneWidget);
     await checkNoError(tester, 'Final Dashboard');
+    // Restore before Flutter's _verifyErrorWidgetBuilderUnset check runs (prior to addTearDown).
+    ErrorWidget.builder = origErrorWidgetBuilder;
   });
 }

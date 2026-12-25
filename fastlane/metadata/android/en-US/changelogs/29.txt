@@ -1,0 +1,5 @@
+• Redesigned Dashboard with Week/Month/Quarter trend chart, tap-to-pin tooltips, 2x2 KPI grid & matching skeleton
+• Expense & Revenue Main & Sub-Categories (DB v56) with 37 icons, icon picker & Manage Categories sheet
+• Financial Reports P&L and 5-Bucket Aging bar charts (A/R & A/P mirrored)
+• Unified advanced filter sheet across all 13 search screens
+• CN/DN PDF tax split fixes, PDF filename sanitization, R8 Play optimization & card UI polish

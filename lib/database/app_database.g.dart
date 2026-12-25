@@ -6666,6 +6666,14 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
   late final GeneratedColumn<String> category = GeneratedColumn<String>(
       'category', aliasedName, false,
       type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _subcategoryMeta =
+      const VerificationMeta('subcategory');
+  @override
+  late final GeneratedColumn<String> subcategory = GeneratedColumn<String>(
+      'subcategory', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
   static const VerificationMeta _amountMeta = const VerificationMeta('amount');
   @override
   late final GeneratedColumn<double> amount = GeneratedColumn<double>(
@@ -6729,6 +6737,7 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
         id,
         date,
         category,
+        subcategory,
         amount,
         paymentMethod,
         vendor,
@@ -6763,6 +6772,12 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           category.isAcceptableOrUnknown(data['category']!, _categoryMeta));
     } else if (isInserting) {
       context.missing(_categoryMeta);
+    }
+    if (data.containsKey('subcategory')) {
+      context.handle(
+          _subcategoryMeta,
+          subcategory.isAcceptableOrUnknown(
+              data['subcategory']!, _subcategoryMeta));
     }
     if (data.containsKey('amount')) {
       context.handle(_amountMeta,
@@ -6827,6 +6842,8 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           .read(DriftSqlType.string, data['${effectivePrefix}date'])!,
       category: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}category'])!,
+      subcategory: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}subcategory']),
       amount: attachedDatabase.typeMapping
           .read(DriftSqlType.double, data['${effectivePrefix}amount'])!,
       paymentMethod: attachedDatabase.typeMapping
@@ -6858,6 +6875,7 @@ class Expense extends DataClass implements Insertable<Expense> {
   final int id;
   final String date;
   final String category;
+  final String? subcategory;
   final double amount;
   final String? paymentMethod;
   final String? vendor;
@@ -6871,6 +6889,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       {required this.id,
       required this.date,
       required this.category,
+      this.subcategory,
       required this.amount,
       this.paymentMethod,
       this.vendor,
@@ -6886,6 +6905,9 @@ class Expense extends DataClass implements Insertable<Expense> {
     map['id'] = Variable<int>(id);
     map['date'] = Variable<String>(date);
     map['category'] = Variable<String>(category);
+    if (!nullToAbsent || subcategory != null) {
+      map['subcategory'] = Variable<String>(subcategory);
+    }
     map['amount'] = Variable<double>(amount);
     if (!nullToAbsent || paymentMethod != null) {
       map['paymentMethod'] = Variable<String>(paymentMethod);
@@ -6919,6 +6941,9 @@ class Expense extends DataClass implements Insertable<Expense> {
       id: Value(id),
       date: Value(date),
       category: Value(category),
+      subcategory: subcategory == null && nullToAbsent
+          ? const Value.absent()
+          : Value(subcategory),
       amount: Value(amount),
       paymentMethod: paymentMethod == null && nullToAbsent
           ? const Value.absent()
@@ -6950,6 +6975,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       id: serializer.fromJson<int>(json['id']),
       date: serializer.fromJson<String>(json['date']),
       category: serializer.fromJson<String>(json['category']),
+      subcategory: serializer.fromJson<String?>(json['subcategory']),
       amount: serializer.fromJson<double>(json['amount']),
       paymentMethod: serializer.fromJson<String?>(json['paymentMethod']),
       vendor: serializer.fromJson<String?>(json['vendor']),
@@ -6968,6 +6994,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       'id': serializer.toJson<int>(id),
       'date': serializer.toJson<String>(date),
       'category': serializer.toJson<String>(category),
+      'subcategory': serializer.toJson<String?>(subcategory),
       'amount': serializer.toJson<double>(amount),
       'paymentMethod': serializer.toJson<String?>(paymentMethod),
       'vendor': serializer.toJson<String?>(vendor),
@@ -6984,6 +7011,7 @@ class Expense extends DataClass implements Insertable<Expense> {
           {int? id,
           String? date,
           String? category,
+          Value<String?> subcategory = const Value.absent(),
           double? amount,
           Value<String?> paymentMethod = const Value.absent(),
           Value<String?> vendor = const Value.absent(),
@@ -6997,6 +7025,7 @@ class Expense extends DataClass implements Insertable<Expense> {
         id: id ?? this.id,
         date: date ?? this.date,
         category: category ?? this.category,
+        subcategory: subcategory.present ? subcategory.value : this.subcategory,
         amount: amount ?? this.amount,
         paymentMethod:
             paymentMethod.present ? paymentMethod.value : this.paymentMethod,
@@ -7016,6 +7045,8 @@ class Expense extends DataClass implements Insertable<Expense> {
       id: data.id.present ? data.id.value : this.id,
       date: data.date.present ? data.date.value : this.date,
       category: data.category.present ? data.category.value : this.category,
+      subcategory:
+          data.subcategory.present ? data.subcategory.value : this.subcategory,
       amount: data.amount.present ? data.amount.value : this.amount,
       paymentMethod: data.paymentMethod.present
           ? data.paymentMethod.value
@@ -7042,6 +7073,7 @@ class Expense extends DataClass implements Insertable<Expense> {
           ..write('id: $id, ')
           ..write('date: $date, ')
           ..write('category: $category, ')
+          ..write('subcategory: $subcategory, ')
           ..write('amount: $amount, ')
           ..write('paymentMethod: $paymentMethod, ')
           ..write('vendor: $vendor, ')
@@ -7060,6 +7092,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       id,
       date,
       category,
+      subcategory,
       amount,
       paymentMethod,
       vendor,
@@ -7076,6 +7109,7 @@ class Expense extends DataClass implements Insertable<Expense> {
           other.id == this.id &&
           other.date == this.date &&
           other.category == this.category &&
+          other.subcategory == this.subcategory &&
           other.amount == this.amount &&
           other.paymentMethod == this.paymentMethod &&
           other.vendor == this.vendor &&
@@ -7091,6 +7125,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
   final Value<int> id;
   final Value<String> date;
   final Value<String> category;
+  final Value<String?> subcategory;
   final Value<double> amount;
   final Value<String?> paymentMethod;
   final Value<String?> vendor;
@@ -7104,6 +7139,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.id = const Value.absent(),
     this.date = const Value.absent(),
     this.category = const Value.absent(),
+    this.subcategory = const Value.absent(),
     this.amount = const Value.absent(),
     this.paymentMethod = const Value.absent(),
     this.vendor = const Value.absent(),
@@ -7118,6 +7154,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.id = const Value.absent(),
     required String date,
     required String category,
+    this.subcategory = const Value.absent(),
     required double amount,
     this.paymentMethod = const Value.absent(),
     this.vendor = const Value.absent(),
@@ -7134,6 +7171,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     Expression<int>? id,
     Expression<String>? date,
     Expression<String>? category,
+    Expression<String>? subcategory,
     Expression<double>? amount,
     Expression<String>? paymentMethod,
     Expression<String>? vendor,
@@ -7148,6 +7186,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       if (id != null) 'id': id,
       if (date != null) 'date': date,
       if (category != null) 'category': category,
+      if (subcategory != null) 'subcategory': subcategory,
       if (amount != null) 'amount': amount,
       if (paymentMethod != null) 'paymentMethod': paymentMethod,
       if (vendor != null) 'vendor': vendor,
@@ -7164,6 +7203,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       {Value<int>? id,
       Value<String>? date,
       Value<String>? category,
+      Value<String?>? subcategory,
       Value<double>? amount,
       Value<String?>? paymentMethod,
       Value<String?>? vendor,
@@ -7177,6 +7217,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       id: id ?? this.id,
       date: date ?? this.date,
       category: category ?? this.category,
+      subcategory: subcategory ?? this.subcategory,
       amount: amount ?? this.amount,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       vendor: vendor ?? this.vendor,
@@ -7200,6 +7241,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     }
     if (category.present) {
       map['category'] = Variable<String>(category.value);
+    }
+    if (subcategory.present) {
+      map['subcategory'] = Variable<String>(subcategory.value);
     }
     if (amount.present) {
       map['amount'] = Variable<double>(amount.value);
@@ -7237,6 +7281,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
           ..write('id: $id, ')
           ..write('date: $date, ')
           ..write('category: $category, ')
+          ..write('subcategory: $subcategory, ')
           ..write('amount: $amount, ')
           ..write('paymentMethod: $paymentMethod, ')
           ..write('vendor: $vendor, ')
@@ -12059,6 +12104,376 @@ class CreditDebitNoteItemsCompanion
   }
 }
 
+class $ExpenseCategoriesTable extends ExpenseCategories
+    with TableInfo<$ExpenseCategoriesTable, ExpenseCategory> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ExpenseCategoriesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _typeMeta = const VerificationMeta('type');
+  @override
+  late final GeneratedColumn<String> type = GeneratedColumn<String>(
+      'type', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+      'name', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _parentIdMeta =
+      const VerificationMeta('parentId');
+  @override
+  late final GeneratedColumn<int> parentId = GeneratedColumn<int>(
+      'parentId', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _iconKeyMeta =
+      const VerificationMeta('iconKey');
+  @override
+  late final GeneratedColumn<String> iconKey = GeneratedColumn<String>(
+      'iconKey', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('category'));
+  static const VerificationMeta _isSystemMeta =
+      const VerificationMeta('isSystem');
+  @override
+  late final GeneratedColumn<int> isSystem = GeneratedColumn<int>(
+      'isSystem', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  static const VerificationMeta _sortOrderMeta =
+      const VerificationMeta('sortOrder');
+  @override
+  late final GeneratedColumn<int> sortOrder = GeneratedColumn<int>(
+      'sortOrder', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  @override
+  List<GeneratedColumn> get $columns =>
+      [id, type, name, parentId, iconKey, isSystem, sortOrder];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'expense_categories';
+  @override
+  VerificationContext validateIntegrity(Insertable<ExpenseCategory> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('type')) {
+      context.handle(
+          _typeMeta, type.isAcceptableOrUnknown(data['type']!, _typeMeta));
+    } else if (isInserting) {
+      context.missing(_typeMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+          _nameMeta, name.isAcceptableOrUnknown(data['name']!, _nameMeta));
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('parentId')) {
+      context.handle(_parentIdMeta,
+          parentId.isAcceptableOrUnknown(data['parentId']!, _parentIdMeta));
+    }
+    if (data.containsKey('iconKey')) {
+      context.handle(_iconKeyMeta,
+          iconKey.isAcceptableOrUnknown(data['iconKey']!, _iconKeyMeta));
+    }
+    if (data.containsKey('isSystem')) {
+      context.handle(_isSystemMeta,
+          isSystem.isAcceptableOrUnknown(data['isSystem']!, _isSystemMeta));
+    }
+    if (data.containsKey('sortOrder')) {
+      context.handle(_sortOrderMeta,
+          sortOrder.isAcceptableOrUnknown(data['sortOrder']!, _sortOrderMeta));
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  ExpenseCategory map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ExpenseCategory(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      type: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}type'])!,
+      name: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}name'])!,
+      parentId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}parentId']),
+      iconKey: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}iconKey'])!,
+      isSystem: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}isSystem'])!,
+      sortOrder: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}sortOrder'])!,
+    );
+  }
+
+  @override
+  $ExpenseCategoriesTable createAlias(String alias) {
+    return $ExpenseCategoriesTable(attachedDatabase, alias);
+  }
+}
+
+class ExpenseCategory extends DataClass implements Insertable<ExpenseCategory> {
+  final int id;
+  final String type;
+  final String name;
+  final int? parentId;
+  final String iconKey;
+  final int isSystem;
+  final int sortOrder;
+  const ExpenseCategory(
+      {required this.id,
+      required this.type,
+      required this.name,
+      this.parentId,
+      required this.iconKey,
+      required this.isSystem,
+      required this.sortOrder});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['type'] = Variable<String>(type);
+    map['name'] = Variable<String>(name);
+    if (!nullToAbsent || parentId != null) {
+      map['parentId'] = Variable<int>(parentId);
+    }
+    map['iconKey'] = Variable<String>(iconKey);
+    map['isSystem'] = Variable<int>(isSystem);
+    map['sortOrder'] = Variable<int>(sortOrder);
+    return map;
+  }
+
+  ExpenseCategoriesCompanion toCompanion(bool nullToAbsent) {
+    return ExpenseCategoriesCompanion(
+      id: Value(id),
+      type: Value(type),
+      name: Value(name),
+      parentId: parentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(parentId),
+      iconKey: Value(iconKey),
+      isSystem: Value(isSystem),
+      sortOrder: Value(sortOrder),
+    );
+  }
+
+  factory ExpenseCategory.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ExpenseCategory(
+      id: serializer.fromJson<int>(json['id']),
+      type: serializer.fromJson<String>(json['type']),
+      name: serializer.fromJson<String>(json['name']),
+      parentId: serializer.fromJson<int?>(json['parentId']),
+      iconKey: serializer.fromJson<String>(json['iconKey']),
+      isSystem: serializer.fromJson<int>(json['isSystem']),
+      sortOrder: serializer.fromJson<int>(json['sortOrder']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'type': serializer.toJson<String>(type),
+      'name': serializer.toJson<String>(name),
+      'parentId': serializer.toJson<int?>(parentId),
+      'iconKey': serializer.toJson<String>(iconKey),
+      'isSystem': serializer.toJson<int>(isSystem),
+      'sortOrder': serializer.toJson<int>(sortOrder),
+    };
+  }
+
+  ExpenseCategory copyWith(
+          {int? id,
+          String? type,
+          String? name,
+          Value<int?> parentId = const Value.absent(),
+          String? iconKey,
+          int? isSystem,
+          int? sortOrder}) =>
+      ExpenseCategory(
+        id: id ?? this.id,
+        type: type ?? this.type,
+        name: name ?? this.name,
+        parentId: parentId.present ? parentId.value : this.parentId,
+        iconKey: iconKey ?? this.iconKey,
+        isSystem: isSystem ?? this.isSystem,
+        sortOrder: sortOrder ?? this.sortOrder,
+      );
+  ExpenseCategory copyWithCompanion(ExpenseCategoriesCompanion data) {
+    return ExpenseCategory(
+      id: data.id.present ? data.id.value : this.id,
+      type: data.type.present ? data.type.value : this.type,
+      name: data.name.present ? data.name.value : this.name,
+      parentId: data.parentId.present ? data.parentId.value : this.parentId,
+      iconKey: data.iconKey.present ? data.iconKey.value : this.iconKey,
+      isSystem: data.isSystem.present ? data.isSystem.value : this.isSystem,
+      sortOrder: data.sortOrder.present ? data.sortOrder.value : this.sortOrder,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ExpenseCategory(')
+          ..write('id: $id, ')
+          ..write('type: $type, ')
+          ..write('name: $name, ')
+          ..write('parentId: $parentId, ')
+          ..write('iconKey: $iconKey, ')
+          ..write('isSystem: $isSystem, ')
+          ..write('sortOrder: $sortOrder')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, type, name, parentId, iconKey, isSystem, sortOrder);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ExpenseCategory &&
+          other.id == this.id &&
+          other.type == this.type &&
+          other.name == this.name &&
+          other.parentId == this.parentId &&
+          other.iconKey == this.iconKey &&
+          other.isSystem == this.isSystem &&
+          other.sortOrder == this.sortOrder);
+}
+
+class ExpenseCategoriesCompanion extends UpdateCompanion<ExpenseCategory> {
+  final Value<int> id;
+  final Value<String> type;
+  final Value<String> name;
+  final Value<int?> parentId;
+  final Value<String> iconKey;
+  final Value<int> isSystem;
+  final Value<int> sortOrder;
+  const ExpenseCategoriesCompanion({
+    this.id = const Value.absent(),
+    this.type = const Value.absent(),
+    this.name = const Value.absent(),
+    this.parentId = const Value.absent(),
+    this.iconKey = const Value.absent(),
+    this.isSystem = const Value.absent(),
+    this.sortOrder = const Value.absent(),
+  });
+  ExpenseCategoriesCompanion.insert({
+    this.id = const Value.absent(),
+    required String type,
+    required String name,
+    this.parentId = const Value.absent(),
+    this.iconKey = const Value.absent(),
+    this.isSystem = const Value.absent(),
+    this.sortOrder = const Value.absent(),
+  })  : type = Value(type),
+        name = Value(name);
+  static Insertable<ExpenseCategory> custom({
+    Expression<int>? id,
+    Expression<String>? type,
+    Expression<String>? name,
+    Expression<int>? parentId,
+    Expression<String>? iconKey,
+    Expression<int>? isSystem,
+    Expression<int>? sortOrder,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (type != null) 'type': type,
+      if (name != null) 'name': name,
+      if (parentId != null) 'parentId': parentId,
+      if (iconKey != null) 'iconKey': iconKey,
+      if (isSystem != null) 'isSystem': isSystem,
+      if (sortOrder != null) 'sortOrder': sortOrder,
+    });
+  }
+
+  ExpenseCategoriesCompanion copyWith(
+      {Value<int>? id,
+      Value<String>? type,
+      Value<String>? name,
+      Value<int?>? parentId,
+      Value<String>? iconKey,
+      Value<int>? isSystem,
+      Value<int>? sortOrder}) {
+    return ExpenseCategoriesCompanion(
+      id: id ?? this.id,
+      type: type ?? this.type,
+      name: name ?? this.name,
+      parentId: parentId ?? this.parentId,
+      iconKey: iconKey ?? this.iconKey,
+      isSystem: isSystem ?? this.isSystem,
+      sortOrder: sortOrder ?? this.sortOrder,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (type.present) {
+      map['type'] = Variable<String>(type.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (parentId.present) {
+      map['parentId'] = Variable<int>(parentId.value);
+    }
+    if (iconKey.present) {
+      map['iconKey'] = Variable<String>(iconKey.value);
+    }
+    if (isSystem.present) {
+      map['isSystem'] = Variable<int>(isSystem.value);
+    }
+    if (sortOrder.present) {
+      map['sortOrder'] = Variable<int>(sortOrder.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ExpenseCategoriesCompanion(')
+          ..write('id: $id, ')
+          ..write('type: $type, ')
+          ..write('name: $name, ')
+          ..write('parentId: $parentId, ')
+          ..write('iconKey: $iconKey, ')
+          ..write('isSystem: $isSystem, ')
+          ..write('sortOrder: $sortOrder')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -12085,6 +12500,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $NoteAllocationsTable(this);
   late final $CreditDebitNoteItemsTable creditDebitNoteItems =
       $CreditDebitNoteItemsTable(this);
+  late final $ExpenseCategoriesTable expenseCategories =
+      $ExpenseCategoriesTable(this);
   late final ItemsDao itemsDao = ItemsDao(this as AppDatabase);
   late final PartiesDao partiesDao = PartiesDao(this as AppDatabase);
   late final OrdersDao ordersDao = OrdersDao(this as AppDatabase);
@@ -12113,7 +12530,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         maintenanceLogs,
         creditDebitNotes,
         noteAllocations,
-        creditDebitNoteItems
+        creditDebitNoteItems,
+        expenseCategories
       ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules(
@@ -14990,6 +15408,7 @@ typedef $$ExpensesTableCreateCompanionBuilder = ExpensesCompanion Function({
   Value<int> id,
   required String date,
   required String category,
+  Value<String?> subcategory,
   required double amount,
   Value<String?> paymentMethod,
   Value<String?> vendor,
@@ -15004,6 +15423,7 @@ typedef $$ExpensesTableUpdateCompanionBuilder = ExpensesCompanion Function({
   Value<int> id,
   Value<String> date,
   Value<String> category,
+  Value<String?> subcategory,
   Value<double> amount,
   Value<String?> paymentMethod,
   Value<String?> vendor,
@@ -15032,6 +15452,9 @@ class $$ExpensesTableFilterComposer
 
   ColumnFilters<String> get category => $composableBuilder(
       column: $table.category, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get subcategory => $composableBuilder(
+      column: $table.subcategory, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<double> get amount => $composableBuilder(
       column: $table.amount, builder: (column) => ColumnFilters(column));
@@ -15079,6 +15502,9 @@ class $$ExpensesTableOrderingComposer
 
   ColumnOrderings<String> get category => $composableBuilder(
       column: $table.category, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get subcategory => $composableBuilder(
+      column: $table.subcategory, builder: (column) => ColumnOrderings(column));
 
   ColumnOrderings<double> get amount => $composableBuilder(
       column: $table.amount, builder: (column) => ColumnOrderings(column));
@@ -15128,6 +15554,9 @@ class $$ExpensesTableAnnotationComposer
 
   GeneratedColumn<String> get category =>
       $composableBuilder(column: $table.category, builder: (column) => column);
+
+  GeneratedColumn<String> get subcategory => $composableBuilder(
+      column: $table.subcategory, builder: (column) => column);
 
   GeneratedColumn<double> get amount =>
       $composableBuilder(column: $table.amount, builder: (column) => column);
@@ -15183,6 +15612,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<int> id = const Value.absent(),
             Value<String> date = const Value.absent(),
             Value<String> category = const Value.absent(),
+            Value<String?> subcategory = const Value.absent(),
             Value<double> amount = const Value.absent(),
             Value<String?> paymentMethod = const Value.absent(),
             Value<String?> vendor = const Value.absent(),
@@ -15197,6 +15627,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             id: id,
             date: date,
             category: category,
+            subcategory: subcategory,
             amount: amount,
             paymentMethod: paymentMethod,
             vendor: vendor,
@@ -15211,6 +15642,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<int> id = const Value.absent(),
             required String date,
             required String category,
+            Value<String?> subcategory = const Value.absent(),
             required double amount,
             Value<String?> paymentMethod = const Value.absent(),
             Value<String?> vendor = const Value.absent(),
@@ -15225,6 +15657,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             id: id,
             date: date,
             category: category,
+            subcategory: subcategory,
             amount: amount,
             paymentMethod: paymentMethod,
             vendor: vendor,
@@ -17531,6 +17964,205 @@ typedef $$CreditDebitNoteItemsTableProcessedTableManager
         ),
         CreditDebitNoteItem,
         PrefetchHooks Function()>;
+typedef $$ExpenseCategoriesTableCreateCompanionBuilder
+    = ExpenseCategoriesCompanion Function({
+  Value<int> id,
+  required String type,
+  required String name,
+  Value<int?> parentId,
+  Value<String> iconKey,
+  Value<int> isSystem,
+  Value<int> sortOrder,
+});
+typedef $$ExpenseCategoriesTableUpdateCompanionBuilder
+    = ExpenseCategoriesCompanion Function({
+  Value<int> id,
+  Value<String> type,
+  Value<String> name,
+  Value<int?> parentId,
+  Value<String> iconKey,
+  Value<int> isSystem,
+  Value<int> sortOrder,
+});
+
+class $$ExpenseCategoriesTableFilterComposer
+    extends Composer<_$AppDatabase, $ExpenseCategoriesTable> {
+  $$ExpenseCategoriesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get type => $composableBuilder(
+      column: $table.type, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get name => $composableBuilder(
+      column: $table.name, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get parentId => $composableBuilder(
+      column: $table.parentId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get iconKey => $composableBuilder(
+      column: $table.iconKey, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get isSystem => $composableBuilder(
+      column: $table.isSystem, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get sortOrder => $composableBuilder(
+      column: $table.sortOrder, builder: (column) => ColumnFilters(column));
+}
+
+class $$ExpenseCategoriesTableOrderingComposer
+    extends Composer<_$AppDatabase, $ExpenseCategoriesTable> {
+  $$ExpenseCategoriesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get type => $composableBuilder(
+      column: $table.type, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get name => $composableBuilder(
+      column: $table.name, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get parentId => $composableBuilder(
+      column: $table.parentId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get iconKey => $composableBuilder(
+      column: $table.iconKey, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get isSystem => $composableBuilder(
+      column: $table.isSystem, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get sortOrder => $composableBuilder(
+      column: $table.sortOrder, builder: (column) => ColumnOrderings(column));
+}
+
+class $$ExpenseCategoriesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $ExpenseCategoriesTable> {
+  $$ExpenseCategoriesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get type =>
+      $composableBuilder(column: $table.type, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<int> get parentId =>
+      $composableBuilder(column: $table.parentId, builder: (column) => column);
+
+  GeneratedColumn<String> get iconKey =>
+      $composableBuilder(column: $table.iconKey, builder: (column) => column);
+
+  GeneratedColumn<int> get isSystem =>
+      $composableBuilder(column: $table.isSystem, builder: (column) => column);
+
+  GeneratedColumn<int> get sortOrder =>
+      $composableBuilder(column: $table.sortOrder, builder: (column) => column);
+}
+
+class $$ExpenseCategoriesTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $ExpenseCategoriesTable,
+    ExpenseCategory,
+    $$ExpenseCategoriesTableFilterComposer,
+    $$ExpenseCategoriesTableOrderingComposer,
+    $$ExpenseCategoriesTableAnnotationComposer,
+    $$ExpenseCategoriesTableCreateCompanionBuilder,
+    $$ExpenseCategoriesTableUpdateCompanionBuilder,
+    (
+      ExpenseCategory,
+      BaseReferences<_$AppDatabase, $ExpenseCategoriesTable, ExpenseCategory>
+    ),
+    ExpenseCategory,
+    PrefetchHooks Function()> {
+  $$ExpenseCategoriesTableTableManager(
+      _$AppDatabase db, $ExpenseCategoriesTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ExpenseCategoriesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ExpenseCategoriesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ExpenseCategoriesTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String> type = const Value.absent(),
+            Value<String> name = const Value.absent(),
+            Value<int?> parentId = const Value.absent(),
+            Value<String> iconKey = const Value.absent(),
+            Value<int> isSystem = const Value.absent(),
+            Value<int> sortOrder = const Value.absent(),
+          }) =>
+              ExpenseCategoriesCompanion(
+            id: id,
+            type: type,
+            name: name,
+            parentId: parentId,
+            iconKey: iconKey,
+            isSystem: isSystem,
+            sortOrder: sortOrder,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required String type,
+            required String name,
+            Value<int?> parentId = const Value.absent(),
+            Value<String> iconKey = const Value.absent(),
+            Value<int> isSystem = const Value.absent(),
+            Value<int> sortOrder = const Value.absent(),
+          }) =>
+              ExpenseCategoriesCompanion.insert(
+            id: id,
+            type: type,
+            name: name,
+            parentId: parentId,
+            iconKey: iconKey,
+            isSystem: isSystem,
+            sortOrder: sortOrder,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$ExpenseCategoriesTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $ExpenseCategoriesTable,
+    ExpenseCategory,
+    $$ExpenseCategoriesTableFilterComposer,
+    $$ExpenseCategoriesTableOrderingComposer,
+    $$ExpenseCategoriesTableAnnotationComposer,
+    $$ExpenseCategoriesTableCreateCompanionBuilder,
+    $$ExpenseCategoriesTableUpdateCompanionBuilder,
+    (
+      ExpenseCategory,
+      BaseReferences<_$AppDatabase, $ExpenseCategoriesTable, ExpenseCategory>
+    ),
+    ExpenseCategory,
+    PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -17569,4 +18201,6 @@ class $AppDatabaseManager {
       $$NoteAllocationsTableTableManager(_db, _db.noteAllocations);
   $$CreditDebitNoteItemsTableTableManager get creditDebitNoteItems =>
       $$CreditDebitNoteItemsTableTableManager(_db, _db.creditDebitNoteItems);
+  $$ExpenseCategoriesTableTableManager get expenseCategories =>
+      $$ExpenseCategoriesTableTableManager(_db, _db.expenseCategories);
 }

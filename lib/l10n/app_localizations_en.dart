@@ -42,7 +42,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get drawerPosAndBills => 'POs & Bills';
 
   @override
-  String get drawerLedgers => 'Ledgers';
+  String get drawerLedgers => 'Ledgers (A/R ↔ A/P)';
 
   @override
   String get drawerCreditDebitNotes => 'Credit & Debit Notes';

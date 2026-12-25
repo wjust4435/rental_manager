@@ -41,6 +41,7 @@ part 'app_database.g.dart';
     CreditDebitNotes,
     NoteAllocations,
     CreditDebitNoteItems,
+    ExpenseCategories,
   ],
   daos: [
     ItemsDao,
@@ -52,7 +53,7 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  static const int currentSchemaVersion = 55;
+  static const int currentSchemaVersion = 56;
 
   AppDatabase(super.e);
 
@@ -136,6 +137,18 @@ class AppDatabase extends _$AppDatabase {
                 await m.createTable(schema.noteAllocations);
                 await m.createTable(schema.creditDebitNoteItems);
               },
+              from55To56: (m, schema) async {
+                final tblExists = await rawQuery(
+                  "SELECT name FROM sqlite_master WHERE type='table' AND name='expenses'",
+                );
+                if (tblExists.isNotEmpty) {
+                  final expCols = await rawQuery('PRAGMA table_info("expenses")');
+                  if (!expCols.any((c) => c['name'] == 'subcategory')) {
+                    await m.addColumn(schema.expenses, schema.expenses.subcategory);
+                  }
+                }
+                await m.createTable(schema.expenseCategories);
+              },
             )(m, stepFrom, newV);
           }
         },
@@ -179,6 +192,7 @@ class AppDatabase extends _$AppDatabase {
     await execute("CREATE INDEX IF NOT EXISTS idx_note_alloc_target ON note_allocations(targetDocType, targetDocId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_note ON credit_debit_note_items(noteId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_item ON credit_debit_note_items(itemId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_exp_cat_type_parent ON expense_categories(type, parentId)");
   }
 
   Future<void> _runLegacyUpgrades(int oldV) async {
@@ -741,6 +755,7 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("business_info", "openingBalanceDate TEXT DEFAULT ''");
 
     await safeAddColumn("expenses", "type TEXT DEFAULT 'Expense'");
+    await safeAddColumn("expenses", "subcategory TEXT DEFAULT ''");
     await safeAddColumn("expenses", "accountType TEXT DEFAULT ''");
     await safeAddColumn("expenses", "toAccountType TEXT DEFAULT ''");
     await safeAddColumn("expenses", "isReimbursement INTEGER DEFAULT 0");
@@ -800,6 +815,17 @@ class AppDatabase extends _$AppDatabase {
         taxAmount REAL DEFAULT 0,
         taxCode TEXT DEFAULT '',
         lineTotal REAL NOT NULL DEFAULT 0
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS expense_categories(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        parentId INTEGER,
+        iconKey TEXT NOT NULL DEFAULT 'category',
+        isSystem INTEGER NOT NULL DEFAULT 0,
+        sortOrder INTEGER NOT NULL DEFAULT 0
       )
     ''');
   }

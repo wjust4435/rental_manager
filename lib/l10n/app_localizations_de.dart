@@ -42,7 +42,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get drawerPosAndBills => 'Bestellungen & Belege';
 
   @override
-  String get drawerLedgers => 'Kontenbücher';
+  String get drawerLedgers => 'Kontenbücher (A/R ↔ A/P)';
 
   @override
   String get drawerCreditDebitNotes => 'Gutschriften & Lastschriften';

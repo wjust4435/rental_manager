@@ -28,6 +28,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:fl_chart/fl_chart.dart';
 import 'demo_business_seeder.dart';
 import 'database/database_helper.dart';
 import 'l10n/app_localizations.dart';
@@ -38,7 +39,7 @@ export 'services/backup_service.dart';
 export 'services/pdf_service.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '3.2.0';
+const String kAppVersion = '3.3.0';
 const String kBuildFlavor = String.fromEnvironment('FLAVOR', defaultValue: 'github');
 bool get kIsFdroidBuild => kBuildFlavor.toLowerCase() == 'fdroid';
 bool get kIsPlayBuild => kBuildFlavor.toLowerCase() == 'play';
@@ -165,7 +166,7 @@ class AppSettingsNotifier extends ChangeNotifier {
   bool   _notifyPendingPayments = true;
   bool   _notifySummary      = false;
   bool   _allowFinalInvoiceEditing = true;
-  bool   _expandOrderCardBreakdown = true;
+  bool   _expandOrderCardBreakdown = false;
   String _customerPrefix     = 'C';
   int    _customerSequence   = 1;
   String _supplierPrefix     = 'S';
@@ -255,7 +256,7 @@ class AppSettingsNotifier extends ChangeNotifier {
       if (!_dirtyKeys.contains('notifyPendingPayments'))     _notifyPendingPayments     = p.getBool('notifyPendingPayments')       ?? true;
       if (!_dirtyKeys.contains('notifySummary'))             _notifySummary             = p.getBool('notifySummary')               ?? false;
       if (!_dirtyKeys.contains('allowFinalInvoiceEditing'))  _allowFinalInvoiceEditing  = p.getBool('allowFinalInvoiceEditing')    ?? true;
-      if (!_dirtyKeys.contains('expandOrderCardBreakdown'))  _expandOrderCardBreakdown  = p.getBool('expandOrderCardBreakdown')    ?? true;
+      if (!_dirtyKeys.contains('expandOrderCardBreakdown'))  _expandOrderCardBreakdown  = p.getBool('expandOrderCardBreakdown')    ?? false;
       if (!_dirtyKeys.contains('customerPrefix'))            _customerPrefix            = p.getString('customerPrefix')            ?? 'C';
       if (!_dirtyKeys.contains('customerSequence'))          _customerSequence          = p.getInt('customerSequence')             ?? 1;
       if (!_dirtyKeys.contains('supplierPrefix'))            _supplierPrefix            = p.getString('supplierPrefix')            ?? 'S';
@@ -1971,8 +1972,8 @@ class _MainShellState extends State<MainShell> {
     final cs = Theme.of(context).colorScheme;
     final screens = [
       _visitedTabs.contains(0) ? DashboardScreen(scrollController: _tabScrolls[0], onSwitchTab: _onTabTap) : const SizedBox.shrink(),
-      _visitedTabs.contains(1) ? InventoryTab(scrollController: _tabScrolls[1]) : const SizedBox.shrink(),
-      _visitedTabs.contains(2) ? ActiveCustomerRentalsTab(scrollController: _tabScrolls[2]) : const SizedBox.shrink(),
+      _visitedTabs.contains(1) ? InventoryTab(scrollController: _tabScrolls[1], isTab: true) : const SizedBox.shrink(),
+      _visitedTabs.contains(2) ? ActiveCustomerRentalsTab(scrollController: _tabScrolls[2], isTab: true) : const SizedBox.shrink(),
       _visitedTabs.contains(3) ? CustomerHistoryTab(scrollController: _tabScrolls[3]) : const SizedBox.shrink(),
     ];
 
@@ -3497,12 +3498,7 @@ class _SearchBar extends StatelessWidget {
   final VoidCallback onClear;
   final ValueChanged<String> onChanged;
   final EdgeInsetsGeometry? padding;
-  final String? filterValue;
-  final List<String>? filterOptions;
-  final ValueChanged<String>? onFilterChanged;
-  final String? sortValue;
-  final List<String>? sortOptions;
-  final ValueChanged<String>? onSortChanged;
+  final Widget? extraAction;
 
   const _SearchBar({
     required this.controller,
@@ -3510,93 +3506,14 @@ class _SearchBar extends StatelessWidget {
     required this.onClear,
     required this.onChanged,
     this.padding,
-    this.filterValue,
-    this.filterOptions,
-    this.onFilterChanged,
-    this.sortValue,
-    this.sortOptions,
-    this.onSortChanged,
+    this.extraAction,
   });
-
-  Widget _menuButton({
-    required BuildContext context,
-    required IconData icon,
-    required String tooltip,
-    required String value,
-    required List<String> options,
-    required ValueChanged<String> onSelected,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context);
-    String localizeOpt(String o) => switch (o) {
-          'All' => l10n.optAll,
-          'All Active' => l10n.optAllActive,
-          'Rentals Only' => l10n.optRentalsOnly,
-          'Pending Delivery' => l10n.optPendingDelivery,
-          'Direct Sales Only' => l10n.optDirectSalesOnly,
-          'Settled / Closed' => l10n.optSettledClosed,
-          'Outstanding / Open' => l10n.optOutstandingOpen,
-          'Cancelled' => l10n.optCancelled,
-          'Amount Due' => l10n.optAmountDue,
-          'Refund Due' => l10n.optRefundDue,
-          'Payment' => l10n.optPayment,
-          'Refund' => l10n.optRefund,
-          'Rental' => l10n.optRental,
-          'Sale' => l10n.optSale,
-          'Date (Newest)' => l10n.optDateNewest,
-          'Date (Oldest)' => l10n.optDateOldest,
-          'Highest Balance' => l10n.optHighestBalance,
-          _ => o,
-        };
-    final isFiltered = options.isNotEmpty && value != options.first;
-    return PopupMenuButton<String>(
-      tooltip: tooltip,
-      initialValue: value,
-      onSelected: onSelected,
-      icon: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Icon(icon, color: isFiltered ? cs.primary : null),
-          if (isFiltered)
-            Positioned(
-              right: -2,
-              top: -2,
-              child: Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(color: cs.primary, shape: BoxShape.circle),
-              ),
-            ),
-        ],
-      ),
-      itemBuilder: (_) => options
-          .map((o) => PopupMenuItem(
-                value: o,
-                child: Row(
-                  children: [
-                    Icon(value == o ? Icons.radio_button_checked : Icons.radio_button_off, size: 18, color: cs.primary),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        localizeOpt(o),
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: cs.onSurface, fontWeight: value == o ? FontWeight.w600 : FontWeight.w400),
-                      ),
-                    ),
-                  ],
-                ),
-              ))
-          .toList(),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final l10n = AppLocalizations.of(context);
-    final hasActions = controller.text.isNotEmpty ||
-        (filterOptions != null && filterValue != null && onFilterChanged != null) ||
-        (sortOptions != null && sortValue != null && onSortChanged != null);
+    final hasActions = controller.text.isNotEmpty || extraAction != null;
     return Padding(
       padding: padding ?? EdgeInsets.fromLTRB(s.isCompact ? 10 : 12, s.isCompact ? 8 : 12, s.isCompact ? 10 : 12, 0),
       child: Semantics(
@@ -3606,37 +3523,20 @@ class _SearchBar extends StatelessWidget {
           controller: controller,
           decoration: InputDecoration(
             hintText: hint,
-          prefixIcon: const Icon(Icons.search, size: 20),
-          suffixIcon: hasActions
-              ? Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (controller.text.isNotEmpty)
-                      IconButton(icon: const Icon(Icons.clear, size: 18), tooltip: l10n.searchTooltipClear, onPressed: onClear),
-                    if (filterOptions != null && filterValue != null && onFilterChanged != null)
-                      _menuButton(
-                        context: context,
-                        icon: Icons.filter_alt,
-                        tooltip: l10n.searchTooltipFilter,
-                        value: filterValue!,
-                        options: filterOptions!,
-                        onSelected: onFilterChanged!,
-                      ),
-                    if (sortOptions != null && sortValue != null && onSortChanged != null)
-                      _menuButton(
-                        context: context,
-                        icon: Icons.filter_list,
-                        tooltip: l10n.searchTooltipSort,
-                        value: sortValue!,
-                        options: sortOptions!,
-                        onSelected: onSortChanged!,
-                      ),
-                  ],
-                )
-              : null,
+            prefixIcon: const Icon(Icons.search, size: 20),
+            suffixIcon: hasActions
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (controller.text.isNotEmpty)
+                        IconButton(icon: const Icon(Icons.clear, size: 18), tooltip: l10n.searchTooltipClear, onPressed: onClear),
+                      if (extraAction != null) extraAction!,
+                    ],
+                  )
+                : null,
+          ),
+          onChanged: onChanged,
         ),
-        onChanged: onChanged,
-      ),
       ),
     );
   }
@@ -6508,7 +6408,7 @@ class AppUI {
               Row(
                 children: [
                   Expanded(
-                    flex: 3,
+                    flex: showTaxRate ? 74 : 100,
                     child: InkWell(
                       onTap: () async {
                         final selected = await showSearchablePicker<Map<String, dynamic>>(
@@ -6597,7 +6497,43 @@ class AppUI {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  if (showTaxRate) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 26,
+                      child: TextFormField(
+                        controller: line.taxRateC,
+                        decoration: inputDecoration('Tax %'),
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        onChanged: (_) => onStateChanged(),
+                      ),
+                    ),
+                  ],
+                  if (lines.length > 1) ...[
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => onRemoveLine(i),
+                      child: Tooltip(
+                        message: 'Remove item',
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: Colors.redAccent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.redAccent.withValues(alpha: 0.3), width: 0.8),
+                          ),
+                          child: const Icon(Icons.delete_outline_rounded, size: 17, color: Colors.redAccent),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
                   Expanded(
                     flex: 2,
                     child: TextFormField(
@@ -6609,7 +6545,7 @@ class AppUI {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    flex: 2,
+                    flex: 3,
                     child: TextFormField(
                       controller: line.priceC,
                       decoration: inputDecoration(showBillingUnit ? 'Rate/${line.billingUnit == 'month' ? 'Mo' : 'Day'}' : priceLabel),
@@ -6617,69 +6553,45 @@ class AppUI {
                       onChanged: (_) => onStateChanged(),
                     ),
                   ),
-                  if (lines.length > 1)
-                    IconButton(
-                      icon: const Icon(Icons.remove_circle, color: Colors.redAccent),
-                      tooltip: 'Remove item',
-                      onPressed: () => onRemoveLine(i),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                    ),
-                ],
-              ),
-              if (showTaxRate || showBillingUnit) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    if (showTaxRate)
-                      Expanded(
-                        flex: 2,
-                        child: TextFormField(
-                          controller: line.taxRateC,
-                          decoration: inputDecoration('Tax %'),
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          onChanged: (_) => onStateChanged(),
-                        ),
-                      ),
-                    if (showTaxRate && showBillingUnit) const SizedBox(width: 8),
-                    if (showBillingUnit)
-                      Expanded(
-                        flex: 4,
-                        child: DropdownButtonFormField<String>(
-                          initialValue: line.billingUnit,
-                          isExpanded: true,
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 13),
-                          decoration: inputDecoration('Cycle'),
-                          items: const [
-                            DropdownMenuItem(value: 'day', child: Text('Per Day', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                            DropdownMenuItem(value: 'month', child: Text('Per Month (Prorated)', overflow: TextOverflow.ellipsis, maxLines: 1)),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) {
-                              line.billingUnit = v;
-                              onStateChanged();
-                            }
-                          },
-                        ),
-                      ),
+                  if (showBillingUnit) ...[
                     const SizedBox(width: 8),
                     Expanded(
                       flex: 3,
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            showBillingUnit ? '${formatMoney(lineEst)}/${line.billingUnit == 'month' ? 'mo' : 'd'}' : formatMoney(lineEst),
-                            style: kTabularStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary),
-                          ),
-                        ),
+                      child: DropdownButtonFormField<String>(
+                        initialValue: line.billingUnit,
+                        isExpanded: true,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 13),
+                        decoration: inputDecoration('Cycle'),
+                        items: const [
+                          DropdownMenuItem(value: 'day', child: Text('Per Day', overflow: TextOverflow.ellipsis, maxLines: 1)),
+                          DropdownMenuItem(value: 'month', child: Text('Per Month (Prorated)', overflow: TextOverflow.ellipsis, maxLines: 1)),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            line.billingUnit = v;
+                            onStateChanged();
+                          }
+                        },
                       ),
                     ),
                   ],
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          showBillingUnit ? '${formatMoney(lineEst)}/${line.billingUnit == 'month' ? 'mo' : 'd'}' : formatMoney(lineEst),
+                          style: kTabularStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -7692,6 +7604,299 @@ class AppUI {
     );
   }
 
+  /// Universal premium calendar / period filter pill for AppBar actions.
+  static Widget periodFilterPill(
+    BuildContext context, {
+    required String value,
+    required String displayLabel,
+    required List<String> options,
+    required ValueChanged<String> onSelected,
+    String tooltip = 'Date Period',
+    bool isFiltered = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final appBarFg = Theme.of(context).appBarTheme.foregroundColor ?? cs.onSurface;
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Center(
+        child: PopupMenuButton<String>(
+          tooltip: tooltip,
+          initialValue: value,
+          onSelected: onSelected,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.7)),
+          ),
+          itemBuilder: (_) => options
+              .map((val) {
+                final selected = val == value;
+                return PopupMenuItem<String>(
+                  value: val,
+                  child: Row(
+                    children: [
+                      Icon(
+                        selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                        size: 17,
+                        color: selected ? cs.primary : cs.onSurfaceVariant.withValues(alpha: 0.7),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        val,
+                        style: TextStyle(
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                          color: selected ? cs.primary : cs.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              })
+              .toList(),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 32, maxWidth: 152),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: cs.outlineVariant,
+                width: 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    displayLabel,
+                    style: TextStyle(
+                      color: isFiltered ? appBarFg : appBarFg.withValues(alpha: 0.9),
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                      letterSpacing: 0.1,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: appBarFg.withValues(alpha: 0.7),
+                  size: 16,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Universal preset-to-DateTimeRange resolver shared across filter sheets.
+  static DateTimeRange? dateRangePresetRange(
+    String preset, {
+    DateTimeRange? customRange,
+    int? fyStartMonth,
+  }) {
+    final now = DateTime.now();
+    final fy = (fyStartMonth ?? DatabaseHelper.cachedFyStartMonth).clamp(1, 12);
+    switch (preset) {
+      case 'This Month':
+        return DateTimeRange(start: DateTime(now.year, now.month, 1), end: DateTime(now.year, now.month + 1, 0));
+      case 'Last Month':
+        final prev = DateTime(now.year, now.month - 1, 1);
+        return DateTimeRange(start: prev, end: DateTime(prev.year, prev.month + 1, 0));
+      case 'This FY':
+        final fyYear = now.month >= fy ? now.year : now.year - 1;
+        return DateTimeRange(start: DateTime(fyYear, fy, 1), end: DateTime(fyYear + 1, fy, 0));
+      case 'Custom':
+        return customRange;
+      default:
+        return null;
+    }
+  }
+
+  /// Universal `Icons.tune` filter button with active count badge for `_SearchBar.extraAction`.
+  static Widget filterTuneButton(
+    BuildContext context, {
+    required int count,
+    required VoidCallback onPressed,
+    String tooltip = 'Advanced filters',
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return IconButton(
+      icon: Badge(
+        isLabelVisible: count > 0,
+        label: Text('$count'),
+        child: Icon(
+          Icons.tune,
+          size: 20,
+          color: count > 0 ? cs.primary : null,
+        ),
+      ),
+      tooltip: tooltip,
+      onPressed: onPressed,
+    );
+  }
+
+  /// Universal labeled ChoiceChip group for use inside `showAdvancedFilterSheet`.
+  static Widget filterChipGroup(
+    BuildContext context, {
+    required String label,
+    required List<String> options,
+    required String selected,
+    required ValueChanged<String> onSelected,
+  }) {
+    final s = AppProvider.of(context);
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant, letterSpacing: 0.2),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: options.map((opt) {
+            final isSel = opt == selected;
+            return ChoiceChip(
+              label: Text(opt, style: TextStyle(fontSize: s.isCompact ? 11.5 : 12.5, fontWeight: isSel ? FontWeight.w700 : FontWeight.w500)),
+              selected: isSel,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) => onSelected(opt),
+            );
+          }).toList(),
+        ),
+        SizedBox(height: s.gapMd),
+      ],
+    );
+  }
+
+  /// Universal date-range preset chip group with optional Custom Range picker.
+  static Widget filterDatePresetGroup(
+    BuildContext context, {
+    required String selectedPreset,
+    required DateTimeRange? customRange,
+    required void Function(String preset, DateTimeRange? range) onChanged,
+    String label = 'Date Period',
+  }) {
+    final s = AppProvider.of(context);
+    const presets = ['All Time', 'This Month', 'Last Month', 'This FY', 'Custom'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        filterChipGroup(
+          context,
+          label: label,
+          options: presets,
+          selected: selectedPreset,
+          onSelected: (opt) async {
+            if (opt == 'Custom') {
+              final now = DateTime.now();
+              final picked = await showDateRangePicker(
+                context: context,
+                firstDate: DateTime(2000),
+                lastDate: DateTime(now.year + 2),
+                initialDateRange: customRange ?? DateTimeRange(start: DateTime(now.year, now.month, 1), end: now),
+              );
+              if (picked != null) onChanged('Custom', picked);
+            } else {
+              onChanged(opt, null);
+            }
+          },
+        ),
+        if (selectedPreset == 'Custom' && customRange != null)
+          Padding(
+            padding: EdgeInsets.only(bottom: s.gapSm),
+            child: Text(
+              'Selected: ${DatabaseHelper.formatDateFromDt(customRange.start)} – ${DatabaseHelper.formatDateFromDt(customRange.end)}',
+              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Universal bottom sheet for domain-specific advanced filters.
+  static Future<void> showAdvancedFilterSheet(
+    BuildContext context, {
+    required String title,
+    required List<Widget> Function(StateSetter setSt) bodyBuilder,
+    required VoidCallback onReset,
+    required VoidCallback onApply,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        final s = AppProvider.of(ctx);
+        final cs = Theme.of(ctx).colorScheme;
+        final bottomPad = MediaQuery.viewPaddingOf(ctx).bottom + MediaQuery.viewInsetsOf(ctx).bottom;
+        return StatefulBuilder(
+          builder: (bCtx, setSt) => Padding(
+            padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, bottomPad + 16),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.tune, color: cs.primary, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16), overflow: TextOverflow.ellipsis),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          onReset();
+                          Navigator.pop(bCtx);
+                        },
+                        child: const Text('Reset'),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 20),
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(bCtx),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: bodyBuilder(setSt),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () {
+                        onApply();
+                        Navigator.pop(bCtx);
+                      },
+                      child: const Text('Apply Filters'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   static Widget transactionItemRow(
     BuildContext context, {
     required String label,
@@ -8208,11 +8413,18 @@ class AppUI {
     final size = await pickPdfSize(context);
     if (size == null || !context.mounted) return;
 
+    final safeFilename = shareFilename
+        .replaceAll(RegExp(r'[/\\?%*:|"<>]'), '_')
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '')
+        .replaceAll(RegExp(r'\.{2,}'), '_')
+        .trim();
+    final effectiveFilename = safeFilename.isEmpty ? 'document.pdf' : safeFilename;
+
     messenger.showSnackBar(SnackBar(content: Text(loadingMessage)));
     try {
       final bytes = await buildPdf(size);
       if (share) {
-        await Printing.sharePdf(bytes: bytes, filename: shareFilename);
+        await Printing.sharePdf(bytes: bytes, filename: effectiveFilename);
       } else {
         if (!context.mounted) return;
         final is57mm = size == '57mm';
@@ -8227,7 +8439,7 @@ class AppUI {
               canChangePageFormat: false,
               canChangeOrientation: false,
               canDebug: false,
-              pdfFileName: shareFilename,
+              pdfFileName: effectiveFilename,
             ),
           ),
         ));
@@ -9426,7 +9638,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, int> _stats = {};
   List<Map<String, dynamic>> _overdueRentals = [], _overduePOs = [], _topCustomers = [];
   double _pendingCollections = 0.0;
+  double _refundDueTotal = 0.0;
+  int _openArCount = 0;
   double _pendingPayables = 0.0;
+  double _overpaidPoTotal = 0.0;
+  int _openPoCount = 0;
+  int _activeCustomers = 0;
+  Map<String, dynamic> _periods = {};
+  String _selectedPeriod = 'month';
   bool _loading = true; String? _error;
   bool _bizNameEmpty = false;
   bool _setupDismissed = false;
@@ -9438,7 +9657,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() { _loading = true; _error = null; });
     try {
       final od = appSettingsNotifier.overdueDays;
-      final data = await DatabaseHelper.getDashboardData();
+      final data = await DatabaseHelper.getDashboardAnalytics();
       final overdue = await DatabaseHelper.getOverdueRentals(od);
       final overduePOs = await DatabaseHelper.getOverduePurchaseOrders();
       final stats = await DatabaseHelper.getDashboardStats(overdueDays: od);
@@ -9450,8 +9669,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         _stats = stats;
         _pendingCollections = (data['pendingCollections'] as num?)?.toDouble() ?? 0.0;
+        _refundDueTotal = (data['refundDueTotal'] as num?)?.toDouble() ?? 0.0;
+        _openArCount = (data['openArCount'] as num?)?.toInt() ?? 0;
         _pendingPayables = (data['pendingPayables'] as num?)?.toDouble() ?? 0.0;
-        _topCustomers = data['topCustomers'];
+        _overpaidPoTotal = (data['overpaidPoTotal'] as num?)?.toDouble() ?? 0.0;
+        _openPoCount = (data['openPoCount'] as num?)?.toInt() ?? 0;
+        _activeCustomers = (data['activeCustomers'] as num?)?.toInt() ?? 0;
+        _periods = Map<String, dynamic>.from((data['periods'] as Map?) ?? {});
+        _topCustomers = List<Map<String, dynamic>>.from((data['topCustomers'] as List?) ?? const []);
         _overdueRentals = overdue;
         _overduePOs = overduePOs;
         _bizNameEmpty = (biz['name'] as String? ?? '').trim().isEmpty;
@@ -9472,18 +9697,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _nav(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
 
-  final Map<String, _QuickAction> _allActions = const {
-    'New Rental': _QuickAction(icon: Icons.playlist_add, label: 'New Rental', onTap: _dummy),
-    'New PO': _QuickAction(icon: Icons.add_shopping_cart, label: 'New PO', onTap: _dummy),
-    'Ledgers': _QuickAction(icon: Icons.account_balance_wallet, label: 'Ledgers', onTap: _dummy),
-    'Biz Info': _QuickAction(icon: Icons.store, label: 'Biz Info', onTap: _dummy),
-    'Proforma': _QuickAction(icon: Icons.receipt_long, label: 'Proforma', onTap: _dummy),
-    'Invoice': _QuickAction(icon: Icons.request_quote, label: 'Invoice', onTap: _dummy),
-    'Parties': _QuickAction(icon: Icons.people, label: 'Parties', onTap: _dummy),
-    'Inventory': _QuickAction(icon: Icons.inventory_2, label: 'Inventory', onTap: _dummy),
-    'Reports': _QuickAction(icon: Icons.bar_chart, label: 'Reports', onTap: _dummy),
+  static const Map<String, IconData> _actionIcons = {
+    'New Rental': Icons.add_circle_outline_rounded,
+    'New PO': Icons.add_shopping_cart_outlined,
+    'Ledgers': Icons.menu_book_outlined,
+    'Biz Info': Icons.business_outlined,
+    'Proforma': Icons.description_outlined,
+    'Invoice': Icons.receipt_long_outlined,
+    'Parties': Icons.people_outline_rounded,
+    'Inventory': Icons.inventory_2_outlined,
+    'Reports': Icons.bar_chart_rounded,
   };
-  static void _dummy() {}
 
   String _quickActionLabel(String key, AppLocalizations l10n) {
     switch (key) {
@@ -9517,7 +9741,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           builder: (_, setSt) => Wrap(
             spacing: 8,
             runSpacing: 6,
-            children: _allActions.keys.map((key) {
+            children: _actionIcons.keys.map((key) {
               final isSelected = currentSelected.contains(key);
               return FilterChip(
                 label: Text(_quickActionLabel(key, l10n)),
@@ -9558,15 +9782,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  static String _formatCompactSmartMoney(double amount, {bool forceZeroDecimals = false}) {
+    final isWhole = (amount - amount.roundToDouble()).abs() < 0.005;
+    return formatMoney(amount, decimals: (forceZeroDecimals || isWhole) ? 0 : 2);
+  }
+
   @override Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    if (_loading) return AppUI.skeletonListView(context);
+    if (_loading) return const _DashboardSkeleton();
     if (_error != null) return Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Icon(Icons.error_outline, color: Colors.redAccent, size: 48), const SizedBox(height: 16), Text(_error!), const SizedBox(height: 24), ElevatedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: Text(l10n.dashRetry))]));
 
     final s = AppProvider.of(context);
     final compact = s.isCompact;
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final greenCol = isDark ? const Color(0xFF10B981) : const Color(0xFF059669);
+    final redCol = isDark ? const Color(0xFFF43F5E) : const Color(0xFFE11D48);
+    final amberCol = cs.primary;
+    final mutedCol = Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.78) ?? cs.onSurfaceVariant;
+
+    final periodData = Map<String, dynamic>.from((_periods[_selectedPeriod] as Map?) ?? {});
+    final overdueCount = _stats['overdue'] ?? 0;
+    final activeRentalsCount = _stats['activeRentals'] ?? 0;
+    final activeOrdersCount = _stats['activeOrders'] ?? 0;
+    final itemsCount = _stats['items'] ?? 0;
+    final returnedCount = _stats['returned'] ?? 0;
+    final totalCustomersCount = _stats['customers'] ?? 0;
+    final enabledActions = appSettingsNotifier.quickActions.where((k) => _actionIcons.containsKey(k)).toList();
+
+    final String arSubline = '$_openArCount open${_refundDueTotal > 0.01 ? ' • ${_formatCompactSmartMoney(_refundDueTotal, forceZeroDecimals: true)} refund' : ''}';
+    final String apSubline = '$_openPoCount ${_openPoCount == 1 ? 'PO' : 'POs'}${_overpaidPoTotal > 0.01 ? ' • ${_formatCompactSmartMoney(_overpaidPoTotal, forceZeroDecimals: true)} overpaid' : ''}';
+    final String stockSubline = _activeCustomers > 0
+        ? '$_activeCustomers active ${_activeCustomers == 1 ? 'customer' : 'customers'}'
+        : '$totalCustomersCount ${totalCustomersCount == 1 ? 'customer' : 'customers'}';
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -9577,85 +9826,139 @@ class _DashboardScreenState extends State<DashboardScreen> {
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: EdgeInsets.fromLTRB(s.pagePadding.left, s.pagePadding.top, s.pagePadding.right, s.pagePadding.bottom + bottomInset + (compact ? 12 : 20)),
           children: [
-            IntrinsicHeight(child: Row(children: [
-              Expanded(child: _StatCard(label: l10n.dashTotalItems, value: '${_stats['items'] ?? 0}', icon: Icons.inventory_2_outlined, color: Colors.blue, onTap: () => widget.onSwitchTab?.call(1))),
-              SizedBox(width: s.gapSm),
-              Expanded(child: _StatCard(label: l10n.dashActiveRentalItems, value: '${_stats['activeRentals'] ?? 0}', subtitle: '${_stats['activeOrders'] ?? 0} orders', icon: Icons.handshake_outlined, color: Colors.orange, onTap: () => widget.onSwitchTab?.call(2))),
-            ])),
-            SizedBox(height: s.gapSm),
-            IntrinsicHeight(child: Row(children: [
-              Expanded(child: _StatCard(label: l10n.dashCustomers, value: '${_stats['customers'] ?? 0}', icon: Icons.people_outline, color: Colors.purple, onTap: () => _nav(const PartiesManagementScreen()))),
-              SizedBox(width: s.gapSm),
-              Expanded(child: _StatCard(label: l10n.dashReturnedItems, value: '${_stats['returned'] ?? 0}', subtitle: '${_stats['returnedOrders'] ?? 0} invoices', icon: Icons.check_circle_outline, color: Colors.green, onTap: () => widget.onSwitchTab?.call(3))),
-            ])),
+            // Unified Hero Profit Chart Card + 2x2 Hairline KPI Grid
+            Container(
+              decoration: BoxDecoration(
+                color: cs.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: cs.outlineVariant, width: 1),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _DashboardProfitChartCard(
+                    period: _selectedPeriod,
+                    periodData: periodData,
+                    compact: compact,
+                    greenColor: greenCol,
+                    redColor: redCol,
+                    amberColor: amberCol,
+                    mutedColor: mutedCol,
+                    onPeriodChanged: (p) {
+                      if (p == _selectedPeriod) return;
+                      HapticFeedback.selectionClick();
+                      setState(() => _selectedPeriod = p);
+                    },
+                  ),
+                  Divider(height: 1, thickness: 1, color: cs.outlineVariant),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _DashboardKpiCell(
+                            label: l10n.dashReceivablesAr,
+                            dotColor: greenCol,
+                            valueText: _formatCompactSmartMoney(_pendingCollections),
+                            valueColor: greenCol,
+                            subline: arSubline,
+                            sublineColor: mutedCol,
+                            compact: compact,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              _nav(const PaymentLedgerScreen(initialLedgerType: 'Customer Ledger (A/R)', initialTabIndex: 0));
+                            },
+                          ),
+                        ),
+                        VerticalDivider(width: 1, thickness: 1, color: cs.outlineVariant),
+                        Expanded(
+                          child: _DashboardKpiCell(
+                            label: l10n.dashPayablesAp,
+                            dotColor: redCol,
+                            valueText: _formatCompactSmartMoney(_pendingPayables),
+                            valueColor: redCol,
+                            subline: apSubline,
+                            sublineColor: mutedCol,
+                            compact: compact,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              _nav(const PaymentLedgerScreen(initialLedgerType: 'Vendor Ledger (A/P)', initialTabIndex: 0));
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, thickness: 1, color: cs.outlineVariant),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _DashboardKpiCell(
+                            label: 'Active Rentals',
+                            valueText: '$activeRentalsCount',
+                            valueSuffix: ' / $activeOrdersCount ${activeOrdersCount == 1 ? 'order' : 'orders'}',
+                            subline: overdueCount > 0
+                                ? '$overdueCount overdue ${overdueCount == 1 ? 'item' : 'items'}'
+                                : 'No overdue items',
+                            sublineColor: overdueCount > 0 ? amberCol : mutedCol,
+                            sublineBold: overdueCount > 0,
+                            compact: compact,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              widget.onSwitchTab?.call(2);
+                            },
+                          ),
+                        ),
+                        VerticalDivider(width: 1, thickness: 1, color: cs.outlineVariant),
+                        Expanded(
+                          child: _DashboardKpiCell(
+                            label: 'Stock & Returns',
+                            valueText: '$itemsCount',
+                            valueSuffix: ' items • $returnedCount Return',
+                            subline: stockSubline,
+                            sublineColor: mutedCol,
+                            compact: compact,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              widget.onSwitchTab?.call(1);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
             SizedBox(height: s.gapMd),
 
-            Row(
-              children: [
-                Expanded(
-                  child: AppUI.accentCard(
-                    context,
-                    margin: EdgeInsets.zero,
-                    accentColor: Colors.green,
-                    tintColor: Colors.green,
-                    padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 10 : 12),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _nav(const PaymentLedgerScreen(initialLedgerType: 'Customer Ledger (A/R)', initialTabIndex: 0));
-                    },
-                    child: Row(children: [
-                      Icon(Icons.account_balance_wallet_outlined, color: Colors.green, size: compact ? 18 : 20),
-                      const SizedBox(width: 8),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(l10n.dashReceivablesAr, style: TextStyle(fontWeight: FontWeight.w700, fontSize: compact ? 12.5 : 13.5)),
-                        Text(formatMoney(_pendingCollections, decimals: 0), style: kTabularStyle.copyWith(fontWeight: FontWeight.w800, fontSize: compact ? 14 : 15, color: Colors.green)),
-                      ])),
-                    ]),
+            // Horizontal Scrollable Quick Action Pill Row
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final k in enabledActions) ...[
+                    _DashboardQuickActionPill(
+                      icon: _actionIcons[k]!,
+                      label: _quickActionLabel(k, l10n),
+                      compact: compact,
+                      onTap: () => _handleQuickAction(k),
+                    ),
+                    SizedBox(width: s.gapSm),
+                  ],
+                  _DashboardQuickActionPill(
+                    icon: Icons.tune_rounded,
+                    label: l10n.dashCustomize,
+                    compact: compact,
+                    muted: true,
+                    onTap: _editQuickActions,
                   ),
-                ),
-                SizedBox(width: s.gapSm),
-                Expanded(
-                  child: AppUI.accentCard(
-                    context,
-                    margin: EdgeInsets.zero,
-                    accentColor: Colors.redAccent,
-                    tintColor: Colors.redAccent,
-                    padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 10 : 12),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _nav(const PaymentLedgerScreen(initialLedgerType: 'Vendor Ledger (A/P)', initialTabIndex: 0));
-                    },
-                    child: Row(children: [
-                      Icon(Icons.shopping_bag_outlined, color: Colors.redAccent, size: compact ? 18 : 20),
-                      const SizedBox(width: 8),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(l10n.dashPayablesAp, style: TextStyle(fontWeight: FontWeight.w700, fontSize: compact ? 12.5 : 13.5)),
-                        Text(formatMoney(_pendingPayables, decimals: 0), style: kTabularStyle.copyWith(fontWeight: FontWeight.w800, fontSize: compact ? 14 : 15, color: Colors.redAccent)),
-                      ])),
-                    ]),
-                  ),
-                ),
-              ],
-            ),
-
-            SizedBox(height: s.gapMd + 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(l10n.dashQuickActions, style: TextStyle(fontSize: compact ? 14.5 : 16, fontWeight: FontWeight.w700)),
-                IconButton(icon: Icon(Icons.tune_rounded, size: compact ? 18 : 20, color: cs.primary), tooltip: l10n.dashCustomize, onPressed: _editQuickActions, padding: EdgeInsets.zero, constraints: const BoxConstraints()),
-              ],
-            ),
-            SizedBox(height: s.gapSm + 2),
-
-            GridView.count(
-              crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-              crossAxisSpacing: s.gapSm, mainAxisSpacing: s.gapSm,
-              childAspectRatio: compact ? 1.55 : 1.35,
-              children: appSettingsNotifier.quickActions.where((k) => _allActions.containsKey(k)).map((k) {
-                final action = _allActions[k] as _QuickAction;
-                return _QuickAction(icon: action.icon, label: _quickActionLabel(k, l10n), onTap: () => _handleQuickAction(k));
-              }).toList(),
+                ],
+              ),
             ),
 
             if (!_setupDismissed && (_bizNameEmpty || (_stats['items'] ?? 0) == 0 || (_stats['customers'] ?? 0) == 0)) ...[
@@ -9844,7 +10147,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
 class InventoryTab extends StatefulWidget {
   final ScrollController? scrollController;
-  const InventoryTab({super.key, this.scrollController});
+  final bool isTab;
+  const InventoryTab({super.key, this.scrollController, this.isTab = false});
   @override
   State<InventoryTab> createState() => _InventoryTabState();
 }
@@ -9853,8 +10157,13 @@ class _InventoryTabState extends State<InventoryTab> {
   List<Map<String, dynamic>> _items = [];
   List<String> _categories = ['All'];
   String _selectedCategory = 'All';
+  String _stockFilter = 'All'; // All, In Stock, Out / Rented, Zero Stock, Has Lost
+  String _cycleFilter = 'All'; // All, Daily, Monthly
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
+
+  int get _advFilterCount =>
+      (_stockFilter != 'All' ? 1 : 0) + (_cycleFilter != 'All' ? 1 : 0);
 
   @override
   void initState() { super.initState(); _load(); }
@@ -9862,10 +10171,64 @@ class _InventoryTabState extends State<InventoryTab> {
   void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
 
   Future<void> _load() async {
-    final items = await DatabaseHelper.getItems(search: _searchCtrl.text, category: _selectedCategory);
+    var items = await DatabaseHelper.getItems(search: _searchCtrl.text, category: _selectedCategory);
     final cats  = await DatabaseHelper.getCategories();
+    if (_stockFilter != 'All') {
+      items = items.where((it) {
+        final total = it['total'] as int? ?? 0;
+        final rented = it['rented'] as int? ?? 0;
+        final lost = it['lostQty'] as int? ?? 0;
+        final avail = (total - rented - lost).clamp(0, total);
+        return switch (_stockFilter) {
+          'In Stock' => avail > 0,
+          'Out / Rented' => rented > 0,
+          'Zero Stock' => avail == 0,
+          'Has Lost' => lost > 0,
+          _ => true,
+        };
+      }).toList();
+    }
+    if (_cycleFilter != 'All') {
+      items = items.where((it) {
+        final bu = ((it['billingUnit'] as String?) ?? 'day') == 'month' ? 'Monthly' : 'Daily';
+        return bu == _cycleFilter;
+      }).toList();
+    }
     if (!mounted) return;
     setState(() { _items = items; _categories = ['All', ...cats.where((c) => c.isNotEmpty)]; });
+  }
+
+  Future<void> _showInventoryFilters() async {
+    String tmpStock = _stockFilter;
+    String tmpCycle = _cycleFilter;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter Inventory',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Stock Status',
+          options: const ['All', 'In Stock', 'Out / Rented', 'Zero Stock', 'Has Lost'],
+          selected: tmpStock,
+          onSelected: (v) => setSt(() => tmpStock = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Billing Cycle',
+          options: const ['All', 'Daily', 'Monthly'],
+          selected: tmpCycle,
+          onSelected: (v) => setSt(() => tmpCycle = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _stockFilter = 'All'; _cycleFilter = 'All'; });
+        _load();
+      },
+      onApply: () {
+        setState(() { _stockFilter = tmpStock; _cycleFilter = tmpCycle; });
+        _load();
+      },
+    );
   }
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
@@ -10329,9 +10692,15 @@ class _InventoryTabState extends State<InventoryTab> {
 
     final l10n = AppLocalizations.of(context);
     return Scaffold(
-      appBar: Navigator.canPop(context) ? AppBar(title: Text(l10n.tabInventory)) : null,
+      appBar: widget.isTab ? null : AppBar(title: Text(l10n.tabInventory)),
       body: Column(children: [
-        _SearchBar(controller: _searchCtrl, hint: l10n.searchItems, onClear: () { _searchCtrl.clear(); _load(); }, onChanged: _onSearch),
+        _SearchBar(
+          controller: _searchCtrl,
+          hint: l10n.searchItems,
+          onClear: () { _searchCtrl.clear(); _load(); },
+          onChanged: _onSearch,
+          extraAction: AppUI.filterTuneButton(context, count: _advFilterCount, onPressed: _showInventoryFilters),
+        ),
         if (_categories.length > 1)
           SizedBox(height: compact ? 38 : 44, child: ListView.separated(
             padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 4 : 6),
@@ -10394,112 +10763,117 @@ class _InventoryTabState extends State<InventoryTab> {
                   TextSpan(text: 'HSN/Code: ${(it['taxCode'] as String).trim()}', style: TextStyle(color: mutedColor)),
               ];
 
-              return Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: Row(children: [
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
+              return Card(margin: EdgeInsets.only(bottom: s.gapSm), child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
                     Expanded(child: Text(it['name'] ?? '', style: TextStyle(fontSize: compact ? 15 : 16, fontWeight: FontWeight.w700))),
-                    if (cat.isNotEmpty && cat != 'General')
+                    if (cat.isNotEmpty && cat != 'General') ...[
                       AppUI.tag(cat, cs.primary, bordered: false, fontSize: 10, radius: 6),
-                  ]),
-                  SizedBox(height: compact ? 4 : 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 2,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        '$avail ${l10n.invFree}',
-                        style: kTabularStyle.copyWith(
-                          fontSize: compact ? 12.5 : 13,
-                          fontWeight: FontWeight.w700,
-                          color: avail > 0 ? Colors.green : Colors.redAccent,
-                        ),
-                      ),
-                      Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
-                      InkWell(
-                        onTap: rented > 0 ? () => _showActiveHolders(it) : null,
-                        borderRadius: BorderRadius.circular(4),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-                          child: Text(
-                            '$rented ${l10n.invOut}',
-                            style: kTabularStyle.copyWith(
-                              fontSize: compact ? 12.5 : 13,
-                              fontWeight: rented > 0 ? FontWeight.w600 : FontWeight.w400,
-                              color: rented > 0 ? Colors.orange : mutedColor,
-                              decoration: rented > 0 ? TextDecoration.underline : null,
-                              decorationColor: Colors.orange.withValues(alpha: 0.55),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
-                      Text(
-                        '$total${((it['unit'] as String?) ?? '').trim().isNotEmpty ? ' ${(it['unit'] as String).trim()}' : ''} ${l10n.invTotal}',
-                        style: kTabularStyle.copyWith(fontSize: compact ? 12.5 : 13, color: mutedColor),
-                      ),
-                      if (lost > 0) ...[
-                        Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
-                        Text(
-                          '$lost ${l10n.invLost}',
-                          style: kTabularStyle.copyWith(
-                            fontSize: compact ? 12.5 : 13,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.redAccent,
-                          ),
-                        ),
-                      ],
+                      const SizedBox(width: 4),
                     ],
-                  ),
-                  if (rateItems.isNotEmpty)
-                    Padding(
-                      padding: EdgeInsets.only(top: compact ? 2 : 3),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 2,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          for (int idx = 0; idx < rateItems.length; idx++) ...[
-                            if (idx > 0) Text('•', style: TextStyle(fontSize: compact ? 11.5 : 12, color: mutedColor)),
-                            Text.rich(
-                              TextSpan(
-                                style: TextStyle(fontSize: compact ? 12 : 12.5, color: mutedColor),
-                                children: [rateItems[idx]],
-                              ),
-                            ),
-                          ],
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: PopupMenuButton<String>(
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.more_vert, size: 19),
+                        tooltip: 'Options',
+                        onSelected: (val) {
+                          if (val == 'holders') { _showActiveHolders(it); }
+                          if (val == 'edit') { _showItemDialog(item: it); }
+                          if (val == 'repair') { _showMaintenanceDialog(it); }
+                          if (val == 'history') { _showMaintenanceHistory(it); }
+                        },
+                        itemBuilder: (_) => [
+                          if (rented > 0) PopupMenuItem(value: 'holders', child: Row(children: [const Icon(Icons.people_outline, size: 18, color: Colors.orange), const SizedBox(width: 8), Text('${l10n.invActiveRenters} ($rented)')])),
+                          PopupMenuItem(value: 'edit', child: Row(children: [const Icon(Icons.edit_outlined, size: 18), const SizedBox(width: 8), Text(l10n.invEditDetails)])),
+                          PopupMenuItem(value: 'repair', child: Row(children: [const Icon(Icons.build_circle_outlined, size: 18, color: Colors.blueGrey), const SizedBox(width: 8), Text(l10n.invLogRepair)])),
+                          PopupMenuItem(value: 'history', child: Row(children: [const Icon(Icons.history, size: 18, color: Colors.blue), const SizedBox(width: 8), Text(l10n.invRepairHistory)])),
                         ],
                       ),
                     ),
-                  if ((it['notes'] as String? ?? '').isNotEmpty)
-                    Padding(padding: const EdgeInsets.only(top: 4), child: Text(it['notes'] as String, style: TextStyle(color: mutedColor, fontSize: 12))),
-                ])),
-                SizedBox(
-                  width: 32,
-                  child: PopupMenuButton<String>(
-                    padding: EdgeInsets.zero,
-                    icon: const Icon(Icons.more_vert, size: 22),
-                    tooltip: 'Options',
-                    onSelected: (val) {
-                      if (val == 'holders') { _showActiveHolders(it); }
-                      if (val == 'edit') { _showItemDialog(item: it); }
-                      if (val == 'repair') { _showMaintenanceDialog(it); }
-                      if (val == 'history') { _showMaintenanceHistory(it); }
-                    },
-                    itemBuilder: (_) => [
-                      if (rented > 0) PopupMenuItem(value: 'holders', child: Row(children: [const Icon(Icons.people_outline, size: 18, color: Colors.orange), const SizedBox(width: 8), Text('${l10n.invActiveRenters} ($rented)')])),
-                      PopupMenuItem(value: 'edit', child: Row(children: [const Icon(Icons.edit_outlined, size: 18), const SizedBox(width: 8), Text(l10n.invEditDetails)])),
-                      PopupMenuItem(value: 'repair', child: Row(children: [const Icon(Icons.build_circle_outlined, size: 18, color: Colors.blueGrey), const SizedBox(width: 8), Text(l10n.invLogRepair)])),
-                      PopupMenuItem(value: 'history', child: Row(children: [const Icon(Icons.history, size: 18, color: Colors.blue), const SizedBox(width: 8), Text(l10n.invRepairHistory)])),
-                    ],
-                  ),
+                  ],
                 ),
+                SizedBox(height: compact ? 4 : 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '$avail ${l10n.invFree}',
+                      style: kTabularStyle.copyWith(
+                        fontSize: compact ? 12.5 : 13,
+                        fontWeight: FontWeight.w700,
+                        color: avail > 0 ? Colors.green : Colors.redAccent,
+                      ),
+                    ),
+                    Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
+                    InkWell(
+                      onTap: rented > 0 ? () => _showActiveHolders(it) : null,
+                      borderRadius: BorderRadius.circular(4),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+                        child: Text(
+                          '$rented ${l10n.invOut}',
+                          style: kTabularStyle.copyWith(
+                            fontSize: compact ? 12.5 : 13,
+                            fontWeight: rented > 0 ? FontWeight.w600 : FontWeight.w400,
+                            color: rented > 0 ? Colors.orange : mutedColor,
+                            decoration: rented > 0 ? TextDecoration.underline : null,
+                            decorationColor: Colors.orange.withValues(alpha: 0.55),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
+                    Text(
+                      '$total${((it['unit'] as String?) ?? '').trim().isNotEmpty ? ' ${(it['unit'] as String).trim()}' : ''} ${l10n.invTotal}',
+                      style: kTabularStyle.copyWith(fontSize: compact ? 12.5 : 13, color: mutedColor),
+                    ),
+                    if (lost > 0) ...[
+                      Text('•', style: TextStyle(fontSize: 12, color: mutedColor)),
+                      Text(
+                        '$lost ${l10n.invLost}',
+                        style: kTabularStyle.copyWith(
+                          fontSize: compact ? 12.5 : 13,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.redAccent,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (rateItems.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(top: compact ? 2 : 3),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        for (int idx = 0; idx < rateItems.length; idx++) ...[
+                          if (idx > 0) Text('•', style: TextStyle(fontSize: compact ? 11.5 : 12, color: mutedColor)),
+                          Text.rich(
+                            TextSpan(
+                              style: TextStyle(fontSize: compact ? 12 : 12.5, color: mutedColor),
+                              children: [rateItems[idx]],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                if ((it['notes'] as String? ?? '').isNotEmpty)
+                  Padding(padding: const EdgeInsets.only(top: 4), child: Text(it['notes'] as String, style: TextStyle(color: mutedColor, fontSize: 12))),
               ])));
             },
           ),
         ))),
       ]),
       floatingActionButton: FloatingActionButton(
+        heroTag: 'fab_inventory',
         onPressed: _showItemDialog,
         tooltip: l10n.invAddItem,
         child: const Icon(Icons.add),
@@ -10512,12 +10886,14 @@ class _InventoryTabState extends State<InventoryTab> {
 
 class ActiveCustomerRentalsTab extends StatefulWidget {
   final ScrollController? scrollController;
+  final bool isTab;
   final int? initialOrderId;
   final int? initialFallbackRentalId;
   final String? initialDisplayDocNumber;
   const ActiveCustomerRentalsTab({
     super.key,
     this.scrollController,
+    this.isTab = false,
     this.initialOrderId,
     this.initialFallbackRentalId,
     this.initialDisplayDocNumber,
@@ -10535,6 +10911,12 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   String _filterMode = 'All Active';
+  bool _overdueOnly = false;
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_overdueOnly ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
 
   bool get _isScoped =>
       widget.initialOrderId != null ||
@@ -10562,10 +10944,24 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
         }
         return true;
       }).toList();
-    } else if (_filterMode == 'Rentals Only') {
-      active = active.where((g) => !g.isSale).toList();
-    } else if (_filterMode == 'Pending Delivery') {
-      active = active.where((g) => g.isSale).toList();
+    } else {
+      if (_filterMode == 'Rentals Only') {
+        active = active.where((g) => !g.isSale).toList();
+      } else if (_filterMode == 'Pending Delivery') {
+        active = active.where((g) => g.isSale).toList();
+      }
+      if (_overdueOnly) {
+        active = active.where((g) => g.isOverdueGroup(appSettingsNotifier.overdueDays)).toList();
+      }
+      final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+      if (range != null) {
+        final start = DateTime(range.start.year, range.start.month, range.start.day);
+        final end = DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59);
+        active = active.where((g) {
+          final d = DateTime.tryParse(g.checkoutDate);
+          return d != null && !d.isBefore(start) && !d.isAfter(end);
+        }).toList();
+      }
     }
     _applySort(active, _sortMode);
     if (!mounted) return;
@@ -10575,6 +10971,55 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
       _allocatedCredits = allocs;
       _allocatedCreditDetails = allocDetails;
     });
+  }
+
+  Future<void> _showActiveFilters() async {
+    String tmpMode = _filterMode;
+    String tmpSort = _sortMode;
+    String tmpOverdue = _overdueOnly ? 'Overdue Only' : 'All';
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter & Sort Active Orders',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Order Type',
+          options: const ['All Active', 'Rentals Only', 'Pending Delivery'],
+          selected: tmpMode,
+          onSelected: (v) => setSt(() => tmpMode = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Schedule Status',
+          options: const ['All', 'Overdue Only'],
+          selected: tmpOverdue,
+          onSelected: (v) => setSt(() => tmpOverdue = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: kSortOptions,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filterMode = 'All Active'; _sortMode = kSortOptions.first; _overdueOnly = false; _datePreset = 'All Time'; _customDateRange = null; });
+        _load();
+      },
+      onApply: () {
+        setState(() { _filterMode = tmpMode; _sortMode = tmpSort; _overdueOnly = tmpOverdue == 'Overdue Only'; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        _load();
+      },
+    );
   }
 
   void _onSearch(String _) {
@@ -10644,14 +11089,13 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final canPop = Navigator.canPop(context);
     final scopedLabel = widget.initialDisplayDocNumber?.trim().isNotEmpty == true
         ? widget.initialDisplayDocNumber!.trim()
         : 'Order #${widget.initialOrderId ?? widget.initialFallbackRentalId}';
 
     final l10n = AppLocalizations.of(context);
     return Scaffold(
-      appBar: canPop ? AppBar(title: Text(_isScoped ? scopedLabel : l10n.activeOrdersTitle)) : null,
+      appBar: widget.isTab ? null : AppBar(title: Text(_isScoped ? scopedLabel : l10n.activeOrdersTitle)),
       body: Column(children: [
         if (_isScoped) AppUI.scopedBanner(context, 'Showing Active Order for $scopedLabel'),
         if (!_isScoped)
@@ -10660,12 +11104,11 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
             hint: l10n.searchActiveOrders,
             onClear: () { _searchCtrl.clear(); _load(); },
             onChanged: _onSearch,
-            filterValue: _filterMode,
-            filterOptions: const ['All Active', 'Rentals Only', 'Pending Delivery'],
-            onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
-            sortValue: _sortMode,
-            sortOptions: kSortOptions,
-            onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
+            extraAction: AppUI.filterTuneButton(
+              context,
+              count: _advFilterCount + (_filterMode != 'All Active' ? 1 : 0) + (_sortMode != kSortOptions.first ? 1 : 0),
+              onPressed: _showActiveFilters,
+            ),
           ),
         SizedBox(height: s.gapSm),
         Expanded(child: _groups.isEmpty
@@ -10682,6 +11125,7 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
         ))),
       ]),
       floatingActionButton: _isScoped ? null : FloatingActionButton(
+        heroTag: 'fab_active_rentals',
         onPressed: () => AppUI.showOrderModePicker(context, isVendor: false, onDone: _load),
         tooltip: l10n.menuNewOrder,
         child: const Icon(Icons.add),
@@ -10709,6 +11153,10 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   String _filterMode = 'All';
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount => _datePreset != 'All Time' ? 1 : 0;
 
   @override
   void initState() { super.initState(); _load(); }
@@ -10729,6 +11177,15 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
     } else if (_filterMode == 'Cancelled') {
       history = history.where((g) => g.isCancelled).toList();
     }
+    final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+    if (range != null) {
+      final start = DateTime(range.start.year, range.start.month, range.start.day);
+      final end = DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59);
+      history = history.where((g) {
+        final d = DateTime.tryParse(g.checkoutDate);
+        return d != null && !d.isBefore(start) && !d.isAfter(end);
+      }).toList();
+    }
     _applySort(history, _sortMode);
     final paymentMap = await DatabaseHelper.getPaymentLogsForGroups(history);
     final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('order');
@@ -10742,6 +11199,47 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
       _allocatedCredits = allocs;
       _allocatedCreditDetails = allocDetails;
     });
+  }
+
+  Future<void> _showHistoryFilters() async {
+    String tmpMode = _filterMode;
+    String tmpSort = _sortMode;
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter & Sort History',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Filter',
+          options: const ['All', 'Rentals Only', 'Direct Sales Only', 'Settled / Closed', 'Outstanding / Open', 'Cancelled'],
+          selected: tmpMode,
+          onSelected: (v) => setSt(() => tmpMode = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: kSortOptions,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filterMode = 'All'; _sortMode = kSortOptions.first; _datePreset = 'All Time'; _customDateRange = null; });
+        _load();
+      },
+      onApply: () {
+        setState(() { _filterMode = tmpMode; _sortMode = tmpSort; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        _load();
+      },
+    );
   }
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
@@ -10797,12 +11295,11 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
           hint: AppLocalizations.of(context).searchHistory,
           onClear: () { _searchCtrl.clear(); _load(); },
           onChanged: _onSearch,
-          filterValue: _filterMode,
-          filterOptions: const ['All', 'Rentals Only', 'Direct Sales Only', 'Settled / Closed', 'Outstanding / Open', 'Cancelled'],
-          onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
-          sortValue: _sortMode,
-          sortOptions: kSortOptions,
-          onSortChanged: (v) { setState(() => _sortMode = v); _applySort(_groups, v); setState(() {}); },
+          extraAction: AppUI.filterTuneButton(
+            context,
+            count: _advFilterCount + (_filterMode != 'All' ? 1 : 0) + (_sortMode != kSortOptions.first ? 1 : 0),
+            onPressed: _showHistoryFilters,
+          ),
         ),
         SizedBox(height: s.gapSm),
         Expanded(child: _groups.isEmpty
@@ -11507,7 +12004,12 @@ class _PartiesListTab extends StatefulWidget {
 class _PartiesListTabState extends State<_PartiesListTab> {
   List<Map<String, dynamic>> _parties = []; Map<int, double> _owedBalances = {}; Map<int, int> _attachmentCounts = {};
   final _searchCtrl = TextEditingController(); Timer? _debounce;
-  String _filterMode = 'All';
+  final String _filterMode = 'All';
+  String _balanceFilter = 'All'; // All, Has Balance, Clear
+  String _statusFilter = 'All'; // All, Active, Flagged
+
+  int get _advFilterCount =>
+      (_balanceFilter != 'All' ? 1 : 0) + (_statusFilter != 'All' ? 1 : 0);
 
   @override void initState() { super.initState(); _load(); }
   @override void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
@@ -11529,12 +12031,55 @@ class _PartiesListTabState extends State<_PartiesListTab> {
     } else if (_filterMode == 'Blacklisted') {
       filtered = filtered.where((c) => (c['isBlacklisted'] as int? ?? 0) == 1).toList();
     }
+    if (_balanceFilter == 'Has Balance') {
+      filtered = filtered.where((c) => (bals[c['id']] ?? 0.0).abs() > 0.01).toList();
+    } else if (_balanceFilter == 'Clear') {
+      filtered = filtered.where((c) => (bals[c['id']] ?? 0.0).abs() <= 0.01).toList();
+    }
+    if (_statusFilter == 'Active') {
+      filtered = filtered.where((c) => (c['isBlacklisted'] as int? ?? 0) == 0).toList();
+    } else if (_statusFilter == 'Flagged') {
+      filtered = filtered.where((c) => (c['isBlacklisted'] as int? ?? 0) == 1).toList();
+    }
     if (!mounted) return;
     setState(() {
       _parties = filtered;
       _owedBalances = bals;
       _attachmentCounts = attCounts;
     });
+  }
+
+  Future<void> _showPartyFilters() async {
+    String tmpBal = _balanceFilter;
+    String tmpStatus = _statusFilter;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter ${widget.partyType}s',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Balance',
+          options: const ['All', 'Has Balance', 'Clear'],
+          selected: tmpBal,
+          onSelected: (v) => setSt(() => tmpBal = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Account Status',
+          options: const ['All', 'Active', 'Flagged'],
+          selected: tmpStatus,
+          onSelected: (v) => setSt(() => tmpStatus = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _balanceFilter = 'All'; _statusFilter = 'All'; });
+        _load();
+      },
+      onApply: () {
+        setState(() { _balanceFilter = tmpBal; _statusFilter = tmpStatus; });
+        _load();
+      },
+    );
   }
 
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
@@ -11562,9 +12107,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
           hint: widget.partyType == 'Supplier' ? l10n.searchSuppliers : l10n.searchCustomers,
           onClear: () { _searchCtrl.clear(); _load(); },
           onChanged: _onSearch,
-          filterValue: _filterMode,
-          filterOptions: [l10n.partiesFilterAll, l10n.partiesFilterWithBalance, l10n.partiesFilterBlacklisted],
-          onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
+          extraAction: AppUI.filterTuneButton(context, count: _advFilterCount, onPressed: _showPartyFilters),
         ),
         SizedBox(height: s.gapSm),
         Expanded(child: _parties.isEmpty ? Center(child: Text(widget.partyType == 'Supplier' ? l10n.partiesNoSuppliers : l10n.partiesNoCustomers)) : Scrollbar(
@@ -11710,7 +12253,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
           ),
         )),
       ]),
-      floatingActionButton: FloatingActionButton(onPressed: () => _showPartyDialog(), tooltip: 'Add ${widget.partyType}', child: Icon(widget.partyType == 'Customer' ? Icons.person_add : Icons.domain_add)),
+      floatingActionButton: FloatingActionButton(heroTag: 'fab_parties_${widget.partyType}', onPressed: () => _showPartyDialog(), tooltip: 'Add ${widget.partyType}', child: Icon(widget.partyType == 'Customer' ? Icons.person_add : Icons.domain_add)),
     );
   }
 }
@@ -11738,6 +12281,48 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_datePreset != 'All Time' ? 1 : 0) + (_sortMode != kSortOptions.first ? 1 : 0);
+
+  Future<void> _showProfileFilters() async {
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    String tmpSort = _sortMode;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: widget.partyType == 'Supplier' ? 'Filter & Sort Procurement' : 'Filter & Sort History',
+      bodyBuilder: (setSt) => [
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: kSortOptions,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () => setState(() {
+        _datePreset = 'All Time';
+        _customDateRange = null;
+        _sortMode = kSortOptions.first;
+        _applyFilter();
+      }),
+      onApply: () => setState(() {
+        _datePreset = tmpDate;
+        _customDateRange = tmpRange;
+        _sortMode = tmpSort;
+        _applyFilter();
+      }),
+    );
+  }
 
   @override void initState() { super.initState(); _customer = widget.party; _load(); }
   @override void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
@@ -11812,9 +12397,18 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
 
   void _applyFilter() {
     final q = _searchCtrl.text.trim().toLowerCase();
+    final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+    final start = range != null ? DateTime(range.start.year, range.start.month, range.start.day) : null;
+    final end = range != null ? DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59) : null;
     if (widget.partyType == 'Supplier') {
       var f = List<Map<String, dynamic>>.from(_allPOs);
       if (q.isNotEmpty) f = f.where((p) => (p['poNumber']?.toString().toLowerCase() ?? '').contains(q) || (p['billNumber']?.toString().toLowerCase() ?? '').contains(q) || (p['itemsSummary']?.toString().toLowerCase() ?? '').contains(q)).toList();
+      if (start != null && end != null) {
+        f = f.where((p) {
+          final d = DateTime.tryParse((p['orderDate'] as String?) ?? '');
+          return d != null && !d.isBefore(start) && !d.isAfter(end);
+        }).toList();
+      }
       _applyPOSort(f, _sortMode);
       _supplierPOs = f;
     } else {
@@ -11828,6 +12422,12 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
           g.notes.toLowerCase().contains(q) ||
           g.items.any((i) => (i['itemName'] as String? ?? '').toLowerCase().contains(q)),
         ).toList();
+      }
+      if (start != null && end != null) {
+        f = f.where((g) {
+          final d = DateTime.tryParse(g.checkoutDate);
+          return d != null && !d.isBefore(start) && !d.isAfter(end);
+        }).toList();
       }
       _applySort(f, _sortMode);
       _history = f;
@@ -12175,9 +12775,11 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                 padding: EdgeInsets.zero,
                 onClear: () { _searchCtrl.clear(); setState(_applyFilter); },
                 onChanged: _onSearch,
-                sortValue: _sortMode,
-                sortOptions: kSortOptions,
-                onSortChanged: (v) => setState(() { _sortMode = v; _applyFilter(); }),
+                extraAction: AppUI.filterTuneButton(
+                  context,
+                  count: _advFilterCount,
+                  onPressed: _showProfileFilters,
+                ),
               ),
               SizedBox(height: s.gapMd),
               if (isSupplier) ...[
@@ -12637,6 +13239,63 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   late String _filterMode;
+  bool _overdueOnly = false;
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_overdueOnly ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
+
+  Future<void> _showPOFilters() async {
+    final l10n = AppLocalizations.of(context);
+    final filterOpts = _getFilterOptions(l10n);
+    String tmpMode = filterOpts.contains(_filterMode) ? _filterMode : filterOpts.first;
+    String tmpSort = _sortMode;
+    String tmpOverdue = _overdueOnly ? 'Overdue Only' : 'All';
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter & Sort POs & Bills',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Filter',
+          options: filterOpts,
+          selected: tmpMode,
+          onSelected: (v) => setSt(() => tmpMode = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Schedule Status',
+          options: const ['All', 'Overdue Only'],
+          selected: tmpOverdue,
+          onSelected: (v) => setSt(() => tmpOverdue = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: kSortOptions,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filterMode = filterOpts.first; _sortMode = kSortOptions.first; _overdueOnly = false; _datePreset = 'All Time'; _customDateRange = null; });
+        _loadData();
+      },
+      onApply: () {
+        setState(() { _filterMode = tmpMode; _sortMode = tmpSort; _overdueOnly = tmpOverdue == 'Overdue Only'; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        _loadData();
+      },
+    );
+  }
 
   List<String> _getFilterOptions(AppLocalizations l10n) {
     if (widget.isReceivedFilter == false) {
@@ -12655,7 +13314,7 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
   @override
   void initState() {
     super.initState();
-    _filterMode = 'All POs';
+    _filterMode = '';
     _loadData();
   }
 
@@ -12721,6 +13380,26 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
         } else if (fNorm.contains('cancelled') || fNorm.contains('storn') || fNorm.contains('cancelad') || fNorm.contains('annul') || fNorm.contains('dibatalkan')) {
           filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
         }
+        if (_overdueOnly) {
+          final today = DateTime.now();
+          final todayStart = DateTime(today.year, today.month, today.day);
+          filtered = filtered.where((p) {
+            if ((p['isCancelled'] as int? ?? 0) == 1 || (p['isReceived'] as int? ?? 1) == 1) return false;
+            final due = DateTime.tryParse(p['expectedDeliveryDate'] as String? ?? '');
+            if (due != null) return DateTime(due.year, due.month, due.day).isBefore(todayStart);
+            final od = DateTime.tryParse(p['orderDate'] as String? ?? '');
+            return od != null && todayStart.difference(DateTime(od.year, od.month, od.day)).inDays > appSettingsNotifier.overdueDays;
+          }).toList();
+        }
+        final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+        if (range != null) {
+          final start = DateTime(range.start.year, range.start.month, range.start.day);
+          final end = DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59);
+          filtered = filtered.where((p) {
+            final d = DateTime.tryParse(p['orderDate'] as String? ?? '');
+            return d != null && !d.isBefore(start) && !d.isAfter(end);
+          }).toList();
+        }
       }
 
       _applyPOSort(filtered, _sortMode);
@@ -12770,12 +13449,11 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
               hint: widget.isReceivedFilter == false ? AppLocalizations.of(context).searchActivePos : AppLocalizations.of(context).searchVendorBills,
               onClear: () { _searchCtrl.clear(); _loadData(); },
               onChanged: _onSearch,
-              filterValue: _filterMode,
-              filterOptions: _getFilterOptions(l10n),
-              onFilterChanged: (v) { setState(() => _filterMode = v); _loadData(); },
-              sortValue: _sortMode,
-              sortOptions: kSortOptions,
-              onSortChanged: (v) { setState(() => _sortMode = v); _loadData(); },
+              extraAction: AppUI.filterTuneButton(
+                context,
+                count: _advFilterCount + ((_filterMode.isNotEmpty && _filterMode != _getFilterOptions(l10n).first) ? 1 : 0) + (_sortMode != kSortOptions.first ? 1 : 0),
+                onPressed: _showPOFilters,
+              ),
             ),
           SizedBox(height: s.gapSm),
           Expanded(
@@ -12817,6 +13495,7 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
         ],
       ),
       floatingActionButton: _isScoped ? null : FloatingActionButton(
+        heroTag: 'fab_vendor_orders_${widget.isReceivedFilter}',
         onPressed: () => AppUI.showOrderModePicker(context, isVendor: true, onDone: _loadData),
         tooltip: 'New Supplier Order',
         child: const Icon(Icons.add_shopping_cart),
@@ -13272,6 +13951,34 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
   @override void initState() { super.initState(); _initialTabIndex = widget.initialTabIndex.clamp(0, 1); _scopedOrderId = widget.initialOrderId; _scopedFallbackRentalId = widget.initialFallbackRentalId; _displayDocNumber = widget.initialDisplayDocNumber; _ledgerType = widget.initialLedgerType; _scrollCtrl.addListener(_onScroll); _load(); }
   @override void dispose() { _searchCtrl.dispose(); _scrollCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
 
+  int get _advFilterCount => _filterMode != kLedgerFilterOptions.first ? 1 : 0;
+
+  Future<void> _showLedgerFilters() async {
+    String tmpMode = kLedgerFilterOptions.contains(_filterMode) ? _filterMode : kLedgerFilterOptions.first;
+    final isVendor = _ledgerType == 'Vendor Ledger (A/P)';
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: isVendor ? 'Filter A/P Ledger' : 'Filter A/R Ledger',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Balance Status',
+          options: kLedgerFilterOptions,
+          selected: tmpMode,
+          onSelected: (v) => setSt(() => tmpMode = v),
+        ),
+      ],
+      onReset: () {
+        setState(() => _filterMode = kLedgerFilterOptions.first);
+        _load();
+      },
+      onApply: () {
+        setState(() => _filterMode = tmpMode);
+        _load();
+      },
+    );
+  }
+
   void _onScroll() { if (_scrollCtrl.position.pixels >= _scrollCtrl.position.maxScrollExtent - 200) _fetchPage(); }
 
   Future<void> _load() async {
@@ -13584,9 +14291,11 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
           hint: _displayDocNumber != null || _scopedOrderId != null ? 'Filtered by ID' : (!isVendor ? 'Search customer, phone, or invoice...' : 'Search supplier or PO...'),
           onClear: () { _searchCtrl.clear(); _load(); },
           onChanged: _onSearch,
-          filterValue: _filterMode,
-          filterOptions: kLedgerFilterOptions,
-          onFilterChanged: (v) { setState(() { _filterMode = v; _load(); }); },
+          extraAction: AppUI.filterTuneButton(
+            context,
+            count: _advFilterCount,
+            onPressed: _showLedgerFilters,
+          ),
         ),
         Card(
           margin: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapSm, s.pagePadding.right, s.gapSm),
@@ -13725,11 +14434,36 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                 if (!isCancelled && ro > 0.005) _txtRow('Over Adj.:', '+ ${formatMoney(ro)}'),
                 if (!isCancelled && poId != null && (_pendingClaimsByDoc[poId] ?? 0.0) > 0.009)
                   _txtRow('Pending Claim:', formatMoney(_pendingClaimsByDoc[poId]!), c: Colors.orange),
-                const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(isRef ? bal : (bal - (poId != null ? (_allocatedCredits[poId] ?? 0.0) : 0.0)).clamp(0.0, double.infinity), absolute: true), bld: true, c: col),
                 SizedBox(height: s.gapSm),
-                Row(children: [
-                  Expanded(child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? 'Record Refund' : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settlePO(g))),
-                ]),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '${isRef ? 'Refund Due:' : 'Amount Due:'} ${formatMoney(isRef ? bal : (bal - (poId != null ? (_allocatedCredits[poId] ?? 0.0) : 0.0)).clamp(0.0, double.infinity), absolute: true)}',
+                          style: kTabularStyle.copyWith(fontWeight: FontWeight.w800, color: col, fontSize: s.isCompact ? 13.5 : 14.5),
+                          maxLines: 1,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      icon: Icon(isRef ? Icons.undo : Icons.payment, size: 16),
+                      label: Text(isRef ? 'Refund' : 'Pay'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: col.withValues(alpha: 0.16),
+                        foregroundColor: col,
+                        elevation: 0,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        tapTargetSize: MaterialTapTargetSize.padded,
+                      ),
+                      onPressed: () => _settlePO(g),
+                    ),
+                  ],
+                ),
               ]),
             );
           }
@@ -13837,17 +14571,43 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
               if (!g.isCancelled && g.badDebt > 0) _txtRow('Written Off:', '- ${formatMoney(g.badDebt)}', c: Colors.redAccent),
               if (!g.isCancelled && g.orderId != null && (_pendingClaimsByDoc[g.orderId!] ?? 0.0) > 0.009)
                 _txtRow('Pending Claim:', formatMoney(_pendingClaimsByDoc[g.orderId!]!), c: Colors.orange),
-              const SizedBox(height: 4), _txtRow(isRef ? 'Refund Due:' : 'Amount Due:', formatMoney(isRef ? g.balance : (g.balance - (g.orderId != null ? (_allocatedCredits[g.orderId!] ?? 0.0) : 0.0)).clamp(0.0, double.infinity), absolute: true), bld: true, c: col),
               SizedBox(height: s.gapSm),
-              Row(children: [
-                Expanded(child: ElevatedButton.icon(icon: Icon(isRef ? Icons.undo : Icons.payment), label: Text(isRef ? (g.isCancelled ? 'Record Refund' : 'Record Refund/Discount') : 'Record Payment/Discount'), style: ElevatedButton.styleFrom(backgroundColor: col.withValues(alpha: 0.16), foregroundColor: col), onPressed: () => _settleGroup(g))),
-              ]),
+              Row(
+                children: [
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '${isRef ? 'Refund Due:' : 'Amount Due:'} ${formatMoney(isRef ? g.balance : (g.balance - (g.orderId != null ? (_allocatedCredits[g.orderId!] ?? 0.0) : 0.0)).clamp(0.0, double.infinity), absolute: true)}',
+                        style: kTabularStyle.copyWith(fontWeight: FontWeight.w800, color: col, fontSize: s.isCompact ? 13.5 : 14.5),
+                        maxLines: 1,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    icon: Icon(isRef ? Icons.undo : Icons.payment, size: 16),
+                    label: Text(isRef ? 'Refund' : 'Settle'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: col.withValues(alpha: 0.16),
+                      foregroundColor: col,
+                      elevation: 0,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      tapTargetSize: MaterialTapTargetSize.padded,
+                    ),
+                    onPressed: () => _settleGroup(g),
+                  ),
+                ],
+              ),
             ]),
           );
         }))),
       ]),
       floatingActionButton: showBulkFab
           ? FloatingActionButton(
+              heroTag: 'fab_ledger_bulk_${isVendor ? "ap" : "ar"}',
               onPressed: _openBulkSettlePicker,
               tooltip: isVendor ? 'Bulk Pay Supplier' : 'Bulk Settle Customer',
               child: const Icon(Icons.playlist_add_check_rounded),
@@ -13870,6 +14630,7 @@ class PaymentHistoryScreen extends StatefulWidget {
 
 class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   final _searchCtrl = TextEditingController(); Timer? _debounce; String _filterMode = 'All';
+  String _datePreset = 'All Time'; DateTimeRange? _customDateRange;
   bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0, _totalDiscounts = 0.0, _totalRoundOff = 0.0;
   Map<int, int> _paymentAttCounts = {};
   Map<int, int> _parentDocAttCounts = {};
@@ -13904,11 +14665,58 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   }
   @override void dispose() { _debounce?.cancel(); _searchCtrl.dispose(); super.dispose(); }
 
+  int get _advFilterCount =>
+      (_filterMode != 'All' ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
+
+  Future<void> _showPaymentHistoryFilters() async {
+    String tmpMode = _filterMode;
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter Payment History',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Entry Type',
+          options: const ['All', 'Payment', 'Refund'],
+          selected: tmpMode,
+          onSelected: (v) => setSt(() => tmpMode = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filterMode = 'All'; _datePreset = 'All Time'; _customDateRange = null; _loading = true; });
+        _load();
+      },
+      onApply: () {
+        setState(() { _filterMode = tmpMode; _datePreset = tmpDate; _customDateRange = tmpRange; _loading = true; });
+        _load();
+      },
+    );
+  }
+
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
 
   Future<void> _load() async {
+    final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+    final start = range != null ? DateTime(range.start.year, range.start.month, range.start.day) : null;
+    final end = range != null ? DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59) : null;
+    bool inDateRange(dynamic raw) {
+      if (start == null || end == null) return true;
+      final d = DateTime.tryParse((raw as String?) ?? '');
+      return d != null && !d.isBefore(start) && !d.isAfter(end);
+    }
     if (widget.ledgerType == 'Customer Ledger (A/R)') {
-      final rows = await DatabaseHelper.getPaymentHistory(search: _searchCtrl.text, type: _filterMode, orderId: _scopedOrderId, fallbackRentalId: _scopedFallbackRentalId);
+      final rawRows = await DatabaseHelper.getPaymentHistory(search: _searchCtrl.text, type: _filterMode, orderId: _scopedOrderId, fallbackRentalId: _scopedFallbackRentalId);
+      final rows = (start != null && end != null)
+          ? rawRows.where((r) => inDateRange(r['paidAt'])).toList()
+          : rawRows;
       final payAtt = await DatabaseHelper.getAttachmentCountsByEntity('payment_log');
       final orderAtt = await DatabaseHelper.getAttachmentCountsByEntity('order');
       double inAmt = 0.0, outAmt = 0.0, discAmt = 0.0, roAmt = 0.0;
@@ -13974,6 +14782,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         final ro = (v['roundOff'] as num?)?.toDouble() ?? 0.0;
         if (_filterMode == 'Payment' && amt <= 0 && disc <= 0 && ro.abs() <= 0.0001) continue;
         if (_filterMode == 'Refund' && (amt >= 0 || (amt == 0 && (disc > 0 || ro.abs() > 0.0001)))) continue;
+        if (!inDateRange(v['paidAt'])) continue;
 
         final supplierName = v['supplierName'] as String? ?? 'Unknown';
         final poNum = v['poNumber'] as String? ?? '';
@@ -14702,9 +15511,11 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           hint: isVendor ? 'Search vendor, bill, method, batch, or PO...' : 'Search customer, method, batch, or invoice...',
           onClear: () { _searchCtrl.clear(); _load(); },
           onChanged: _onSearch,
-          filterValue: _filterMode,
-          filterOptions: const ['All', 'Payment', 'Refund'],
-          onFilterChanged: (v) { setState(() { _filterMode = v; _loading = true; }); _load(); },
+          extraAction: AppUI.filterTuneButton(
+            context,
+            count: _advFilterCount,
+            onPressed: _showPaymentHistoryFilters,
+          ),
         ),
         SizedBox(height: s.gapSm),
         if (_loading) Expanded(child: AppUI.skeletonListView(context)) else if (_rows.isEmpty) const Expanded(child: Center(child: Text('No payment history found.'))) else Expanded(child: RefreshIndicator(onRefresh: _load, child: ListView(padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 20), children: [
@@ -14838,8 +15649,25 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
     final ro = (_plData['roundOff'] as num?)?.toDouble() ?? 0.0;
     final net = (_plData['net'] as num?)?.toDouble() ??
         ((rentalRev + salesRev + pen + otherRev + ro + dn) - exp - vendorRentals - disc - cn - bd);
+    final totalIncome = rentalRev + salesRev + pen + otherRev + dn + (ro > 0 ? ro : 0.0);
+    final totalExpenses = exp + vendorRentals + disc + cn + bd + (ro < 0 ? -ro : 0.0);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final greenCol = isDark ? const Color(0xFF10B981) : const Color(0xFF059669);
+    final redCol = isDark ? const Color(0xFFF43F5E) : const Color(0xFFE11D48);
+    final amberCol = Theme.of(context).colorScheme.primary;
     return ListView(padding: s.pagePadding, children: [
       _customRangeBanner(context),
+      _ReportBarChartCard(
+        eyebrow: 'NET PROFIT • ${_period.toUpperCase()}',
+        heroValue: formatMoney(net),
+        heroColor: net >= 0 ? greenCol : redCol,
+        bars: [
+          (label: 'Income', value: totalIncome.clamp(0.0, double.infinity), color: amberCol),
+          (label: 'Expenses', value: totalExpenses.clamp(0.0, double.infinity), color: redCol),
+          (label: 'Net Profit', value: net.abs(), color: net >= 0 ? greenCol : redCol),
+        ],
+      ),
+      SizedBox(height: s.gapSm),
       Card(child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _hdr(AppLocalizations.of(context).plIncomeStatement), const Divider(),
         _finRow(AppLocalizations.of(context).plRentalRevenue, rentalRev),
@@ -14863,6 +15691,10 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
     final s = AppProvider.of(context);
     final isAP = _agingType == 'A/P (Suppliers)';
     final activeList = isAP ? _apAging : _arAging;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final greenCol = isDark ? const Color(0xFF10B981) : const Color(0xFF059669);
+    final redCol = isDark ? const Color(0xFFF43F5E) : const Color(0xFFE11D48);
+    final amberCol = Theme.of(context).colorScheme.primary;
 
     double tCurrent = 0, t1_30 = 0, t31_60 = 0, t61_90 = 0, t90p = 0;
     for (var r in activeList) {
@@ -14886,6 +15718,17 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
           onChanged: (ap) => setState(() => _agingType = ap ? 'A/P (Suppliers)' : 'A/R (Customers)'),
         ),
       ),
+      _ReportBarChartCard(
+        title: isAP ? '5-Bucket Payables Aging' : '5-Bucket Receivables Aging',
+        bars: [
+          (label: 'Current', value: tCurrent.clamp(0.0, double.infinity), color: Colors.teal),
+          (label: '1-30d', value: t1_30.clamp(0.0, double.infinity), color: greenCol),
+          (label: '31-60d', value: t31_60.clamp(0.0, double.infinity), color: amberCol),
+          (label: '61-90d', value: t61_90.clamp(0.0, double.infinity), color: Colors.orange),
+          (label: '90d+', value: t90p.clamp(0.0, double.infinity), color: redCol),
+        ],
+      ),
+      SizedBox(height: s.gapSm),
       Card(child: Padding(padding: s.cardPadding, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _hdr(isAP ? 'A/P Aging Summary (Payables)' : 'A/R Aging Summary (Receivables)'), const Divider(),
         _finRow('Current (Not Due)', tCurrent, c: Colors.teal),
@@ -14979,8 +15822,6 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
   }
 
   @override Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final appBarFg = Theme.of(context).appBarTheme.foregroundColor ?? cs.onSurface;
     const periodOptions = ['This Month', 'Last Month', 'This Financial Year', 'This Year', 'All Time', 'Custom Range'];
     final l10n = AppLocalizations.of(context);
     return DefaultTabController(length: 4, child: Scaffold(
@@ -14993,60 +15834,24 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
           isScrollable: true,
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: Center(
-              child: PopupMenuButton<String>(
-                tooltip: 'Reporting Period',
-                initialValue: _period,
-                onSelected: (v) {
-                  if (v == 'Custom Range') {
-                    _pickCustomRange();
-                  } else {
-                    setState(() => _period = v);
-                    _load();
-                  }
-                },
-                itemBuilder: (_) => periodOptions
-                    .map((val) => PopupMenuItem<String>(
-                          value: val,
-                          child: Row(
-                            children: [
-                              Icon(
-                                val == _period ? Icons.check_circle : Icons.radio_button_unchecked,
-                                size: 17,
-                                color: val == _period ? cs.primary : null,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(val, style: TextStyle(fontWeight: val == _period ? FontWeight.w700 : FontWeight.normal)),
-                            ],
-                          ),
-                        ))
-                    .toList(),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.85)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.calendar_month, color: cs.primary, size: 15),
-                      const SizedBox(width: 5),
-                      Text(
-                        _period == 'This Financial Year' ? 'This FY' : _period,
-                        style: TextStyle(color: appBarFg, fontWeight: FontWeight.w700, fontSize: 12),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(Icons.keyboard_arrow_down_rounded, color: appBarFg.withValues(alpha: 0.7), size: 16),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          )
+          AppUI.periodFilterPill(
+            context,
+            value: _period,
+            displayLabel: _period == 'This Financial Year'
+                ? 'This FY'
+                : (_period == 'Custom Range' ? 'Custom' : _period),
+            options: periodOptions,
+            tooltip: 'Reporting Period',
+            isFiltered: _period != 'All Time',
+            onSelected: (v) {
+              if (v == 'Custom Range') {
+                _pickCustomRange();
+              } else {
+                setState(() => _period = v);
+                _load();
+              }
+            },
+          ),
         ],
       ),
       body: _loading
@@ -15256,6 +16061,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
   String _filterMode = 'All'; // All, Expenses, Revenues, Transfers
   String _filterAccount = 'All'; // All, Cash, Bank
   String _filterCategory = '';
+  String _filterSubcategory = '';
   String _filterVendor = '';
   String _filterDatePreset = 'All Time'; // All Time, This Month, Last Month, This FY, Custom
   DateTimeRange? _customDateRange;
@@ -15263,15 +16069,17 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
   final List<String> _sortOptions = ['Date (Newest)', 'Date (Oldest)', 'Highest Amount'];
 
   static const List<String> _defaultExpenseCategories = [
-    'Fuel & Transport', 'Repairs & Maintenance', 'Warehouse Rent',
-    'Utilities', 'Payroll', 'Advertising', 'Office Supplies', 'Other Expense'
+    'Fuel & Transport', 'Repairs & Maintenance', 'Warehouse & Rent',
+    'Utilities', 'Staff & Payroll', 'Marketing & Sales', 'Office & Admin', 'Other Expense'
   ];
   static const List<String> _defaultRevenueCategories = [
-    'Retired Asset Sale', 'Consulting / Services', 'Sub-leasing',
-    'Scrap Material', 'Sponsorship', 'Other Revenue'
+    'Retired Asset Sale', 'Scrap Material', 'Sub-leasing',
+    'Consulting & Services', 'Interest & Rebates', 'Other Revenue'
   ];
   List<String> _expenseCategories = List<String>.from(_defaultExpenseCategories);
   List<String> _revenueCategories = List<String>.from(_defaultRevenueCategories);
+  List<Map<String, dynamic>> _expenseCatTree = [];
+  List<Map<String, dynamic>> _revenueCatTree = [];
   List<String> _savedVendors = [];
 
   int get _activeFilterCount {
@@ -15279,9 +16087,36 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
     if (_filterMode != 'All') c++;
     if (_filterAccount != 'All') c++;
     if (_filterCategory.isNotEmpty) c++;
+    if (_filterSubcategory.isNotEmpty) c++;
     if (_filterVendor.isNotEmpty) c++;
-    if (_filterDatePreset != 'All Time') c++;
     return c;
+  }
+
+  List<Map<String, dynamic>> _treeFor(String type) =>
+      type == 'Revenue' ? _revenueCatTree : _expenseCatTree;
+
+  Map<String, dynamic>? _mainNodeFor(String type, String name) {
+    final key = DatabaseHelper.normalizeCategory(name).toLowerCase();
+    for (final m in _treeFor(type)) {
+      if (DatabaseHelper.normalizeCategory((m['name'] as String?) ?? '').toLowerCase() == key) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  String _iconKeyFor(String type, String name) {
+    if (type == 'Transfer') return 'swap_horiz';
+    final node = _mainNodeFor(type, name);
+    final k = (node?['iconKey'] as String? ?? '').trim();
+    if (k.isNotEmpty) return k;
+    return type == 'Revenue' ? 'trending_up' : 'category';
+  }
+
+  List<Map<String, dynamic>> _subsFor(String type, String mainName) {
+    final node = _mainNodeFor(type, mainName);
+    if (node == null) return const [];
+    return List<Map<String, dynamic>>.from((node['subcategories'] as List?) ?? const []);
   }
 
   List<String> _mergeCategories(List<String> defaults, List<String> saved, {String? extra}) {
@@ -15338,14 +16173,14 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
   Future<void> _load() async {
     final rawData = await DatabaseHelper.getExpenses(search: _searchCtrl.text);
     final attCounts = await DatabaseHelper.getAttachmentCountsByEntity('expense');
-    final savedExpCats = await DatabaseHelper.getExpenseCategories(type: 'Expense');
-    final savedRevCats = await DatabaseHelper.getExpenseCategories(type: 'Revenue');
+    final expTree = await DatabaseHelper.getExpenseCategoryTree(type: 'Expense');
+    final revTree = await DatabaseHelper.getExpenseCategoryTree(type: 'Revenue');
     final vendors = await DatabaseHelper.getExpenseVendors();
     final balances = await DatabaseHelper.getCashBankBalances();
     final biz = await DatabaseHelper.getBusinessInfo();
     final fyMonth = (biz['fyStartMonth'] as int?) ?? 4;
-    final mergedExpCats = _mergeCategories(_defaultExpenseCategories, savedExpCats);
-    final mergedRevCats = _mergeCategories(_defaultRevenueCategories, savedRevCats);
+    final mergedExpCats = expTree.map((m) => (m['name'] as String?) ?? '').where((s) => s.isNotEmpty).toList();
+    final mergedRevCats = revTree.map((m) => (m['name'] as String?) ?? '').where((s) => s.isNotEmpty).toList();
     List<Map<String, dynamic>> data = List<Map<String, dynamic>>.from(rawData);
 
     // Filter by type
@@ -15374,11 +16209,16 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       }).toList();
     }
 
-    // Filter by category
+    // Filter by category (and optional sub-category)
     if (_filterCategory.isNotEmpty) {
       final target = DatabaseHelper.normalizeCategory(_filterCategory).toLowerCase();
       data = data.where((e) =>
           DatabaseHelper.normalizeCategory((e['category'] as String?) ?? '').toLowerCase() == target).toList();
+      if (_filterSubcategory.isNotEmpty) {
+        final subTarget = DatabaseHelper.normalizeCategory(_filterSubcategory).toLowerCase();
+        data = data.where((e) =>
+            DatabaseHelper.normalizeCategory((e['subcategory'] as String?) ?? '').toLowerCase() == subTarget).toList();
+      }
     }
 
     // Filter by vendor / source
@@ -15433,6 +16273,8 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       _bankBalance = (balances['bank'] as num?)?.toDouble() ?? 0.0;
       _openingDate = (balances['openingDate'] as String?) ?? '';
       _fyStartMonth = fyMonth;
+      _expenseCatTree = expTree;
+      _revenueCatTree = revTree;
       _expenseCategories = mergedExpCats;
       _revenueCategories = mergedRevCats;
       _savedVendors = vendors;
@@ -15448,182 +16290,373 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
     String tmpType = _filterMode;
     String tmpAcct = _filterAccount;
     String tmpCat = _filterCategory;
+    String tmpSub = _filterSubcategory;
     String tmpVendor = _filterVendor;
     String tmpDatePreset = _filterDatePreset;
+    String tmpSort = _sortMode;
     DateTimeRange? tmpCustomRange = _customDateRange;
     final allCats = _mergeCategories(_expenseCategories, _revenueCategories);
     final cs = Theme.of(context).colorScheme;
 
+    String lookupAnyIcon(String catName) {
+      if (_mainNodeFor('Expense', catName) != null) return _iconKeyFor('Expense', catName);
+      if (_mainNodeFor('Revenue', catName) != null) return _iconKeyFor('Revenue', catName);
+      return 'category';
+    }
+
+    List<String> lookupAnySubs(String catName) {
+      final eSubs = _subsFor('Expense', catName).map((m) => (m['name'] as String?) ?? '').where((s) => s.isNotEmpty);
+      final rSubs = _subsFor('Revenue', catName).map((m) => (m['name'] as String?) ?? '').where((s) => s.isNotEmpty);
+      return {...eSubs, ...rSubs}.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    }
+
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: AppLocalizations.of(context).filterEntries,
+      bodyBuilder: (ctxSetSt) {
+        final l10n = AppLocalizations.of(context);
+        final subOptions = tmpCat.isNotEmpty ? lookupAnySubs(tmpCat) : const <String>[];
+        return [
+          AppUI.filterChipGroup(
+            context,
+            label: l10n.filterEntryType,
+            options: const ['All', 'Expenses', 'Revenues', 'Transfers'],
+            selected: tmpType,
+            onSelected: (v) => ctxSetSt(() => tmpType = v),
+          ),
+          AppUI.filterChipGroup(
+            context,
+            label: l10n.filterAccount,
+            options: const ['All', 'Cash', 'Bank'],
+            selected: tmpAcct,
+            onSelected: (v) => ctxSetSt(() => tmpAcct = v),
+          ),
+          AppUI.filterDatePresetGroup(
+            context,
+            selectedPreset: tmpDatePreset,
+            customRange: tmpCustomRange,
+            label: l10n.filterDateRange,
+            onChanged: (p, r) => ctxSetSt(() { tmpDatePreset = p; tmpCustomRange = r; }),
+          ),
+          AppUI.filterChipGroup(
+            context,
+            label: 'Sort By',
+            options: _sortOptions,
+            selected: tmpSort,
+            onSelected: (v) => ctxSetSt(() => tmpSort = v),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: tmpCat.isEmpty
+                ? const Icon(Icons.label_outline, size: 20)
+                : _CategoryIconBadge(iconKey: lookupAnyIcon(tmpCat), type: _mainNodeFor('Revenue', tmpCat) != null ? 'Revenue' : 'Expense', size: 28),
+            title: Text(tmpCat.isEmpty ? '${l10n.filterCategory}: ${l10n.filterAll}' : '${l10n.filterCategory}: $tmpCat'),
+            trailing: tmpCat.isEmpty
+                ? const Icon(Icons.chevron_right)
+                : IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: () => ctxSetSt(() { tmpCat = ''; tmpSub = ''; })),
+            onTap: () async {
+              final picked = await AppUI.showSearchablePicker<String>(
+                context: context,
+                title: 'Filter by Category',
+                searchHint: 'Search category...',
+                items: allCats,
+                filter: (c, q) => q.trim().isEmpty || c.toLowerCase().contains(q.trim().toLowerCase()),
+                itemBuilder: (c) => ListTile(
+                  leading: _CategoryIconBadge(
+                    iconKey: lookupAnyIcon(c),
+                    type: _mainNodeFor('Revenue', c) != null ? 'Revenue' : 'Expense',
+                    size: 32,
+                  ),
+                  title: Text(c, style: TextStyle(fontWeight: c == tmpCat ? FontWeight.bold : FontWeight.w500)),
+                  trailing: c == tmpCat ? Icon(Icons.check, size: 18, color: cs.primary) : null,
+                ),
+              );
+              if (picked != null) ctxSetSt(() { tmpCat = picked; tmpSub = ''; });
+            },
+          ),
+          if (subOptions.isNotEmpty)
+            AppUI.filterChipGroup(
+              context,
+              label: 'Sub-Category',
+              options: ['All', ...subOptions],
+              selected: tmpSub.isEmpty ? 'All' : tmpSub,
+              onSelected: (v) => ctxSetSt(() => tmpSub = v == 'All' ? '' : v),
+            ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: const Icon(Icons.storefront_outlined, size: 20),
+            title: Text(tmpVendor.isEmpty ? '${l10n.filterVendorSource}: ${l10n.filterAll}' : '${l10n.filterVendorSource}: $tmpVendor'),
+            trailing: tmpVendor.isEmpty
+                ? const Icon(Icons.chevron_right)
+                : IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: () => ctxSetSt(() => tmpVendor = '')),
+            onTap: () async {
+              final picked = await AppUI.showSearchablePicker<String>(
+                context: context,
+                title: 'Filter by Supplier / Source',
+                searchHint: 'Search supplier or source...',
+                items: _savedVendors,
+                filter: (v, q) => q.trim().isEmpty || v.toLowerCase().contains(q.trim().toLowerCase()),
+                itemBuilder: (v) => ListTile(
+                  leading: Icon(Icons.storefront_outlined, size: 20, color: v == tmpVendor ? cs.primary : null),
+                  title: Text(v, style: TextStyle(fontWeight: v == tmpVendor ? FontWeight.bold : FontWeight.w500)),
+                  trailing: v == tmpVendor ? Icon(Icons.check, size: 18, color: cs.primary) : null,
+                ),
+              );
+              if (picked != null) ctxSetSt(() => tmpVendor = picked);
+            },
+          ),
+        ];
+      },
+      onReset: () {
+        setState(() {
+          _filterMode = 'All';
+          _filterAccount = 'All';
+          _filterCategory = '';
+          _filterSubcategory = '';
+          _filterVendor = '';
+          _filterDatePreset = 'All Time';
+          _customDateRange = null;
+          _sortMode = _sortOptions.first;
+        });
+        _load();
+      },
+      onApply: () {
+        setState(() {
+          _filterMode = tmpType;
+          _filterAccount = tmpAcct;
+          _filterCategory = tmpCat;
+          _filterSubcategory = tmpSub;
+          _filterVendor = tmpVendor;
+          _filterDatePreset = tmpDatePreset;
+          _customDateRange = tmpCustomRange;
+          _sortMode = tmpSort;
+        });
+        _load();
+      },
+    );
+  }
+
+  Future<void> _showCategoryEditorDialog({
+    required String type,
+    int? id,
+    int? parentId,
+    String initialName = '',
+    String initialIconKey = 'category',
+  }) async {
+    final isSub = parentId != null;
+    final nameC = TextEditingController(text: initialName);
+    String selectedIcon = kExpenseCategoryIcons.containsKey(initialIconKey) ? initialIconKey : 'category';
+    await AppUI.showFormDialog(
+      context,
+      title: id != null
+          ? (isSub ? 'Edit Sub-Category' : 'Edit Category')
+          : (isSub ? 'New Sub-Category' : 'New $type Category'),
+      saveLabel: 'Save',
+      onSave: () async {
+        await DatabaseHelper.upsertExpenseCategory(
+          id: id,
+          type: type,
+          name: nameC.text.trim(),
+          parentId: parentId,
+          iconKey: selectedIcon,
+        );
+        await _load();
+      },
+      children: [
+        StatefulBuilder(
+          builder: (ctx, setSt) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppUI.buildTextField(
+                controller: nameC,
+                label: isSub ? 'Sub-Category Name *' : 'Category Name *',
+                validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Choose Icon',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
+              _CategoryIconPickerGrid(
+                selectedKey: selectedIcon,
+                type: type,
+                onSelected: (k) => setSt(() => selectedIcon = k),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    AppUI.disposeAfterDialog([nameC]);
+  }
+
+  Future<void> _showManageCategoriesSheet({String initialType = 'Expense'}) async {
+    String tabType = initialType == 'Revenue' ? 'Revenue' : 'Expense';
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSt) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-            child: SingleChildScrollView(
+      showDragHandle: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          final tree = _treeFor(tabType);
+          final cs = Theme.of(ctx).colorScheme;
+          final bottomPad = MediaQuery.viewPaddingOf(ctx).bottom;
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, bottomPad + 16),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(AppLocalizations.of(ctx).filterEntries, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      TextButton(
-                        onPressed: () => setSt(() {
-                          tmpType = 'All';
-                          tmpAcct = 'All';
-                          tmpCat = '';
-                          tmpVendor = '';
-                          tmpDatePreset = 'All Time';
-                          tmpCustomRange = null;
-                        }),
-                        child: Text(AppLocalizations.of(ctx).filterReset),
+                      const Expanded(
+                        child: Text('Manage Categories', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('Add Main'),
+                        onPressed: () async {
+                          await _showCategoryEditorDialog(
+                            type: tabType,
+                            initialIconKey: tabType == 'Revenue' ? 'trending_up' : 'category',
+                          );
+                          if (ctx.mounted) setSt(() {});
+                        },
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text(AppLocalizations.of(ctx).filterEntryType, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: ['All', 'Expenses', 'Revenues', 'Transfers'].map((t) {
-                      final l10n = AppLocalizations.of(ctx);
-                      final lbl = t == 'Expenses' ? l10n.filterExpenses : t == 'Revenues' ? l10n.filterRevenues : t == 'Transfers' ? l10n.filterTransfers : l10n.filterAll;
-                      return ChoiceChip(
-                        label: Text(lbl),
-                        selected: tmpType == t,
-                        onSelected: (_) => setSt(() => tmpType = t),
-                      );
-                    }).toList(),
+                  AppUI.pillToggle<String>(
+                    ctx,
+                    selected: tabType,
+                    expand: true,
+                    onChanged: (v) => setSt(() => tabType = v),
+                    options: const [
+                      (value: 'Expense', label: 'Expenses', icon: Icons.outbox, activeColor: Colors.redAccent, tooltip: null),
+                      (value: 'Revenue', label: 'Revenues', icon: Icons.move_to_inbox, activeColor: Colors.green, tooltip: null),
+                    ],
                   ),
-                  const SizedBox(height: 12),
-                  Text(AppLocalizations.of(ctx).filterAccount, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: ['All', 'Cash', 'Bank'].map((a) {
-                      final l10n = AppLocalizations.of(ctx);
-                      final lbl = a == 'Cash' ? l10n.filterCash : a == 'Bank' ? l10n.filterBank : l10n.filterAll;
-                      return ChoiceChip(
-                        label: Text(lbl),
-                        selected: tmpAcct == a,
-                        onSelected: (_) => setSt(() => tmpAcct = a),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(AppLocalizations.of(ctx).filterDateRange, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: ['All Time', 'This Month', 'Last Month', 'This FY', 'Custom'].map((p) {
-                      final l10n = AppLocalizations.of(ctx);
-                      final pLbl = p == 'All Time' ? l10n.filterAllTime : p == 'This Month' ? l10n.filterThisMonth : p == 'Last Month' ? l10n.filterLastMonth : p == 'This FY' ? l10n.filterThisFy : l10n.filterCustom;
-                      return ChoiceChip(
-                      label: Text(p == 'Custom' && tmpCustomRange != null
-                          ? '${DatabaseHelper.formatDateFromDt(tmpCustomRange!.start)} – ${DatabaseHelper.formatDateFromDt(tmpCustomRange!.end)}'
-                          : pLbl),
-                      selected: tmpDatePreset == p,
-                      onSelected: (_) async {
-                        if (p == 'Custom') {
-                          final picked = await showDateRangePicker(
-                            context: ctx,
-                            firstDate: DateTime(2000),
-                            lastDate: DateTime.now(),
-                            initialDateRange: tmpCustomRange,
-                          );
-                          if (picked != null) {
-                            setSt(() {
-                              tmpDatePreset = 'Custom';
-                              tmpCustomRange = picked;
-                            });
-                          }
-                        } else {
-                          setSt(() => tmpDatePreset = p);
-                        }
-                      },
-                    );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    leading: const Icon(Icons.label_outline, size: 20),
-                    title: Text(tmpCat.isEmpty ? '${AppLocalizations.of(ctx).filterCategory}: ${AppLocalizations.of(ctx).filterAll}' : '${AppLocalizations.of(ctx).filterCategory}: $tmpCat'),
-                    trailing: tmpCat.isEmpty
-                        ? const Icon(Icons.chevron_right)
-                        : IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: () => setSt(() => tmpCat = '')),
-                    onTap: () async {
-                      final picked = await AppUI.showSearchablePicker<String>(
-                        context: ctx,
-                        title: 'Filter by Category',
-                        searchHint: 'Search category...',
-                        items: allCats,
-                        filter: (c, q) => q.trim().isEmpty || c.toLowerCase().contains(q.trim().toLowerCase()),
-                        itemBuilder: (c) => ListTile(
-                          leading: Icon(Icons.label_outline, size: 20, color: c == tmpCat ? cs.primary : null),
-                          title: Text(c, style: TextStyle(fontWeight: c == tmpCat ? FontWeight.bold : FontWeight.w500)),
-                          trailing: c == tmpCat ? Icon(Icons.check, size: 18, color: cs.primary) : null,
-                        ),
-                      );
-                      if (picked != null) setSt(() => tmpCat = picked);
-                    },
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    leading: const Icon(Icons.storefront_outlined, size: 20),
-                    title: Text(tmpVendor.isEmpty ? '${AppLocalizations.of(ctx).filterVendorSource}: ${AppLocalizations.of(ctx).filterAll}' : '${AppLocalizations.of(ctx).filterVendorSource}: $tmpVendor'),
-                    trailing: tmpVendor.isEmpty
-                        ? const Icon(Icons.chevron_right)
-                        : IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: () => setSt(() => tmpVendor = '')),
-                    onTap: () async {
-                      final picked = await AppUI.showSearchablePicker<String>(
-                        context: ctx,
-                        title: 'Filter by Supplier / Source',
-                        searchHint: 'Search supplier or source...',
-                        items: _savedVendors,
-                        filter: (v, q) => q.trim().isEmpty || v.toLowerCase().contains(q.trim().toLowerCase()),
-                        itemBuilder: (v) => ListTile(
-                          leading: Icon(Icons.storefront_outlined, size: 20, color: v == tmpVendor ? cs.primary : null),
-                          title: Text(v, style: TextStyle(fontWeight: v == tmpVendor ? FontWeight.bold : FontWeight.w500)),
-                          trailing: v == tmpVendor ? Icon(Icons.check, size: 18, color: cs.primary) : null,
-                        ),
-                      );
-                      if (picked != null) setSt(() => tmpVendor = picked);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      icon: const Icon(Icons.check),
-                      label: Text(AppLocalizations.of(ctx).filterApply),
-                      onPressed: () {
-                        setState(() {
-                          _filterMode = tmpType;
-                          _filterAccount = tmpAcct;
-                          _filterCategory = tmpCat;
-                          _filterVendor = tmpVendor;
-                          _filterDatePreset = tmpDatePreset;
-                          _customDateRange = tmpCustomRange;
-                        });
-                        Navigator.pop(ctx);
-                        _load();
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: tree.length,
+                      itemBuilder: (_, i) {
+                        final main = tree[i];
+                        final mainId = main['id'] as int;
+                        final mainName = (main['name'] as String?) ?? '';
+                        final iconKey = (main['iconKey'] as String?) ?? 'category';
+                        final subs = List<Map<String, dynamic>>.from((main['subcategories'] as List?) ?? const []);
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ExpansionTile(
+                            tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                            leading: _CategoryIconBadge(iconKey: iconKey, type: tabType, size: 36),
+                            title: Text(mainName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                            subtitle: Text('${subs.length} sub-${subs.length == 1 ? 'category' : 'categories'}', style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).textTheme.bodySmall?.color)),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: Icon(Icons.edit_outlined, size: 18, color: cs.primary),
+                                  tooltip: 'Edit',
+                                  onPressed: () async {
+                                    await _showCategoryEditorDialog(
+                                      type: tabType,
+                                      id: mainId,
+                                      initialName: mainName,
+                                      initialIconKey: iconKey,
+                                    );
+                                    if (ctx.mounted) setSt(() {});
+                                  },
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                                  tooltip: 'Delete',
+                                  onPressed: () async {
+                                    final ok = await _confirmDialog(
+                                      context,
+                                      title: 'Delete "$mainName"?',
+                                      message: 'Existing entries will be safely reassigned to "Other $tabType".',
+                                      confirmLabel: 'Delete',
+                                    );
+                                    if (ok) {
+                                      await DatabaseHelper.deleteExpenseCategory(mainId);
+                                      await _load();
+                                      if (ctx.mounted) setSt(() {});
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                            children: [
+                              for (final sub in subs)
+                                ListTile(
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.only(left: 28, right: 8),
+                                  leading: _CategoryIconBadge(iconKey: (sub['iconKey'] as String?) ?? iconKey, type: tabType, size: 28),
+                                  title: Text((sub['name'] as String?) ?? '', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        icon: const Icon(Icons.edit_outlined, size: 16),
+                                        onPressed: () async {
+                                          await _showCategoryEditorDialog(
+                                            type: tabType,
+                                            id: sub['id'] as int,
+                                            parentId: mainId,
+                                            initialName: (sub['name'] as String?) ?? '',
+                                            initialIconKey: (sub['iconKey'] as String?) ?? iconKey,
+                                          );
+                                          if (ctx.mounted) setSt(() {});
+                                        },
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+                                        onPressed: () async {
+                                          await DatabaseHelper.deleteExpenseCategory(sub['id'] as int);
+                                          await _load();
+                                          if (ctx.mounted) setSt(() {});
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 20, bottom: 6),
+                                  child: TextButton.icon(
+                                    icon: const Icon(Icons.add, size: 16),
+                                    label: const Text('Add Sub-Category', style: TextStyle(fontSize: 12.5)),
+                                    onPressed: () async {
+                                      await _showCategoryEditorDialog(
+                                        type: tabType,
+                                        parentId: mainId,
+                                        initialIconKey: iconKey,
+                                      );
+                                      if (ctx.mounted) setSt(() {});
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
                       },
                     ),
                   ),
                 ],
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -15641,8 +16674,10 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       entryType == 'Transfer' ? null : (existing?['paymentMethod'] as String?),
     );
     String cat = (existing?['category'] as String? ?? '').trim();
+    String subcat = (existing?['subcategory'] as String? ?? '').trim();
     if (cat.isEmpty && entryType != 'Transfer') {
-      cat = entryType == 'Expense' ? _expenseCategories.first : _revenueCategories.first;
+      final list = entryType == 'Expense' ? _expenseCategories : _revenueCategories;
+      cat = list.isNotEmpty ? list.first : (entryType == 'Expense' ? _defaultExpenseCategories.first : _defaultRevenueCategories.first);
     }
     String meth = (existing?['paymentMethod'] as String? ?? '').trim();
     if (!methodOptions.contains(meth)) meth = methodOptions.first;
@@ -15668,6 +16703,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
         final effectiveCat = entryType == 'Transfer'
             ? '${_acctLabel(accountType)} → ${_acctLabel(toAccountType)}'
             : cat;
+        final effectiveSub = entryType == 'Transfer' ? '' : subcat.trim();
         if (isEdit) {
           await DatabaseHelper.updateExpenseRevenue(
             existing['id'] as int,
@@ -15678,6 +16714,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
             entryType == 'Transfer' ? 'Transfer' : meth,
             entryType == 'Transfer' ? '' : vendor.trim(),
             noteC.text.trim(),
+            subcategory: effectiveSub,
             accountType: accountType,
             toAccountType: entryType == 'Transfer' ? toAccountType : '',
             isReimbursement: (entryType == 'Expense' && isReimbursement) ? 1 : 0,
@@ -15691,6 +16728,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
             entryType == 'Transfer' ? 'Transfer' : meth,
             entryType == 'Transfer' ? '' : vendor.trim(),
             noteC.text.trim(),
+            subcategory: effectiveSub,
             accountType: accountType,
             toAccountType: entryType == 'Transfer' ? toAccountType : '',
             isReimbursement: (entryType == 'Expense' && isReimbursement) ? 1 : 0,
@@ -15738,6 +16776,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                       orElse: () => null,
                     );
                     cat = match ?? (entryType == 'Expense' ? _defaultExpenseCategories.first : _defaultRevenueCategories.first);
+                    subcat = '';
                     if (entryType != 'Expense') isReimbursement = false;
                   }
                 });
@@ -15784,51 +16823,155 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
               ),
               const SizedBox(height: 12),
             ] else ...[
-              InkWell(
-                onTap: () async {
-                  final picked = await AppUI.showSearchablePicker<String>(
-                    context: ctx,
-                    title: 'Select or Create $entryType Category',
-                    searchHint: 'Search or type new category...',
-                    items: catItems,
-                    filter: (c, q) {
-                      final rawQ = q.trim();
-                      if (rawQ.isEmpty) return true;
-                      final normQ = DatabaseHelper.normalizeCategory(rawQ).toLowerCase();
-                      return c.toLowerCase().contains(normQ) || c.toLowerCase().contains(rawQ.toLowerCase());
-                    },
-                    exactMatch: (c, q) {
-                      if (q.trim().isEmpty) return false;
-                      return DatabaseHelper.normalizeCategory(c).toLowerCase() ==
-                          DatabaseHelper.normalizeCategory(q).toLowerCase();
-                    },
-                    createValue: (q) => q.trim().isEmpty ? null : DatabaseHelper.normalizeCategory(q),
-                    createLabel: (q) => 'Create "${DatabaseHelper.normalizeCategory(q)}"',
-                    itemBuilder: (c) {
-                      final isSel = DatabaseHelper.normalizeCategory(c).toLowerCase() == selectedKey;
-                      return ListTile(
-                        leading: Icon(Icons.label_outline, size: 20, color: isSel ? cs.primary : null),
-                        title: Text(c, style: TextStyle(fontWeight: isSel ? FontWeight.bold : FontWeight.w500)),
-                        trailing: isSel ? Icon(Icons.check, size: 18, color: cs.primary) : null,
-                      );
-                    },
-                  );
-                  if (picked != null) {
-                    setSt(() => cat = DatabaseHelper.normalizeCategory(picked));
-                  }
-                },
-                borderRadius: BorderRadius.circular(10),
-                child: InputDecorator(
-                  decoration: AppUI.inputDecoration('Category', i: Icons.label_outline).copyWith(
-                    suffixIcon: const Icon(Icons.arrow_drop_down),
+              Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: () async {
+                        final picked = await AppUI.showSearchablePicker<String>(
+                          context: ctx,
+                          title: 'Select or Create $entryType Category',
+                          searchHint: 'Search or type new category...',
+                          items: catItems,
+                          filter: (c, q) {
+                            final rawQ = q.trim();
+                            if (rawQ.isEmpty) return true;
+                            final normQ = DatabaseHelper.normalizeCategory(rawQ).toLowerCase();
+                            return c.toLowerCase().contains(normQ) || c.toLowerCase().contains(rawQ.toLowerCase());
+                          },
+                          exactMatch: (c, q) {
+                            if (q.trim().isEmpty) return false;
+                            return DatabaseHelper.normalizeCategory(c).toLowerCase() ==
+                                DatabaseHelper.normalizeCategory(q).toLowerCase();
+                          },
+                          createValue: (q) => q.trim().isEmpty ? null : DatabaseHelper.normalizeCategory(q),
+                          createLabel: (q) => 'Create "${DatabaseHelper.normalizeCategory(q)}"',
+                          itemBuilder: (c) {
+                            final isSel = DatabaseHelper.normalizeCategory(c).toLowerCase() == selectedKey;
+                            return ListTile(
+                              leading: _CategoryIconBadge(iconKey: _iconKeyFor(entryType, c), type: entryType, size: 34),
+                              title: Text(c, style: TextStyle(fontWeight: isSel ? FontWeight.bold : FontWeight.w500)),
+                              trailing: isSel ? Icon(Icons.check, size: 18, color: cs.primary) : null,
+                            );
+                          },
+                        );
+                        if (picked != null) {
+                          final normPicked = DatabaseHelper.normalizeCategory(picked);
+                          final exists = _mainNodeFor(entryType, normPicked) != null;
+                          if (!exists && ctx.mounted) {
+                            await _showCategoryEditorDialog(
+                              type: entryType,
+                              initialName: normPicked,
+                              initialIconKey: entryType == 'Revenue' ? 'trending_up' : 'category',
+                            );
+                          }
+                          setSt(() {
+                            if (DatabaseHelper.normalizeCategory(cat).toLowerCase() != normPicked.toLowerCase()) {
+                              subcat = '';
+                            }
+                            cat = normPicked;
+                          });
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: InputDecorator(
+                        decoration: AppUI.inputDecoration('Main Category').copyWith(
+                          prefixIcon: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: _CategoryIconBadge(iconKey: _iconKeyFor(entryType, cat), type: entryType, size: 28),
+                          ),
+                          suffixIcon: const Icon(Icons.arrow_drop_down),
+                        ),
+                        child: Text(
+                          cat,
+                          style: TextStyle(fontSize: 15, color: Theme.of(ctx).colorScheme.onSurface),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
                   ),
-                  child: Text(
-                    cat,
-                    style: TextStyle(fontSize: 15, color: Theme.of(ctx).colorScheme.onSurface),
-                    overflow: TextOverflow.ellipsis,
+                  const SizedBox(width: 6),
+                  IconButton(
+                    icon: Icon(Icons.category_outlined, size: 20, color: cs.primary),
+                    tooltip: 'Manage Categories',
+                    onPressed: () async {
+                      await _showManageCategoriesSheet(initialType: entryType);
+                      if (ctx.mounted) setSt(() {});
+                    },
                   ),
-                ),
+                ],
               ),
+              const SizedBox(height: 10),
+              Builder(builder: (_) {
+                final subNodes = _subsFor(entryType, cat);
+                final subNames = subNodes.map((m) => (m['name'] as String?) ?? '').where((s) => s.isNotEmpty).toList();
+                final parentNode = _mainNodeFor(entryType, cat);
+                return InkWell(
+                  onTap: () async {
+                    final picked = await AppUI.showSearchablePicker<String>(
+                      context: ctx,
+                      title: 'Sub-Category (Optional)',
+                      searchHint: 'Search or type new sub-category...',
+                      items: subNames,
+                      filter: (s, q) => q.trim().isEmpty || s.toLowerCase().contains(q.trim().toLowerCase()),
+                      exactMatch: (s, q) =>
+                          q.trim().isNotEmpty &&
+                          DatabaseHelper.normalizeCategory(s).toLowerCase() ==
+                              DatabaseHelper.normalizeCategory(q).toLowerCase(),
+                      createValue: (q) => q.trim().isEmpty ? null : DatabaseHelper.normalizeCategory(q),
+                      createLabel: (q) => 'Add "${DatabaseHelper.normalizeCategory(q)}" under $cat',
+                      itemBuilder: (s) {
+                        final isSel = s.toLowerCase() == subcat.toLowerCase();
+                        return ListTile(
+                          leading: _CategoryIconBadge(iconKey: _iconKeyFor(entryType, cat), type: entryType, size: 28),
+                          title: Text(s, style: TextStyle(fontWeight: isSel ? FontWeight.bold : FontWeight.w500)),
+                          trailing: isSel ? Icon(Icons.check, size: 18, color: cs.primary) : null,
+                        );
+                      },
+                    );
+                    if (picked != null) {
+                      final normSub = DatabaseHelper.normalizeCategory(picked);
+                      if (!subNames.any((x) => x.toLowerCase() == normSub.toLowerCase())) {
+                        final parentId = parentNode?['id'] as int? ??
+                            await DatabaseHelper.upsertExpenseCategory(
+                              type: entryType,
+                              name: cat,
+                              iconKey: _iconKeyFor(entryType, cat),
+                            );
+                        await DatabaseHelper.upsertExpenseCategory(
+                          type: entryType,
+                          name: normSub,
+                          parentId: parentId,
+                          iconKey: _iconKeyFor(entryType, cat),
+                        );
+                        await _load();
+                      }
+                      setSt(() => subcat = normSub);
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(10),
+                  child: InputDecorator(
+                    decoration: AppUI.inputDecoration('Sub-Category (Optional)', i: Icons.subdirectory_arrow_right_rounded).copyWith(
+                      suffixIcon: subcat.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () => setSt(() => subcat = ''),
+                            )
+                          : const Icon(Icons.arrow_drop_down),
+                    ),
+                    child: Text(
+                      subcat.isEmpty ? 'None (Optional)' : subcat,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        color: subcat.isEmpty
+                            ? Theme.of(ctx).textTheme.bodySmall?.color
+                            : Theme.of(ctx).colorScheme.onSurface,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                );
+              }),
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -15978,18 +17121,59 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
     final netCashflow = _totalRevenue - _totalExpense;
     final filterCount = _activeFilterCount;
 
+    const dateOptions = ['All Time', 'This Month', 'Last Month', 'This FY', 'Custom Range'];
+    final dateMenuValue = _filterDatePreset == 'Custom' ? 'Custom Range' : _filterDatePreset;
+    final dateDisplayLabel = _filterDatePreset == 'Custom'
+        ? (_customDateRange != null
+            ? '${DatabaseHelper.formatDateFromDt(_customDateRange!.start)}–${DatabaseHelper.formatDateFromDt(_customDateRange!.end)}'
+            : 'Custom')
+        : _filterDatePreset;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Expense & Revenue'),
+        centerTitle: false,
+        title: const Text('Expense & Revenue', overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
-            icon: Badge(
-              isLabelVisible: filterCount > 0,
-              label: Text('$filterCount'),
-              child: const Icon(Icons.tune),
-            ),
-            tooltip: 'Filter entries',
-            onPressed: _showFilterSheet,
+            icon: const Icon(Icons.category_outlined, size: 21),
+            tooltip: 'Manage Categories',
+            onPressed: () => _showManageCategoriesSheet(),
+          ),
+          AppUI.periodFilterPill(
+            context,
+            value: dateMenuValue,
+            displayLabel: _filterDatePreset == 'Custom' ? 'Custom' : dateDisplayLabel,
+            options: dateOptions,
+            tooltip: 'Date Period',
+            isFiltered: _filterDatePreset != 'All Time',
+            onSelected: (v) async {
+              if (v == 'Custom Range') {
+                final now = DateTime.now();
+                final picked = await showDateRangePicker(
+                  context: context,
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime(now.year + 2),
+                  initialDateRange: _customDateRange ??
+                      DateTimeRange(
+                        start: DateTime(now.year, now.month, 1),
+                        end: now,
+                      ),
+                );
+                if (picked != null && mounted) {
+                  setState(() {
+                    _filterDatePreset = 'Custom';
+                    _customDateRange = picked;
+                  });
+                  _load();
+                }
+              } else {
+                setState(() {
+                  _filterDatePreset = v;
+                  _customDateRange = null;
+                });
+                _load();
+              }
+            },
           ),
         ],
       ),
@@ -15999,9 +17183,12 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
           hint: 'Search category, supplier or notes...',
           onClear: () { _searchCtrl.clear(); _load(); },
           onChanged: _onSearch,
-          sortValue: _sortMode,
-          sortOptions: _sortOptions,
-          onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
+          extraAction: AppUI.filterTuneButton(
+            context,
+            count: filterCount + (_sortMode != _sortOptions.first ? 1 : 0),
+            onPressed: _showFilterSheet,
+            tooltip: 'Filter & Sort entries',
+          ),
         ),
         Card(
           margin: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapMd, s.pagePadding.right, s.gapSm),
@@ -16158,20 +17345,48 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          CircleAvatar(
-                            radius: 13.5,
-                            backgroundColor: col.withValues(alpha: 0.15),
-                            child: Icon(
-                              isTransfer
-                                  ? Icons.swap_horiz
-                                  : (isReimb ? Icons.undo : (isRev ? Icons.move_to_inbox : Icons.outbox)),
-                              color: col,
-                              size: 14.5,
-                            ),
+                          _CategoryIconBadge(
+                            iconKey: isTransfer
+                                ? 'swap_horiz'
+                                : (isReimb ? 'undo' : _iconKeyFor(isRev ? 'Revenue' : 'Expense', (e['category'] as String?) ?? '')),
+                            type: isTransfer ? 'Transfer' : (isRev ? 'Revenue' : 'Expense'),
+                            size: 40,
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 12),
                           Expanded(
-                            child: Text(e['category'], style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  e['category'],
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Builder(builder: (_) {
+                                  final sub = (e['subcategory'] as String? ?? '').trim();
+                                  final note = (e['notes'] as String? ?? '').trim();
+                                  final parts = [
+                                    if (sub.isNotEmpty) sub,
+                                    if (vendor.isNotEmpty) vendor,
+                                    if (note.isNotEmpty) note,
+                                  ];
+                                  if (parts.isEmpty) {
+                                    return Text(
+                                      DatabaseHelper.formatDateString(e['date']),
+                                      style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
+                                    );
+                                  }
+                                  return Text(
+                                    parts.join(' • '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
+                                  );
+                                }),
+                              ],
+                            ),
                           ),
                           const SizedBox(width: 8),
                           Text(
@@ -16249,18 +17464,13 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                           ),
                         ],
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 5),
                       Text(
-                        '${DatabaseHelper.formatDateString(e['date'])}${vendor.isNotEmpty ? ' • $vendor' : ''}',
+                        DatabaseHelper.formatDateString(e['date']),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color),
+                        style: TextStyle(fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.85)),
                       ),
-                      if (((e['notes'] as String?) ?? '').isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text('Note: ${e['notes']}', style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Theme.of(context).textTheme.bodySmall?.color)),
-                        ),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
@@ -16290,6 +17500,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
         ),
       ]),
       floatingActionButton: FloatingActionButton(
+        heroTag: 'fab_expense_revenue',
         onPressed: () => _showEntryDialog(),
         tooltip: 'Log Entry',
         backgroundColor: Colors.blueAccent,
@@ -16319,6 +17530,54 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   String _filterType = 'All'; // All, Rental, Sale
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_filterType != 'All' ? 1 : 0) +
+      (_datePreset != 'All Time' ? 1 : 0) +
+      (_sortMode != kSortOptions.first ? 1 : 0);
+
+  Future<void> _showBadDebtFilters() async {
+    String tmpType = _filterType;
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    String tmpSort = _sortMode;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter & Sort Bad Debt',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Order Type',
+          options: const ['All', 'Rental', 'Sale'],
+          selected: tmpType,
+          onSelected: (v) => setSt(() => tmpType = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: kSortOptions,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filterType = 'All'; _datePreset = 'All Time'; _customDateRange = null; _sortMode = kSortOptions.first; });
+        _applyFilter();
+      },
+      onApply: () {
+        setState(() { _filterType = tmpType; _datePreset = tmpDate; _customDateRange = tmpRange; _sortMode = tmpSort; });
+        _applyFilter();
+      },
+    );
+  }
 
   @override
   void initState() { super.initState(); _load(); }
@@ -16353,6 +17612,20 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
     } else if (_filterType == 'Sale') {
       filteredDebt = filteredDebt.where((g) => g.isSale).toList();
       filteredRec = filteredRec.where((r) => ((r['orderType'] as String?) ?? 'rental').toLowerCase() == 'sale').toList();
+    }
+
+    final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+    if (range != null) {
+      final start = DateTime(range.start.year, range.start.month, range.start.day);
+      final end = DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59);
+      filteredDebt = filteredDebt.where((g) {
+        final d = DateTime.tryParse(g.checkoutDate);
+        return d != null && !d.isBefore(start) && !d.isAfter(end);
+      }).toList();
+      filteredRec = filteredRec.where((r) {
+        final d = DateTime.tryParse((r['paidAt'] as String?) ?? '');
+        return d != null && !d.isBefore(start) && !d.isAfter(end);
+      }).toList();
     }
 
     if (q.isNotEmpty) {
@@ -16630,7 +17903,6 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
                       'Out: ${DatabaseHelper.formatDateString(g.checkoutDate)}',
                       style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
                     ),
-                    if (recovered > 0) AppUI.tag('Recovered: ${formatMoney(recovered)}', Colors.green),
                     if (attCount > 0) AppUI.tag('Docs: $attCount', Colors.teal),
                   ],
                 ),
@@ -16875,12 +18147,11 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
             hint: 'Search customer, invoice, PO or ref...',
             onClear: () { _searchCtrl.clear(); _applyFilter(); },
             onChanged: _onSearch,
-            filterValue: _filterType,
-            filterOptions: const ['All', 'Rental', 'Sale'],
-            onFilterChanged: (v) { setState(() => _filterType = v); _applyFilter(); },
-            sortValue: _sortMode,
-            sortOptions: kSortOptions,
-            onSortChanged: (v) { setState(() => _sortMode = v); _applyFilter(); },
+            extraAction: AppUI.filterTuneButton(
+              context,
+              count: _advFilterCount,
+              onPressed: _showBadDebtFilters,
+            ),
           ),
           Card(
             margin: EdgeInsets.fromLTRB(s.pagePadding.left, s.gapSm, s.pagePadding.right, s.gapSm),
@@ -17127,18 +18398,627 @@ void _applyPOSort(List<Map<String, dynamic>> list, String mode) {
 
 
 class _StatCard extends StatelessWidget {
-  final String label, value; final IconData icon; final Color color; final String? subtitle; final VoidCallback? onTap;
-  const _StatCard({required this.label, required this.value, required this.icon, required this.color, this.subtitle, this.onTap});
+  final String label, value; final IconData icon; final Color color;
+  const _StatCard({required this.label, required this.value, required this.icon, required this.color});
   @override
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final compact = s.isCompact;
     return Card(
       clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 11 : 14, vertical: compact ? 10 : 13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: EdgeInsets.all(compact ? 6 : 7),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(icon, color: color, size: compact ? 17 : 19),
+            ),
+            SizedBox(height: compact ? 8 : 10),
+            Text(label, style: TextStyle(fontSize: compact ? 11.5 : 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: kTabularStyle.copyWith(fontSize: compact ? 20 : 22, fontWeight: FontWeight.w800),
+                maxLines: 1,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DashboardProfitChartCard extends StatefulWidget {
+  final String period;
+  final Map<String, dynamic> periodData;
+  final bool compact;
+  final Color greenColor;
+  final Color redColor;
+  final Color amberColor;
+  final Color mutedColor;
+  final ValueChanged<String> onPeriodChanged;
+
+  const _DashboardProfitChartCard({
+    required this.period,
+    required this.periodData,
+    required this.compact,
+    required this.greenColor,
+    required this.redColor,
+    required this.amberColor,
+    required this.mutedColor,
+    required this.onPeriodChanged,
+  });
+
+  @override
+  State<_DashboardProfitChartCard> createState() => _DashboardProfitChartCardState();
+}
+
+class _DashboardProfitChartCardState extends State<_DashboardProfitChartCard> {
+  int? _pinnedIndex;
+
+  @override
+  void didUpdateWidget(covariant _DashboardProfitChartCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.period != widget.period) {
+      _pinnedIndex = null;
+    }
+  }
+
+  static String _compactAxisValue(double v) {
+    final sym = curr.trim();
+    final isIso = sym.isNotEmpty && _isoCodeRegExp.hasMatch(sym);
+    final prefix = isIso ? '$sym ' : sym;
+    final absV = v.abs();
+    final sign = v < -0.005 ? '-' : '';
+    if (absV >= 1000000) {
+      final m = absV / 1000000.0;
+      final txt = (m - m.roundToDouble()).abs() < 0.05 ? m.round().toString() : m.toStringAsFixed(1);
+      return '$sign$prefix${txt}M';
+    }
+    if (absV >= 1000) {
+      final k = absV / 1000.0;
+      final txt = (k - k.roundToDouble()).abs() < 0.05 ? k.round().toString() : k.toStringAsFixed(1);
+      return '$sign$prefix${txt}k';
+    }
+    return '$sign$prefix${absV.round()}';
+  }
+
+  static double _niceInterval(double rawMax) {
+    if (rawMax <= 0) return 500.0;
+    final rough = rawMax / 2.0;
+    final mag = pow(10, (log(rough) / ln10).floor()).toDouble();
+    final norm = rough / mag;
+    final double nice;
+    if (norm <= 1.0) {
+      nice = 1.0;
+    } else if (norm <= 2.0) {
+      nice = 2.0;
+    } else if (norm <= 2.5) {
+      nice = 2.5;
+    } else if (norm <= 5.0) {
+      nice = 5.0;
+    } else {
+      nice = 10.0;
+    }
+    return nice * mag;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final period = widget.period;
+    final periodData = widget.periodData;
+    final compact = widget.compact;
+    final greenColor = widget.greenColor;
+    final redColor = widget.redColor;
+    final amberColor = widget.amberColor;
+    final mutedColor = widget.mutedColor;
+    final onPeriodChanged = widget.onPeriodChanged;
+
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = cs.onSurface;
+    final pad = compact ? 12.0 : 16.0;
+
+    final String title = switch (period) {
+      'week' => 'Weekly Net Profit',
+      'quarter' => 'Quarterly Net Profit',
+      _ => 'Monthly Net Profit',
+    };
+    final String compNoun = switch (period) {
+      'week' => 'week',
+      'quarter' => 'quarter',
+      _ => 'month',
+    };
+
+    final double netProfit = (periodData['netProfit'] as num?)?.toDouble() ?? 0.0;
+    final double? deltaPercent = (periodData['deltaPercent'] as num?)?.toDouble();
+    final rawBuckets = (periodData['buckets'] as List?) ?? const [];
+    final buckets = rawBuckets.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+    final formatted = formatMoney(netProfit, decimals: 2);
+    final match = RegExp(r'([.,]\d{2})$').firstMatch(formatted);
+    final String mainAmount = match != null ? formatted.substring(0, match.start) : formatted;
+    final String fracAmount = match != null ? match.group(1)! : '';
+
+    final rentalsSpots = <FlSpot>[];
+    final salesSpots = <FlSpot>[];
+    final expenseSpots = <FlSpot>[];
+    double maxVal = 0.0;
+    for (int i = 0; i < buckets.length; i++) {
+      final b = buckets[i];
+      final r = ((b['rentals'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+      final sa = ((b['sales'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+      final ex = ((b['expenses'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+      rentalsSpots.add(FlSpot(i.toDouble(), r));
+      salesSpots.add(FlSpot(i.toDouble(), sa));
+      expenseSpots.add(FlSpot(i.toDouble(), ex));
+      if (r > maxVal) maxVal = r;
+      if (sa > maxVal) maxVal = sa;
+      if (ex > maxVal) maxVal = ex;
+    }
+
+    final interval = _niceInterval(maxVal);
+    final maxY = maxVal <= 0 ? 1000.0 : (maxVal / interval).ceil() * interval;
+    final maxAxisLabelLen = _compactAxisValue(maxY).length;
+    final leftReserved = (maxAxisLabelLen * 7.2 + 12.0).clamp(38.0, 68.0);
+    final hasMultiple = buckets.length > 1;
+    final maxX = hasMultiple ? (buckets.length - 1).toDouble() : 1.0;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(pad, pad, pad, compact ? 10 : 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.start,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: compact ? 12 : 13,
+                      fontWeight: FontWeight.w500,
+                      color: mutedColor,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: RichText(
+                      maxLines: 1,
+                      text: TextSpan(
+                        style: kTabularStyle.copyWith(
+                          color: onSurface,
+                          fontFamily: appSettingsNotifier.fontFamily,
+                        ),
+                        children: [
+                          TextSpan(
+                            text: mainAmount,
+                            style: TextStyle(
+                              fontSize: compact ? 25 : 28,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.5,
+                            ),
+                          ),
+                          if (fracAmount.isNotEmpty)
+                            TextSpan(
+                              text: fracAmount,
+                              style: TextStyle(
+                                fontSize: compact ? 14.5 : 16,
+                                fontWeight: FontWeight.w600,
+                                color: mutedColor,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  if (deltaPercent != null)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '${deltaPercent >= 0 ? '▲' : '▼'} ${deltaPercent.abs().toStringAsFixed(1)}%',
+                          style: kTabularStyle.copyWith(
+                            fontSize: compact ? 11.5 : 12,
+                            fontWeight: FontWeight.w700,
+                            color: deltaPercent >= 0 ? greenColor : redColor,
+                          ),
+                        ),
+                        Text(
+                          ' vs last $compNoun',
+                          style: TextStyle(
+                            fontSize: compact ? 11.5 : 12,
+                            color: mutedColor,
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      'No prior $compNoun data',
+                      style: TextStyle(
+                        fontSize: compact ? 11 : 11.5,
+                        color: mutedColor,
+                      ),
+                    ),
+                ],
+              ),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.65), width: 0.8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final entry in const [
+                      ('week', 'Week'),
+                      ('month', 'Month'),
+                      ('quarter', 'Quarter'),
+                    ])
+                      _periodPill(
+                        label: entry.$2,
+                        selected: period == entry.$1,
+                        cs: cs,
+                        isDark: isDark,
+                        mutedColor: mutedColor,
+                        onTap: () => onPeriodChanged(entry.$1),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 12 : 16),
+          SizedBox(
+            height: compact ? 158 : 182,
+            child: buckets.isEmpty
+                ? Center(
+                    child: Text(
+                      'No transactions in this period yet.',
+                      style: TextStyle(fontSize: 12.5, color: mutedColor),
+                    ),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.only(right: 12, top: 6),
+                    child: LineChart(
+                      LineChartData(
+                        minX: 0,
+                        maxX: maxX,
+                        minY: 0,
+                        maxY: maxY,
+                        clipData: const FlClipData.none(),
+                        gridData: FlGridData(
+                          show: true,
+                          drawVerticalLine: false,
+                          horizontalInterval: interval,
+                          checkToShowHorizontalLine: (_) => true,
+                          getDrawingHorizontalLine: (_) => FlLine(
+                            color: cs.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.75),
+                            strokeWidth: 0.9,
+                          ),
+                        ),
+                        borderData: FlBorderData(show: false),
+                        titlesData: FlTitlesData(
+                          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                          leftTitles: AxisTitles(
+                            sideTitles: SideTitles(
+                              showTitles: true,
+                              reservedSize: leftReserved,
+                              interval: interval,
+                              getTitlesWidget: (val, meta) {
+                                if (val < -0.01 || val > maxY + 0.01) return const SizedBox.shrink();
+                                return Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: Text(
+                                      _compactAxisValue(val),
+                                      style: kTabularStyle.copyWith(fontSize: 10.5, color: mutedColor),
+                                      maxLines: 1,
+                                      textAlign: TextAlign.right,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                          bottomTitles: AxisTitles(
+                            sideTitles: SideTitles(
+                              showTitles: true,
+                              reservedSize: 22,
+                              interval: 1,
+                              getTitlesWidget: (val, meta) {
+                                final idx = val.round();
+                                if ((val - idx).abs() > 0.01 || idx < 0 || idx >= buckets.length) {
+                                  return const SizedBox.shrink();
+                                }
+                                return SideTitleWidget(
+                                  meta: meta,
+                                  space: 6,
+                                  child: Text(
+                                    buckets[idx]['label'] as String? ?? '',
+                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: mutedColor),
+                                    maxLines: 1,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      showingTooltipIndicators: (_pinnedIndex != null && _pinnedIndex! >= 0 && _pinnedIndex! < rentalsSpots.length)
+                          ? [
+                              ShowingTooltipIndicators([
+                                LineBarSpot(
+                                  LineChartBarData(spots: rentalsSpots, color: amberColor),
+                                  0,
+                                  rentalsSpots[_pinnedIndex!],
+                                ),
+                              ]),
+                            ]
+                          : const [],
+                      lineTouchData: LineTouchData(
+                        handleBuiltInTouches: false,
+                        touchCallback: (FlTouchEvent event, LineTouchResponse? response) {
+                          if (event is FlTapUpEvent) {
+                            final spots = response?.lineBarSpots;
+                            if (spots != null && spots.isNotEmpty) {
+                              final tappedIdx = spots.first.x.round().clamp(0, buckets.length - 1);
+                              setState(() {
+                                _pinnedIndex = (_pinnedIndex == tappedIdx) ? null : tappedIdx;
+                              });
+                            } else if (_pinnedIndex != null) {
+                              setState(() => _pinnedIndex = null);
+                            }
+                          }
+                        },
+                        touchTooltipData: LineTouchTooltipData(
+                          fitInsideHorizontally: true,
+                          fitInsideVertically: true,
+                          tooltipMargin: 12,
+                          tooltipRoundedRadius: 10,
+                          tooltipPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          getTooltipColor: (_) => isDark ? const Color(0xFF232B3A) : const Color(0xFF1E293B),
+                          tooltipBorder: BorderSide(
+                            color: isDark ? const Color(0xFF394458) : const Color(0xFF334155),
+                            width: 1,
+                          ),
+                          getTooltipItems: (spots) {
+                            if (spots.isEmpty) return [];
+                            final idx = spots.first.x.round().clamp(0, buckets.length - 1);
+                            final b = buckets[idx];
+                            final lbl = b['label'] as String? ?? '';
+                            final r = (b['rentals'] as num?)?.toDouble() ?? 0.0;
+                            final sa = (b['sales'] as num?)?.toDouble() ?? 0.0;
+                            final ex = (b['expenses'] as num?)?.toDouble() ?? 0.0;
+                            return [
+                              LineTooltipItem(
+                                '$lbl\n',
+                                const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
+                                textAlign: TextAlign.left,
+                                children: [
+                                  TextSpan(
+                                    text: '● ',
+                                    style: TextStyle(color: amberColor, fontSize: 10),
+                                  ),
+                                  TextSpan(
+                                    text: 'Rentals: ${formatMoney(r, decimals: 0)}\n',
+                                    style: kTabularStyle.copyWith(color: const Color(0xFFE2E8F0), fontSize: 11.5, fontWeight: FontWeight.w500),
+                                  ),
+                                  TextSpan(
+                                    text: '● ',
+                                    style: TextStyle(color: greenColor, fontSize: 10),
+                                  ),
+                                  TextSpan(
+                                    text: 'Sales: ${formatMoney(sa, decimals: 0)}\n',
+                                    style: kTabularStyle.copyWith(color: const Color(0xFFE2E8F0), fontSize: 11.5, fontWeight: FontWeight.w500),
+                                  ),
+                                  TextSpan(
+                                    text: '● ',
+                                    style: TextStyle(color: redColor, fontSize: 10),
+                                  ),
+                                  TextSpan(
+                                    text: 'Expenses: ${formatMoney(ex, decimals: 0)}',
+                                    style: kTabularStyle.copyWith(color: const Color(0xFFE2E8F0), fontSize: 11.5, fontWeight: FontWeight.w500),
+                                  ),
+                                ],
+                              ),
+                              for (int i = 1; i < spots.length; i++) null,
+                            ];
+                          },
+                        ),
+                      ),
+                      lineBarsData: [
+                        // 0: Rentals (Amber solid + soft gradient fill)
+                        LineChartBarData(
+                          spots: rentalsSpots,
+                          isCurved: true,
+                          curveSmoothness: 0.22,
+                          preventCurveOverShooting: true,
+                          color: amberColor,
+                          barWidth: 2.5,
+                          isStrokeCapRound: true,
+                          dotData: FlDotData(
+                            show: true,
+                            getDotPainter: (spot, percent, bar, index) => FlDotCirclePainter(
+                              radius: 3.4,
+                              color: amberColor,
+                              strokeWidth: 1.4,
+                              strokeColor: cs.surface,
+                            ),
+                          ),
+                          belowBarData: BarAreaData(
+                            show: true,
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                amberColor.withValues(alpha: isDark ? 0.20 : 0.16),
+                                amberColor.withValues(alpha: 0.02),
+                              ],
+                            ),
+                          ),
+                        ),
+                        // 1: Sales (Green solid)
+                        LineChartBarData(
+                          spots: salesSpots,
+                          isCurved: true,
+                          curveSmoothness: 0.22,
+                          preventCurveOverShooting: true,
+                          color: greenColor,
+                          barWidth: 2.2,
+                          isStrokeCapRound: true,
+                          dotData: FlDotData(
+                            show: true,
+                            getDotPainter: (spot, percent, bar, index) => FlDotCirclePainter(
+                              radius: 3.2,
+                              color: greenColor,
+                              strokeWidth: 1.3,
+                              strokeColor: cs.surface,
+                            ),
+                          ),
+                        ),
+                        // 2: Expenses (Red dashed)
+                        LineChartBarData(
+                          spots: expenseSpots,
+                          isCurved: true,
+                          curveSmoothness: 0.22,
+                          preventCurveOverShooting: true,
+                          color: redColor,
+                          barWidth: 2.0,
+                          dashArray: const [5, 4],
+                          isStrokeCapRound: true,
+                          dotData: const FlDotData(show: false),
+                        ),
+                      ],
+                    ),
+                    duration: const Duration(milliseconds: 220),
+                  ),
+                ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 14,
+            runSpacing: 4,
+            children: [
+              _legendItem('Rentals', amberColor, mutedColor),
+              _legendItem('Sales', greenColor, mutedColor),
+              _legendItem('Expenses', redColor, mutedColor),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _periodPill({
+    required String label,
+    required bool selected,
+    required ColorScheme cs,
+    required bool isDark,
+    required Color mutedColor,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: EdgeInsets.symmetric(horizontal: widget.compact ? 9 : 11, vertical: widget.compact ? 5 : 6),
+        decoration: BoxDecoration(
+          color: selected ? cs.surface : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+          border: selected && isDark ? Border.all(color: cs.outlineVariant, width: 0.8) : null,
+          boxShadow: selected && !isDark
+              ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 3, offset: const Offset(0, 1))]
+              : null,
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: widget.compact ? 11.5 : 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? cs.onSurface : mutedColor,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _legendItem(String label, Color dotColor, Color textColor) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 6),
+        Text(label, style: TextStyle(fontSize: widget.compact ? 11.5 : 12, fontWeight: FontWeight.w500, color: textColor)),
+      ],
+    );
+  }
+}
+
+class _DashboardKpiCell extends StatelessWidget {
+  final String label;
+  final Color? dotColor;
+  final String valueText;
+  final String? valueSuffix;
+  final Color? valueColor;
+  final String subline;
+  final Color sublineColor;
+  final bool sublineBold;
+  final bool compact;
+  final VoidCallback onTap;
+
+  const _DashboardKpiCell({
+    required this.label,
+    this.dotColor,
+    required this.valueText,
+    this.valueSuffix,
+    this.valueColor,
+    required this.subline,
+    required this.sublineColor,
+    this.sublineBold = false,
+    required this.compact,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final muted = Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.78) ?? cs.onSurfaceVariant;
+    return Material(
+      color: Colors.transparent,
       child: InkWell(
-        onTap: onTap == null ? null : () { HapticFeedback.selectionClick(); onTap!(); },
+        onTap: onTap,
         child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: compact ? 11 : 14, vertical: compact ? 10 : 13),
+          padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 14, vertical: compact ? 11 : 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -17146,47 +19026,60 @@ class _StatCard extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Container(
-                    padding: EdgeInsets.all(compact ? 6 : 7),
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(icon, color: color, size: compact ? 17 : 19),
-                  ),
-                  if (onTap != null) Icon(Icons.arrow_outward_rounded, size: 14, color: Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.45)),
-                ],
-              ),
-              SizedBox(height: compact ? 8 : 10),
-              Text(label, style: TextStyle(fontSize: compact ? 11.5 : 12, color: Theme.of(context).textTheme.bodySmall?.color)),
-              const SizedBox(height: 2),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Flexible(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        value,
-                        style: kTabularStyle.copyWith(fontSize: compact ? 20 : 22, fontWeight: FontWeight.w800),
-                        maxLines: 1,
-                      ),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: compact ? 11.5 : 12, fontWeight: FontWeight.w600, color: muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (subtitle != null) ...[
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        '($subtitle)',
-                        style: TextStyle(fontSize: 10.5, color: Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.7)),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                  if (dotColor != null) ...[
+                    const SizedBox(width: 6),
+                    Container(width: 7, height: 7, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
                   ],
                 ],
+              ),
+              SizedBox(height: compact ? 5 : 6),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: RichText(
+                  maxLines: 1,
+                  text: TextSpan(
+                    style: kTabularStyle.copyWith(fontFamily: appSettingsNotifier.fontFamily),
+                    children: [
+                      TextSpan(
+                        text: valueText,
+                        style: TextStyle(
+                          fontSize: compact ? 18 : 20,
+                          fontWeight: FontWeight.w800,
+                          color: valueColor ?? cs.onSurface,
+                        ),
+                      ),
+                      if (valueSuffix != null)
+                        TextSpan(
+                          text: valueSuffix,
+                          style: TextStyle(
+                            fontSize: compact ? 11.5 : 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: muted,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              SizedBox(height: compact ? 3 : 4),
+              Text(
+                subline,
+                style: kTabularStyle.copyWith(
+                  fontSize: compact ? 11 : 11.5,
+                  fontWeight: sublineBold ? FontWeight.w600 : FontWeight.w400,
+                  color: sublineColor,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
@@ -17196,42 +19089,487 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-class _QuickAction extends StatelessWidget {
-  final IconData icon; final String label; final VoidCallback onTap;
-  const _QuickAction({required this.icon, required this.label, required this.onTap});
+class _DashboardQuickActionPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool compact;
+  final bool muted;
+  final VoidCallback onTap;
+
+  const _DashboardQuickActionPill({
+    required this.icon,
+    required this.label,
+    required this.compact,
+    this.muted = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = muted ? (Theme.of(context).textTheme.bodySmall?.color ?? cs.onSurfaceVariant) : cs.onSurface;
+    return Material(
+      color: cs.surface,
+      shape: StadiumBorder(side: BorderSide(color: cs.outlineVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () { HapticFeedback.selectionClick(); onTap(); },
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 13 : 15, vertical: compact ? 10 : 11),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: compact ? 17 : 18, color: muted ? fg : cs.primary),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: compact ? 12.5 : 13,
+                  color: fg,
+                ),
+                maxLines: 1,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DashboardSkeleton extends StatelessWidget {
+  const _DashboardSkeleton();
+
+  Widget _bone(Color color, {double? width, double height = 12, double radius = 6}) => Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(radius),
+        ),
+      );
+
+  Widget _kpiCellSkeleton(Color bone, bool compact) => Padding(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 14, vertical: compact ? 11 : 13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _bone(bone, width: 92, height: 11),
+            SizedBox(height: compact ? 8 : 9),
+            _bone(bone, width: 108, height: 20, radius: 5),
+            SizedBox(height: compact ? 6 : 7),
+            _bone(bone, width: 82, height: 10),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final compact = s.isCompact;
     final cs = Theme.of(context).colorScheme;
-    return Material(
-      color: cs.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: cs.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () { HapticFeedback.selectionClick(); onTap(); },
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: 6, vertical: compact ? 6 : 8),
+    final bone = cs.surfaceContainerHighest;
+    final pad = compact ? 12.0 : 16.0;
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(s.pagePadding.left, s.pagePadding.top, s.pagePadding.right, s.pagePadding.bottom + 20),
+      physics: const NeverScrollableScrollPhysics(),
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: cs.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: cs.outlineVariant, width: 1),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                padding: EdgeInsets.all(compact ? 6 : 8),
-                decoration: BoxDecoration(
-                  color: cs.primary.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(9),
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad, pad, pad, compact ? 10 : 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _bone(bone, width: 104, height: 12),
+                            const SizedBox(height: 8),
+                            _bone(bone, width: 132, height: 28, radius: 7),
+                            const SizedBox(height: 7),
+                            _bone(bone, width: 96, height: 11),
+                          ],
+                        ),
+                        _bone(bone, width: 138, height: 32, radius: 9),
+                      ],
+                    ),
+                    SizedBox(height: compact ? 14 : 18),
+                    _bone(bone.withValues(alpha: 0.55), width: double.infinity, height: compact ? 158 : 182, radius: 10),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        _bone(bone, width: 64, height: 11),
+                        const SizedBox(width: 14),
+                        _bone(bone, width: 52, height: 11),
+                        const SizedBox(width: 14),
+                        _bone(bone, width: 70, height: 11),
+                      ],
+                    ),
+                  ],
                 ),
-                child: Icon(icon, size: compact ? 19 : 22, color: cs.primary),
               ),
-              SizedBox(height: compact ? 4 : 6),
-              Text(label, style: TextStyle(fontWeight: FontWeight.w600, fontSize: compact ? 12 : 13), maxLines: 1, overflow: TextOverflow.ellipsis),
+              Divider(height: 1, thickness: 1, color: cs.outlineVariant),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: _kpiCellSkeleton(bone, compact)),
+                    VerticalDivider(width: 1, thickness: 1, color: cs.outlineVariant),
+                    Expanded(child: _kpiCellSkeleton(bone, compact)),
+                  ],
+                ),
+              ),
+              Divider(height: 1, thickness: 1, color: cs.outlineVariant),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: _kpiCellSkeleton(bone, compact)),
+                    VerticalDivider(width: 1, thickness: 1, color: cs.outlineVariant),
+                    Expanded(child: _kpiCellSkeleton(bone, compact)),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
+        SizedBox(height: s.gapMd),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const NeverScrollableScrollPhysics(),
+          child: Row(
+            children: [
+              for (int i = 0; i < 4; i++) ...[
+                _bone(bone, width: i == 0 ? 112 : 96, height: compact ? 38 : 42, radius: 22),
+                SizedBox(width: s.gapSm),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ReportBarChartCard extends StatefulWidget {
+  final String? eyebrow;
+  final String? heroValue;
+  final Color? heroColor;
+  final String? title;
+  final List<({String label, double value, Color color})> bars;
+
+  const _ReportBarChartCard({
+    this.eyebrow,
+    this.heroValue,
+    this.heroColor,
+    this.title,
+    required this.bars,
+  });
+
+  @override
+  State<_ReportBarChartCard> createState() => _ReportBarChartCardState();
+}
+
+class _ReportBarChartCardState extends State<_ReportBarChartCard> {
+  int? _pinnedIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppProvider.of(context);
+    final compact = s.isCompact;
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final muted = Theme.of(context).textTheme.bodySmall?.color?.withValues(alpha: 0.78) ?? cs.onSurfaceVariant;
+
+    double maxVal = 0.0;
+    for (final b in widget.bars) {
+      if (b.value > maxVal) maxVal = b.value;
+    }
+    final maxY = maxVal <= 0 ? 100.0 : maxVal * 1.18;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(compact ? 12 : 16, compact ? 12 : 14, compact ? 12 : 16, compact ? 10 : 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.eyebrow != null) ...[
+              Text(
+                widget.eyebrow!,
+                style: TextStyle(fontSize: compact ? 10.5 : 11.5, fontWeight: FontWeight.w700, letterSpacing: 0.4, color: muted),
+              ),
+              const SizedBox(height: 2),
+            ],
+            if (widget.heroValue != null) ...[
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  widget.heroValue!,
+                  style: kTabularStyle.copyWith(
+                    fontSize: compact ? 23 : 26,
+                    fontWeight: FontWeight.w800,
+                    color: widget.heroColor ?? cs.onSurface,
+                  ),
+                  maxLines: 1,
+                ),
+              ),
+              SizedBox(height: compact ? 10 : 14),
+            ],
+            if (widget.title != null) ...[
+              Text(
+                widget.title!,
+                style: TextStyle(fontSize: compact ? 13.5 : 14.5, fontWeight: FontWeight.w700, color: cs.onSurface),
+              ),
+              SizedBox(height: compact ? 12 : 16),
+            ],
+            SizedBox(
+              height: compact ? 138 : 158,
+              child: BarChart(
+                BarChartData(
+                  maxY: maxY,
+                  minY: 0,
+                  alignment: BarChartAlignment.spaceAround,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    horizontalInterval: maxY / 3,
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: cs.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.5),
+                      strokeWidth: 0.8,
+                    ),
+                  ),
+                  borderData: FlBorderData(
+                    show: true,
+                    border: Border(bottom: BorderSide(color: cs.outlineVariant, width: 1)),
+                  ),
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                    rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                    leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 24,
+                        getTitlesWidget: (val, meta) {
+                          final idx = val.round();
+                          if (idx < 0 || idx >= widget.bars.length) return const SizedBox.shrink();
+                          return SideTitleWidget(
+                            meta: meta,
+                            space: 6,
+                            child: Text(
+                              widget.bars[idx].label,
+                              style: TextStyle(fontSize: compact ? 10.5 : 11.5, fontWeight: FontWeight.w500, color: muted),
+                              maxLines: 1,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  barTouchData: BarTouchData(
+                    handleBuiltInTouches: false,
+                    touchCallback: (FlTouchEvent event, BarTouchResponse? response) {
+                      if (event is FlTapUpEvent) {
+                        final spot = response?.spot;
+                        if (spot != null) {
+                          final idx = spot.touchedBarGroupIndex;
+                          setState(() => _pinnedIndex = (_pinnedIndex == idx) ? null : idx);
+                        } else if (_pinnedIndex != null) {
+                          setState(() => _pinnedIndex = null);
+                        }
+                      }
+                    },
+                    touchTooltipData: BarTouchTooltipData(
+                      fitInsideHorizontally: true,
+                      fitInsideVertically: true,
+                      tooltipRoundedRadius: 8,
+                      tooltipPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      getTooltipColor: (_) => isDark ? const Color(0xFF232B3A) : const Color(0xFF1E293B),
+                      getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                        final b = widget.bars[groupIndex];
+                        return BarTooltipItem(
+                          '${b.label}\n${formatMoney(b.value)}',
+                          kTabularStyle.copyWith(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                        );
+                      },
+                    ),
+                  ),
+                  barGroups: [
+                    for (int i = 0; i < widget.bars.length; i++)
+                      BarChartGroupData(
+                        x: i,
+                        showingTooltipIndicators: _pinnedIndex == i ? const [0] : const [],
+                        barRods: [
+                          BarChartRodData(
+                            toY: widget.bars[i].value,
+                            color: widget.bars[i].color,
+                            width: widget.bars.length <= 3 ? 34 : 26,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+                duration: const Duration(milliseconds: 200),
+              ),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+/// Curated string-keyed Material icon catalog for Expense & Revenue categories.
+/// Stored as string keys in SQLite so icons never break across Flutter releases or tree-shaking.
+const Map<String, IconData> kExpenseCategoryIcons = {
+  'local_gas_station': Icons.local_gas_station_outlined,
+  'local_shipping': Icons.local_shipping_outlined,
+  'directions_car': Icons.directions_car_outlined,
+  'build': Icons.build_outlined,
+  'construction': Icons.construction_outlined,
+  'handyman': Icons.handyman_outlined,
+  'warehouse': Icons.warehouse_outlined,
+  'apartment': Icons.apartment_outlined,
+  'home_work': Icons.home_work_outlined,
+  'bolt': Icons.bolt_outlined,
+  'water_drop': Icons.water_drop_outlined,
+  'wifi': Icons.wifi_rounded,
+  'phone_android': Icons.phone_android_outlined,
+  'badge': Icons.badge_outlined,
+  'groups': Icons.groups_outlined,
+  'engineering': Icons.engineering_outlined,
+  'safety_check': Icons.health_and_safety_outlined,
+  'campaign': Icons.campaign_outlined,
+  'storefront': Icons.storefront_outlined,
+  'receipt_long': Icons.receipt_long_outlined,
+  'inventory_2': Icons.inventory_2_outlined,
+  'computer': Icons.computer_outlined,
+  'gavel': Icons.gavel_outlined,
+  'account_balance': Icons.account_balance_outlined,
+  'payments': Icons.payments_outlined,
+  'credit_card': Icons.credit_card_outlined,
+  'savings': Icons.savings_outlined,
+  'trending_up': Icons.trending_up_rounded,
+  'attach_money': Icons.attach_money_rounded,
+  'recycling': Icons.recycling_outlined,
+  'handshake': Icons.handshake_outlined,
+  'cleaning_services': Icons.cleaning_services_outlined,
+  'security': Icons.security_outlined,
+  'restaurant': Icons.restaurant_outlined,
+  'undo': Icons.undo_rounded,
+  'swap_horiz': Icons.swap_horiz_rounded,
+  'category': Icons.category_outlined,
+};
+
+IconData resolveCategoryIcon(String? iconKey, {String type = 'Expense'}) {
+  final k = (iconKey ?? '').trim();
+  if (k.isNotEmpty && kExpenseCategoryIcons.containsKey(k)) {
+    return kExpenseCategoryIcons[k]!;
+  }
+  if (type == 'Transfer') return Icons.swap_horiz_rounded;
+  if (type == 'Revenue') return Icons.trending_up_rounded;
+  return Icons.category_outlined;
+}
+
+class _CategoryIconBadge extends StatelessWidget {
+  final String? iconKey;
+  final String type;
+  final double size;
+
+  const _CategoryIconBadge({
+    required this.iconKey,
+    required this.type,
+    this.size = 40,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color iconColor = switch (type) {
+      'Revenue' => isDark ? const Color(0xFF10B981) : const Color(0xFF059669),
+      'Transfer' => Colors.blueAccent,
+      _ => cs.primary,
+    };
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(size * 0.25),
+      ),
+      child: Icon(
+        resolveCategoryIcon(iconKey, type: type),
+        size: size * 0.52,
+        color: iconColor,
+      ),
+    );
+  }
+}
+
+class _CategoryIconPickerGrid extends StatelessWidget {
+  final String selectedKey;
+  final String type;
+  final ValueChanged<String> onSelected;
+
+  const _CategoryIconPickerGrid({
+    required this.selectedKey,
+    required this.type,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final keys = kExpenseCategoryIcons.keys
+        .where((k) => k != 'swap_horiz' && k != 'undo')
+        .toList();
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: keys.map((k) {
+        final isSel = k == selectedKey;
+        return InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => onSelected(k),
+          child: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: isSel ? cs.primary.withValues(alpha: 0.16) : cs.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isSel ? cs.primary : cs.outlineVariant,
+                width: isSel ? 1.5 : 0.8,
+              ),
+            ),
+            child: Icon(
+              kExpenseCategoryIcons[k],
+              size: 20,
+              color: isSel ? cs.primary : cs.onSurfaceVariant,
+            ),
+          ),
+        );
+      }).toList(),
     );
   }
 }
@@ -17287,6 +19625,64 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
   Timer? _debounce;
   String _filter = 'All Statuses';
   String _sort = 'Date: Newest First';
+  String _taxFilter = 'All'; // All, Tax Note, Non-Tax
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_taxFilter != 'All' ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
+
+  Future<void> _showNoteFilters() async {
+    final isAP = _side == 'AP';
+    final filterOpts = ['All Statuses', isAP ? 'Open Debit Only' : 'Open Credit Only', 'Fully Applied Only'];
+    const sortOpts = ['Date: Newest First', 'Date: Oldest First', 'Amount: High to Low', 'Amount: Low to High', 'Party Name'];
+    String tmpFilter = filterOpts.contains(_filter) ? _filter : filterOpts.first;
+    String tmpSort = sortOpts.contains(_sort) ? _sort : sortOpts.first;
+    String tmpTax = _taxFilter;
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter & Sort ${isAP ? 'Debit' : 'Credit'} Notes',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Status',
+          options: filterOpts,
+          selected: tmpFilter,
+          onSelected: (v) => setSt(() => tmpFilter = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Tax Treatment',
+          options: const ['All', 'Tax Note', 'Non-Tax'],
+          selected: tmpTax,
+          onSelected: (v) => setSt(() => tmpTax = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: sortOpts,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filter = 'All Statuses'; _sort = 'Date: Newest First'; _taxFilter = 'All'; _datePreset = 'All Time'; _customDateRange = null; });
+        _applySearch();
+      },
+      onApply: () {
+        setState(() { _filter = tmpFilter; _sort = tmpSort; _taxFilter = tmpTax; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        _applySearch();
+      },
+    );
+  }
 
   @override
   void initState() {
@@ -17313,14 +19709,29 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
     final q = _searchCtrl.text.trim().toLowerCase();
     final isAP = _side == 'AP';
     final openLabel = isAP ? 'Open Debit Only' : 'Open Credit Only';
+    final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+    final start = range != null ? DateTime(range.start.year, range.start.month, range.start.day) : null;
+    final end = range != null ? DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59) : null;
 
     var res = _allNotes.where((n) {
       if (q.isNotEmpty) {
         final matchesQuery = ((n['noteNumber'] as String?) ?? '').toLowerCase().contains(q) ||
             ((n['partyName'] as String?) ?? '').toLowerCase().contains(q) ||
             ((n['sourceDocLabel'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((n['allocatedTargetLabels'] as String?) ?? '').toLowerCase().contains(q) ||
             ((n['externalRefNo'] as String?) ?? '').toLowerCase().contains(q);
         if (!matchesQuery) return false;
+      }
+
+      if (_taxFilter != 'All') {
+        final affectsTax = (n['affectsTax'] as int? ?? 1) == 1;
+        if (_taxFilter == 'Tax Note' && !affectsTax) return false;
+        if (_taxFilter == 'Non-Tax' && affectsTax) return false;
+      }
+
+      if (start != null && end != null) {
+        final d = DateTime.tryParse(n['issueDate'] as String? ?? '');
+        if (d == null || d.isBefore(start) || d.isAfter(end)) return false;
       }
 
       final avail = (n['availableCredit'] as num?)?.toDouble() ?? 0.0;
@@ -17450,9 +19861,6 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
     final issued = _filtered.where((n) => n['status'] == 'issued').toList();
     final closed = _filtered.where((n) => n['status'] == 'rejected' || n['status'] == 'voided').toList();
 
-    final filterOpts = ['All Statuses', isAP ? 'Open Debit Only' : 'Open Credit Only', 'Fully Applied Only'];
-    final sortOpts = ['Date: Newest First', 'Date: Oldest First', 'Amount: High to Low', 'Amount: Low to High', 'Party Name'];
-
     return DefaultTabController(
       key: ValueKey('cndn_$_side'),
       length: 3,
@@ -17500,18 +19908,6 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
             _SearchBar(
               controller: _searchCtrl,
               hint: 'Search note #, party, invoice or ref...',
-              filterValue: _filter,
-              filterOptions: filterOpts,
-              onFilterChanged: (v) {
-                setState(() => _filter = v);
-                _applySearch();
-              },
-              sortValue: _sort,
-              sortOptions: sortOpts,
-              onSortChanged: (v) {
-                setState(() => _sort = v);
-                _applySearch();
-              },
               onClear: () {
                 _searchCtrl.clear();
                 _applySearch();
@@ -17520,6 +19916,11 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
                 _debounce?.cancel();
                 _debounce = Timer(const Duration(milliseconds: 250), _applySearch);
               },
+              extraAction: AppUI.filterTuneButton(
+                context,
+                count: _advFilterCount + (_filter != 'All Statuses' ? 1 : 0) + (_sort != 'Date: Newest First' ? 1 : 0),
+                onPressed: _showNoteFilters,
+              ),
             ),
             Expanded(
               child: TabBarView(
@@ -17533,6 +19934,7 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
           ],
         ),
         floatingActionButton: FloatingActionButton(
+          heroTag: 'fab_cndn_$_side',
           onPressed: _showCreateDialog,
           tooltip: isAP ? l10n.cndnNewVendorDebit : l10n.cndnNewCustomerCredit,
           backgroundColor: Theme.of(context).colorScheme.primary,
@@ -17555,6 +19957,61 @@ class _CreditDebitNoteDocTab extends StatefulWidget {
 class _CreditDebitNoteDocTabState extends State<_CreditDebitNoteDocTab> {
   List<Map<String, dynamic>> _notes = [];
   final _searchCtrl = TextEditingController();
+  String _statusFilter = 'All';
+  String _taxFilter = 'All';
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_statusFilter != 'All' ? 1 : 0) +
+      (_taxFilter != 'All' ? 1 : 0) +
+      (_datePreset != 'All Time' ? 1 : 0);
+
+  Future<void> _showDocNoteFilters() async {
+    final isAP = widget.side == 'AP';
+    String tmpStatus = _statusFilter;
+    String tmpTax = _taxFilter;
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter ${isAP ? 'Debit' : 'Credit'} Notes',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Status',
+          options: const ['All', 'Open', 'Applied', 'Void / Rejected'],
+          selected: tmpStatus,
+          onSelected: (v) => setSt(() => tmpStatus = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Tax Treatment',
+          options: const ['All', 'Tax Note', 'Non-Tax'],
+          selected: tmpTax,
+          onSelected: (v) => setSt(() => tmpTax = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+      ],
+      onReset: () => setState(() {
+        _statusFilter = 'All';
+        _taxFilter = 'All';
+        _datePreset = 'All Time';
+        _customDateRange = null;
+      }),
+      onApply: () => setState(() {
+        _statusFilter = tmpStatus;
+        _taxFilter = tmpTax;
+        _datePreset = tmpDate;
+        _customDateRange = tmpRange;
+      }),
+    );
+  }
 
   @override
   void initState() {
@@ -17583,15 +20040,35 @@ class _CreditDebitNoteDocTabState extends State<_CreditDebitNoteDocTab> {
   @override
   Widget build(BuildContext context) {
     final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _notes
-        : _notes.where((n) {
-            return ((n['noteNumber'] as String?) ?? '').toLowerCase().contains(q) ||
-                ((n['partyName'] as String?) ?? '').toLowerCase().contains(q) ||
-                ((n['sourceDocLabel'] as String?) ?? '').toLowerCase().contains(q) ||
-                ((n['allocatedTargetLabels'] as String?) ?? '').toLowerCase().contains(q) ||
-                ((n['externalRefNo'] as String?) ?? '').toLowerCase().contains(q);
-          }).toList();
+    final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+    final start = range != null ? DateTime(range.start.year, range.start.month, range.start.day) : null;
+    final end = range != null ? DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59) : null;
+    final filtered = _notes.where((n) {
+      if (q.isNotEmpty) {
+        final match = ((n['noteNumber'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((n['partyName'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((n['sourceDocLabel'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((n['allocatedTargetLabels'] as String?) ?? '').toLowerCase().contains(q) ||
+            ((n['externalRefNo'] as String?) ?? '').toLowerCase().contains(q);
+        if (!match) return false;
+      }
+      final status = (n['status'] as String? ?? 'issued');
+      final isVoid = status == 'voided' || status == 'rejected';
+      final avail = (n['availableCredit'] as num?)?.toDouble() ?? 0.0;
+      if (_statusFilter == 'Open' && (isVoid || avail <= 0.009)) return false;
+      if (_statusFilter == 'Applied' && (isVoid || avail > 0.009)) return false;
+      if (_statusFilter == 'Void / Rejected' && !isVoid) return false;
+      if (_taxFilter != 'All') {
+        final affectsTax = (n['affectsTax'] as int? ?? 1) == 1;
+        if (_taxFilter == 'Tax Note' && !affectsTax) return false;
+        if (_taxFilter == 'Non-Tax' && affectsTax) return false;
+      }
+      if (start != null && end != null) {
+        final d = DateTime.tryParse((n['issueDate'] as String?) ?? '');
+        if (d == null || d.isBefore(start) || d.isAfter(end)) return false;
+      }
+      return true;
+    }).toList();
     return Column(
       children: [
         _SearchBar(
@@ -17599,6 +20076,11 @@ class _CreditDebitNoteDocTabState extends State<_CreditDebitNoteDocTab> {
           hint: 'Search ${widget.side == "AP" ? "debit" : "credit"} note # or party...',
           onClear: () => setState(() => _searchCtrl.clear()),
           onChanged: (_) => setState(() {}),
+          extraAction: AppUI.filterTuneButton(
+            context,
+            count: _advFilterCount,
+            onPressed: _showDocNoteFilters,
+          ),
         ),
         Expanded(
           child: filtered.isEmpty
@@ -18212,7 +20694,7 @@ class _NewCreditDebitNoteScreenState extends State<NewCreditDebitNoteScreen> {
                                     Row(
                                       children: [
                                         Expanded(
-                                          flex: 3,
+                                          flex: 74,
                                           child: TextFormField(
                                             controller: _lines[i].nameC,
                                             decoration: AppUI.inputDecoration('Item / Description'),
@@ -18220,6 +20702,44 @@ class _NewCreditDebitNoteScreenState extends State<NewCreditDebitNoteScreen> {
                                           ),
                                         ),
                                         const SizedBox(width: 8),
+                                        Expanded(
+                                          flex: 26,
+                                          child: TextFormField(
+                                            controller: _lines[i].taxRateC,
+                                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                            decoration: AppUI.inputDecoration('Tax %'),
+                                            onChanged: (_) => setState(() {}),
+                                          ),
+                                        ),
+                                        if (_lines.length > 1) ...[
+                                          const SizedBox(width: 6),
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(8),
+                                            onTap: () {
+                                              final removed = _lines.removeAt(i);
+                                              removed.dispose();
+                                              setState(() {});
+                                            },
+                                            child: Tooltip(
+                                              message: 'Remove item',
+                                              child: Container(
+                                                width: 30,
+                                                height: 30,
+                                                decoration: BoxDecoration(
+                                                  color: Colors.redAccent.withValues(alpha: 0.12),
+                                                  borderRadius: BorderRadius.circular(8),
+                                                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.3), width: 0.8),
+                                                ),
+                                                child: const Icon(Icons.delete_outline_rounded, size: 17, color: Colors.redAccent),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    SizedBox(height: s.gapSm),
+                                    Row(
+                                      children: [
                                         Expanded(
                                           flex: 2,
                                           child: TextFormField(
@@ -18231,37 +20751,11 @@ class _NewCreditDebitNoteScreenState extends State<NewCreditDebitNoteScreen> {
                                         ),
                                         const SizedBox(width: 8),
                                         Expanded(
-                                          flex: 2,
+                                          flex: 3,
                                           child: TextFormField(
                                             controller: _lines[i].rateC,
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                             decoration: AppUI.inputDecoration(_isAP ? 'Cost ($curr)' : 'Rate ($curr)'),
-                                            onChanged: (_) => setState(() {}),
-                                          ),
-                                        ),
-                                        if (_lines.length > 1)
-                                          IconButton(
-                                            icon: const Icon(Icons.remove_circle, color: Colors.redAccent),
-                                            tooltip: 'Remove item',
-                                            onPressed: () {
-                                              final removed = _lines.removeAt(i);
-                                              removed.dispose();
-                                              setState(() {});
-                                            },
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints(),
-                                          ),
-                                      ],
-                                    ),
-                                    SizedBox(height: s.gapSm),
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          flex: 2,
-                                          child: TextFormField(
-                                            controller: _lines[i].taxRateC,
-                                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                            decoration: AppUI.inputDecoration('Tax %'),
                                             onChanged: (_) => setState(() {}),
                                           ),
                                         ),
@@ -18672,94 +21166,63 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
                   'Against $srcLabel${extRef.isNotEmpty ? " • Ref: $extRef" : ""}${itemCount > 0 ? " • $itemCount item${itemCount == 1 ? "" : "s"}" : ""}${attCount > 0 ? " • Proof ($attCount)" : ""}',
                   style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
                 ),
-                if (noteText.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
-                    ),
-                    child: Text(
-                      'Note: $noteText',
-                      style: TextStyle(fontSize: 11.5, fontStyle: FontStyle.italic, color: Theme.of(context).textTheme.bodyMedium?.color),
-                    ),
-                  ),
-                ],
-                if (canExpand && !isExpanded) ...[
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('Breakdown', style: TextStyle(fontSize: 11.5, color: cs.primary, fontWeight: FontWeight.w600)),
-                      Icon(Icons.expand_more, size: 16, color: cs.primary),
-                    ],
-                  ),
-                ],
-                if (isExpanded) ...[
+                if (itemCount > 0 && (isExpanded || _itemsByNote[noteId] != null)) ...[
                   Divider(height: s.isCompact ? 10 : 14),
-                  if (itemCount > 0) ...[
-                    if (_itemsByNote[noteId] == null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Text('Loading $itemCount item${itemCount == 1 ? '' : 's'}…', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
-                      )
-                    else if (_itemsByNote[noteId]!.isEmpty)
-                      Text(AppLocalizations.of(context).cndnItemDetailsUnavailable, style: const TextStyle(fontSize: 12, color: Colors.orange))
-                    else
-                      ..._itemsByNote[noteId]!.map((item) {
-                        final qty = (item['qty'] as num?)?.toDouble() ?? 0.0;
-                        final rate = (item['unitRate'] as num?)?.toDouble() ?? 0.0;
-                        final lineTotal = (item['lineTotal'] as num?)?.toDouble() ?? 0.0;
-                        final taxRate = (item['taxRate'] as num?)?.toDouble() ?? 0.0;
-                        final name = (item['itemName'] as String? ?? 'Item').trim();
-                        final qtyStr = qty == qty.roundToDouble() ? qty.toStringAsFixed(0) : qty.toStringAsFixed(2);
-                        final taxPart = taxRate > 0 ? ' • ${taxRate == taxRate.roundToDouble() ? taxRate.toStringAsFixed(0) : taxRate.toStringAsFixed(1)}% tax' : '';
-                        final uomRaw = (item['unit'] as String? ?? '').trim();
-                        final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
-                        return AppUI.transactionItemRow(
-                          context,
-                          label: name,
-                          subtitle: '$qtyStr$uomSuffix × ${formatMoney(rate)}$taxPart',
-                          isDone: status != 'pending',
-                          isCancelled: status == 'voided' || status == 'rejected',
-                          trailingAmount: formatMoney(lineTotal),
-                          statusText: (status == 'voided' || status == 'rejected')
-                              ? null
-                              : (status == 'pending' ? 'Pending' : DatabaseHelper.formatDateString(n['issueDate'] as String?)),
-                        );
-                      }),
-                    const SizedBox(height: 6),
-                  ],
-                  AppUI.finSummaryBox(
-                    context,
-                    children: [
-                      AppUI.finRow('Base Subtotal:', formatMoney(sub)),
-                      if (affectsTax && taxAmt > 0.009) AppUI.finRow('Tax Adjustment:', '+ ${formatMoney(taxAmt)}'),
-                      if (status == 'issued' && alloc > 0.009) ...[
-                        () {
-                          final targets = (n['allocatedTargetLabels'] as String? ?? '').trim();
-                          return AppUI.finRow(
-                            targets.isNotEmpty ? 'Applied ($targets):' : 'Applied:',
-                            '- ${formatMoney(alloc)}',
-                          );
-                        }(),
-                      ],
-                      if (status == 'issued' && refunded > 0.009) AppUI.finRow('Refunded:', '- ${formatMoney(refunded)}'),
-                      Divider(height: s.isCompact ? 8 : 10),
-                      AppUI.finRow('Note Grand Total:', '- ${formatMoney(total)}', bold: true),
-                    ],
-                  ),
-                  if (canExpand) ...[
-                    const SizedBox(height: 4),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Text('Tap to hide ▴', style: TextStyle(fontSize: 11, color: cs.primary)),
-                    ),
-                  ],
+                  if (_itemsByNote[noteId] == null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text('Loading $itemCount item${itemCount == 1 ? '' : 's'}…', style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color)),
+                    )
+                  else if (_itemsByNote[noteId]!.isEmpty)
+                    Text(AppLocalizations.of(context).cndnItemDetailsUnavailable, style: const TextStyle(fontSize: 12, color: Colors.orange))
+                  else
+                    ..._itemsByNote[noteId]!.map((item) {
+                      final qty = (item['qty'] as num?)?.toDouble() ?? 0.0;
+                      final rate = (item['unitRate'] as num?)?.toDouble() ?? 0.0;
+                      final lineTotal = (item['lineTotal'] as num?)?.toDouble() ?? 0.0;
+                      final taxRate = (item['taxRate'] as num?)?.toDouble() ?? 0.0;
+                      final name = (item['itemName'] as String? ?? 'Item').trim();
+                      final qtyStr = qty == qty.roundToDouble() ? qty.toStringAsFixed(0) : qty.toStringAsFixed(2);
+                      final taxPart = taxRate > 0 ? ' • ${taxRate == taxRate.roundToDouble() ? taxRate.toStringAsFixed(0) : taxRate.toStringAsFixed(1)}% tax' : '';
+                      final uomRaw = (item['unit'] as String? ?? '').trim();
+                      final uomSuffix = uomRaw.isNotEmpty ? ' $uomRaw' : '';
+                      return AppUI.transactionItemRow(
+                        context,
+                        label: name,
+                        subtitle: '$qtyStr$uomSuffix × ${formatMoney(rate)}$taxPart',
+                        isDone: status != 'pending',
+                        isCancelled: status == 'voided' || status == 'rejected',
+                        trailingAmount: formatMoney(lineTotal),
+                        statusText: (status == 'voided' || status == 'rejected')
+                            ? null
+                            : (status == 'pending' ? 'Pending' : DatabaseHelper.formatDateString(n['issueDate'] as String?)),
+                      );
+                    }),
                 ],
+                AppUI.orderBreakdownSection(
+                  context,
+                  expandable: canExpand,
+                  isExpanded: isExpanded,
+                  notes: noteText,
+                  hasNoteHint: noteText.isNotEmpty,
+                  summaryText: 'Total: - ${formatMoney(total)}${(status == 'issued' && alloc > 0.009) ? " • Applied: - ${formatMoney(alloc)}" : ""}',
+                  breakdownChildren: [
+                    AppUI.finRow('Base Subtotal:', formatMoney(sub)),
+                    if (affectsTax && taxAmt > 0.009) AppUI.finRow('Tax Adjustment:', '+ ${formatMoney(taxAmt)}'),
+                    if (status == 'issued' && alloc > 0.009) ...[
+                      () {
+                        final targets = (n['allocatedTargetLabels'] as String? ?? '').trim();
+                        return AppUI.finRow(
+                          targets.isNotEmpty ? 'Applied ($targets):' : 'Applied:',
+                          '- ${formatMoney(alloc)}',
+                        );
+                      }(),
+                    ],
+                    if (status == 'issued' && refunded > 0.009) AppUI.finRow('Refunded:', '- ${formatMoney(refunded)}'),
+                    Divider(height: s.isCompact ? 8 : 10),
+                    AppUI.finRow('Note Grand Total:', '- ${formatMoney(total)}', bold: true),
+                  ],
+                ),
                 Divider(height: s.isCompact ? 10 : 14),
                 Row(
                   children: [
@@ -19050,6 +21513,54 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
   Timer? _debounce;
   late String _filterMode;
   String _sortMode = 'Date (Newest)';
+  String _datePreset = 'All Time';
+  DateTimeRange? _customDateRange;
+
+  int get _advFilterCount =>
+      (_filterMode != _filterOptions.first ? 1 : 0) +
+      (_datePreset != 'All Time' ? 1 : 0) +
+      (_sortMode != _sortOptions.first ? 1 : 0);
+
+  Future<void> _showDocFilters() async {
+    String tmpMode = _filterOptions.contains(_filterMode) ? _filterMode : _filterOptions.first;
+    String tmpDate = _datePreset;
+    DateTimeRange? tmpRange = _customDateRange;
+    String tmpSort = _sortOptions.contains(_sortMode) ? _sortMode : _sortOptions.first;
+    await AppUI.showAdvancedFilterSheet(
+      context,
+      title: 'Filter & Sort $_appBarTitle',
+      bodyBuilder: (setSt) => [
+        AppUI.filterChipGroup(
+          context,
+          label: 'Filter',
+          options: _filterOptions,
+          selected: tmpMode,
+          onSelected: (v) => setSt(() => tmpMode = v),
+        ),
+        AppUI.filterDatePresetGroup(
+          context,
+          selectedPreset: tmpDate,
+          customRange: tmpRange,
+          onChanged: (p, r) => setSt(() { tmpDate = p; tmpRange = r; }),
+        ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Sort By',
+          options: _sortOptions,
+          selected: tmpSort,
+          onSelected: (v) => setSt(() => tmpSort = v),
+        ),
+      ],
+      onReset: () {
+        setState(() { _filterMode = _filterOptions.first; _datePreset = 'All Time'; _customDateRange = null; _sortMode = _sortOptions.first; });
+        _load();
+      },
+      onApply: () {
+        setState(() { _filterMode = tmpMode; _datePreset = tmpDate; _customDateRange = tmpRange; _sortMode = tmpSort; });
+        _load();
+      },
+    );
+  }
 
   @override
   void initState() {
@@ -19115,6 +21626,14 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
     setState(() => _isLoading = true);
     try {
       final q = _searchCtrl.text.trim().toLowerCase();
+      final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
+      final start = range != null ? DateTime(range.start.year, range.start.month, range.start.day) : null;
+      final end = range != null ? DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59) : null;
+      bool inDocRange(dynamic raw) {
+        if (start == null || end == null) return true;
+        final d = DateTime.tryParse((raw as String?) ?? '');
+        return d != null && !d.isBefore(start) && !d.isAfter(end);
+      }
       final List<_DocEntry> entries = [];
 
       if (widget.kind == DocumentListKind.proforma) {
@@ -19141,6 +21660,9 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
           filtered = filtered.where((o) => (o['proformaNumber'] as String? ?? '').isNotEmpty && (o['invoiceNumber'] as String? ?? '').isEmpty && !isOrderVoided(o)).toList();
         } else if (_filterMode == 'Voided / Cancelled') {
           filtered = filtered.where(isOrderVoided).toList();
+        }
+        if (start != null && end != null) {
+          filtered = filtered.where((o) => inDocRange(o['createdDate'])).toList();
         }
 
         if (_sortMode == 'Date (Newest)') {
@@ -19200,6 +21722,9 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
           finals = finals.where((g) => !g.isCancelled && !g.isSettled && g.balance.abs() > 0.01).toList();
         } else if (_filterMode == 'Voided / Cancelled') {
           finals = finals.where((g) => g.isCancelled).toList();
+        }
+        if (start != null && end != null) {
+          finals = finals.where((g) => inDocRange(g.checkoutDate)).toList();
         }
 
         if (_sortMode == 'Date (Newest)') {
@@ -19292,6 +21817,9 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
         String effectivePoDate(Map<String, dynamic> po) {
           final rec = (po['receivedDate'] as String? ?? '').trim();
           return (isVendorBill && rec.isNotEmpty) ? rec : (po['orderDate'] ?? '').toString();
+        }
+        if (start != null && end != null) {
+          filtered = filtered.where((p) => inDocRange(effectivePoDate(p))).toList();
         }
         if (_sortMode == 'Date (Newest)') {
           filtered.sort((a, b) => effectivePoDate(b).compareTo(effectivePoDate(a)));
@@ -19393,12 +21921,11 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
             hint: _searchHint,
             onClear: () { _searchCtrl.clear(); _load(); },
             onChanged: _onSearch,
-            filterValue: _filterMode,
-            filterOptions: _filterOptions,
-            onFilterChanged: (v) { setState(() => _filterMode = v); _load(); },
-            sortValue: _sortMode,
-            sortOptions: _sortOptions,
-            onSortChanged: (v) { setState(() => _sortMode = v); _load(); },
+            extraAction: AppUI.filterTuneButton(
+              context,
+              count: _advFilterCount,
+              onPressed: _showDocFilters,
+            ),
           ),
           SizedBox(height: s.gapSm),
           Expanded(

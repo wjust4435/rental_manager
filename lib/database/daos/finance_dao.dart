@@ -23,6 +23,7 @@ part 'finance_dao.g.dart';
     PurchaseOrderItems,
     Customers,
     Expenses,
+    ExpenseCategories,
     Attachments,
     Sequences,
     BusinessInfos,
@@ -46,6 +47,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       q.where(
         (e) =>
             e.category.like(pattern) |
+            e.subcategory.like(pattern) |
             e.vendor.like(pattern) |
             e.notes.like(pattern),
       );
@@ -53,6 +55,241 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     q.orderBy([(e) => OrderingTerm.desc(e.date), (e) => OrderingTerm.desc(e.id)]);
     final rows = await q.get();
     return rows.map((e) => e.toJson()).toList();
+  }
+
+  static const List<({String name, String iconKey, List<String> subs})> defaultExpenseTree = [
+    (name: 'Fuel & Transport', iconKey: 'local_gas_station', subs: ['Diesel / Petrol', 'Tempo / Freight', 'Toll & Parking', 'Driver Allowance']),
+    (name: 'Repairs & Maintenance', iconKey: 'build', subs: ['Welding & Fabrication', 'Spare Parts', 'Workshop / Labor', 'Painting / Coating']),
+    (name: 'Warehouse & Rent', iconKey: 'warehouse', subs: ['Yard / Godown Rent', 'Office Rent', 'Storage / Security']),
+    (name: 'Utilities', iconKey: 'bolt', subs: ['Electricity', 'Water', 'Internet & Phone']),
+    (name: 'Staff & Payroll', iconKey: 'badge', subs: ['Salaries', 'Daily Wages', 'Advances / Bonus', 'Safety Gear']),
+    (name: 'Marketing & Sales', iconKey: 'campaign', subs: ['Ads / Online', 'Flyers & Signage', 'Commissions']),
+    (name: 'Office & Admin', iconKey: 'receipt_long', subs: ['Stationery', 'Software & Apps', 'Legal / CA Fees', 'Bank Charges']),
+    (name: 'Other Expense', iconKey: 'category', subs: []),
+  ];
+
+  static const List<({String name, String iconKey, List<String> subs})> defaultRevenueTree = [
+    (name: 'Retired Asset Sale', iconKey: 'trending_up', subs: ['Old Machinery', 'Used Scaffolding', 'Surplus Stock']),
+    (name: 'Scrap Material', iconKey: 'recycling', subs: ['Iron / Steel Scrap', 'Timber / Wood', 'Mixed Scrap']),
+    (name: 'Sub-leasing', iconKey: 'handshake', subs: ['Yard Space', 'Vehicle / Equipment']),
+    (name: 'Consulting & Services', iconKey: 'engineering', subs: ['Site Inspection', 'Installation / Erection', 'Transport Charge']),
+    (name: 'Interest & Rebates', iconKey: 'savings', subs: ['Bank Interest', 'Supplier Rebate', 'Cashback']),
+    (name: 'Other Revenue', iconKey: 'attach_money', subs: []),
+  ];
+
+  /// Idempotently seeds default Main & Sub-Categories when empty and reconciles
+  /// any legacy custom category strings already present in `expenses`.
+  Future<void> seedDefaultExpenseCategoriesIfEmpty() async {
+    final existing = await select(expenseCategories).get();
+    if (existing.isEmpty) {
+      int order = 0;
+      for (final group in defaultExpenseTree) {
+        final parentId = await into(expenseCategories).insert(
+          ExpenseCategoriesCompanion.insert(
+            type: 'Expense',
+            name: group.name,
+            parentId: const Value(null),
+            iconKey: Value(group.iconKey),
+            isSystem: const Value(1),
+            sortOrder: Value(order++),
+          ),
+        );
+        int subOrder = 0;
+        for (final sub in group.subs) {
+          await into(expenseCategories).insert(
+            ExpenseCategoriesCompanion.insert(
+              type: 'Expense',
+              name: sub,
+              parentId: Value(parentId),
+              iconKey: Value(group.iconKey),
+              isSystem: const Value(1),
+              sortOrder: Value(subOrder++),
+            ),
+          );
+        }
+      }
+      order = 0;
+      for (final group in defaultRevenueTree) {
+        final parentId = await into(expenseCategories).insert(
+          ExpenseCategoriesCompanion.insert(
+            type: 'Revenue',
+            name: group.name,
+            parentId: const Value(null),
+            iconKey: Value(group.iconKey),
+            isSystem: const Value(1),
+            sortOrder: Value(order++),
+          ),
+        );
+        int subOrder = 0;
+        for (final sub in group.subs) {
+          await into(expenseCategories).insert(
+            ExpenseCategoriesCompanion.insert(
+              type: 'Revenue',
+              name: sub,
+              parentId: Value(parentId),
+              iconKey: Value(group.iconKey),
+              isSystem: const Value(1),
+              sortOrder: Value(subOrder++),
+            ),
+          );
+        }
+      }
+    }
+
+    // Reconcile any legacy custom categories from existing expenses rows
+    final allCats = await select(expenseCategories).get();
+    final knownMain = <String>{
+      for (final c in allCats.where((c) => c.parentId == null))
+        '${c.type}|${ItemsDao.normalizeCategory(c.name).toLowerCase()}',
+    };
+    final expRows = await select(expenses).get();
+    for (final r in expRows) {
+      final rawType = (r.type ?? 'Expense').trim();
+      if (rawType == 'Transfer') continue;
+      final normType = rawType == 'Revenue' ? 'Revenue' : 'Expense';
+      final normName = ItemsDao.normalizeCategory(r.category);
+      if (normName.isEmpty) continue;
+      final key = '$normType|${normName.toLowerCase()}';
+      if (!knownMain.contains(key)) {
+        knownMain.add(key);
+        await into(expenseCategories).insert(
+          ExpenseCategoriesCompanion.insert(
+            type: normType,
+            name: normName,
+            parentId: const Value(null),
+            iconKey: Value(normType == 'Revenue' ? 'trending_up' : 'category'),
+            isSystem: const Value(0),
+            sortOrder: const Value(999),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getExpenseCategoryTree({String? type}) async {
+    await seedDefaultExpenseCategoriesIfEmpty();
+    final q = select(expenseCategories);
+    if (type != null) {
+      final normType = type == 'Revenue' ? 'Revenue' : 'Expense';
+      q.where((c) => c.type.equals(normType));
+    }
+    q.orderBy([
+      (c) => OrderingTerm.asc(c.sortOrder),
+      (c) => OrderingTerm.asc(c.name),
+    ]);
+    final rows = await q.get();
+    final mains = rows.where((r) => r.parentId == null).toList();
+    final subsByParent = <int, List<Map<String, dynamic>>>{};
+    for (final r in rows.where((r) => r.parentId != null)) {
+      subsByParent.putIfAbsent(r.parentId!, () => []).add(r.toJson());
+    }
+    return mains.map((m) {
+      final map = m.toJson();
+      map['subcategories'] = subsByParent[m.id] ?? <Map<String, dynamic>>[];
+      return map;
+    }).toList();
+  }
+
+  Future<int> upsertExpenseCategory({
+    int? id,
+    required String type,
+    required String name,
+    int? parentId,
+    required String iconKey,
+  }) async {
+    await seedDefaultExpenseCategoriesIfEmpty();
+    final normType = type == 'Revenue' ? 'Revenue' : 'Expense';
+    final normName = ItemsDao.normalizeCategory(name);
+    final safeIcon = iconKey.trim().isEmpty ? 'category' : iconKey.trim();
+
+    if (id != null) {
+      final old = await (select(expenseCategories)..where((c) => c.id.equals(id))).getSingleOrNull();
+      await (update(expenseCategories)..where((c) => c.id.equals(id))).write(
+        ExpenseCategoriesCompanion(
+          name: Value(normName),
+          iconKey: Value(safeIcon),
+        ),
+      );
+      if (old != null && old.name.toLowerCase() != normName.toLowerCase()) {
+        if (old.parentId == null) {
+          await renameExpenseCategory(normType, old.name, normName);
+        } else {
+          final parent = await (select(expenseCategories)..where((c) => c.id.equals(old.parentId!))).getSingleOrNull();
+          if (parent != null) {
+            final pKey = ItemsDao.normalizeCategory(parent.name).toLowerCase();
+            final sKey = ItemsDao.normalizeCategory(old.name).toLowerCase();
+            final rows = await select(expenses).get();
+            final ids = rows
+                .where((r) =>
+                    ((r.type ?? 'Expense') == normType) &&
+                    ItemsDao.normalizeCategory(r.category).toLowerCase() == pKey &&
+                    ItemsDao.normalizeCategory(r.subcategory ?? '').toLowerCase() == sKey)
+                .map((r) => r.id)
+                .toList();
+            if (ids.isNotEmpty) {
+              await (update(expenses)..where((e) => e.id.isIn(ids))).write(
+                ExpensesCompanion(subcategory: Value(normName)),
+              );
+            }
+          }
+        }
+      }
+      return id;
+    }
+
+    // Avoid duplicate names under same parent & type
+    final siblings = await (select(expenseCategories)
+          ..where((c) => c.type.equals(normType))
+          ..where((c) => parentId == null ? c.parentId.isNull() : c.parentId.equals(parentId)))
+        .get();
+    for (final s in siblings) {
+      if (ItemsDao.normalizeCategory(s.name).toLowerCase() == normName.toLowerCase()) {
+        return s.id;
+      }
+    }
+
+    return into(expenseCategories).insert(
+      ExpenseCategoriesCompanion.insert(
+        type: normType,
+        name: normName,
+        parentId: Value(parentId),
+        iconKey: Value(safeIcon),
+        isSystem: const Value(0),
+        sortOrder: Value(siblings.length + 10),
+      ),
+    );
+  }
+
+  Future<void> deleteExpenseCategory(int id, {String? reassignToName}) async {
+    final row = await (select(expenseCategories)..where((c) => c.id.equals(id))).getSingleOrNull();
+    if (row == null) return;
+    if (row.parentId == null) {
+      final target = (reassignToName ?? '').trim().isNotEmpty
+          ? ItemsDao.normalizeCategory(reassignToName!)
+          : (row.type == 'Revenue' ? 'Other Revenue' : 'Other Expense');
+      await renameExpenseCategory(row.type, row.name, target);
+      await (delete(expenseCategories)..where((c) => c.parentId.equals(id))).go();
+    } else {
+      final parent = await (select(expenseCategories)..where((c) => c.id.equals(row.parentId!))).getSingleOrNull();
+      if (parent != null) {
+        final pKey = ItemsDao.normalizeCategory(parent.name).toLowerCase();
+        final sKey = ItemsDao.normalizeCategory(row.name).toLowerCase();
+        final rows = await select(expenses).get();
+        final ids = rows
+            .where((r) =>
+                ((r.type ?? 'Expense') == row.type) &&
+                ItemsDao.normalizeCategory(r.category).toLowerCase() == pKey &&
+                ItemsDao.normalizeCategory(r.subcategory ?? '').toLowerCase() == sKey)
+            .map((r) => r.id)
+            .toList();
+        if (ids.isNotEmpty) {
+          await (update(expenses)..where((e) => e.id.isIn(ids))).write(
+            ExpensesCompanion(subcategory: Value((reassignToName ?? '').trim())),
+          );
+        }
+      }
+    }
+    await (delete(expenseCategories)..where((c) => c.id.equals(id))).go();
   }
 
   Future<String> _resolveCanonicalExpenseCategory(String raw, String type) async {
@@ -159,6 +396,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String method,
     String vendor,
     String notes, {
+    String subcategory = '',
     String accountType = '',
     String toAccountType = '',
     int isReimbursement = 0,
@@ -181,6 +419,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       ExpensesCompanion.insert(
         date: date,
         category: effectiveCat,
+        subcategory: Value(normType == 'Transfer' ? '' : subcategory.trim()),
         amount: amount,
         paymentMethod: Value(normType == 'Transfer' ? 'Transfer' : method),
         vendor: Value(vendor),
@@ -203,6 +442,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String method,
     String vendor,
     String notes, {
+    String subcategory = '',
     String accountType = '',
     String toAccountType = '',
     int isReimbursement = 0,
@@ -226,6 +466,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         date: Value(date),
         type: Value(normType),
         category: Value(effectiveCat),
+        subcategory: Value(normType == 'Transfer' ? '' : subcategory.trim()),
         amount: Value(amount),
         paymentMethod: Value(normType == 'Transfer' ? 'Transfer' : method),
         vendor: Value(vendor),
@@ -1827,11 +2068,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         : 0.0;
     final allocRows = await (select(noteAllocations)..where((a) => a.noteId.equals(noteId))).get();
     m['allocations'] = allocRows.map((a) => a.toJson()).toList();
-    final itemRows = await (select(creditDebitNoteItems)
-          ..where((i) => i.noteId.equals(noteId))
-          ..orderBy([(i) => OrderingTerm.asc(i.id)]))
-        .get();
-    m['items'] = itemRows.map((i) => i.toJson()).toList();
+    m['items'] = await getCreditDebitNoteItems(noteId);
     return m;
   }
 

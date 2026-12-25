@@ -1509,7 +1509,8 @@ class PdfService {
 
     final effectiveBizRegNo = (biz['taxRegNo'] as String? ?? '').trim();
     final countryCode = (biz['countryCode'] as String? ?? appSettingsNotifier.activeCountryCode).trim();
-    final bool isGst = tax['taxType'] == 'gst' || tax['taxType'] == 'GST';
+    final effectiveTaxType = ((tax['type'] as String?) ?? 'none').trim().toLowerCase();
+    final bool isGst = effectiveTaxType == 'gst';
     final taxRows = <pw.Widget>[];
 
     if (affectsTax && taxAmount > 0.009) {
@@ -1529,7 +1530,8 @@ class PdfService {
           taxRows.add(finRow('SGST (${halfRate.toStringAsFixed(halfRate == halfRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(halfTax)}'));
         }
       } else {
-        taxRows.add(finRow('Tax Adjustment (${taxRate.toStringAsFixed(taxRate == taxRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(taxAmount)}'));
+        final lbl = effectiveTaxType == 'none' ? 'Tax' : DatabaseHelper.taxLabel(effectiveTaxType);
+        taxRows.add(finRow('$lbl Adjustment (${taxRate.toStringAsFixed(taxRate == taxRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(taxAmount)}'));
       }
     }
 
@@ -1564,7 +1566,9 @@ class PdfService {
         ],
         partyLabel: partyLabel,
         partyName: partyName.isEmpty ? (isAP ? 'Supplier' : 'Customer') : partyName,
-        partyTaxLabel: (affectsTax && partyTaxRegNo.isNotEmpty) ? 'GSTIN/VAT' : '',
+        partyTaxLabel: (affectsTax && partyTaxRegNo.isNotEmpty)
+            ? DatabaseHelper.taxRegLabel(effectiveTaxType, countryCode: countryCode)
+            : '',
         partyTaxRegNo: partyTaxRegNo,
         partyPhone: partyPhone,
         partyEmail: partyEmail,
@@ -1589,7 +1593,7 @@ class PdfService {
                   pw.TableRow(
                     decoration: const pw.BoxDecoration(color: PdfColors.grey200),
                     children: [
-                      pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text('Item / HSN', style: ts(d: -0.5, bold: true))),
+                      pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(countryCode == 'IN' ? 'Item / HSN' : 'Item / Tax Code', style: ts(d: -0.5, bold: true))),
                       pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('Qty', style: ts(d: -0.5, bold: true)))),
                       pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('Rate', style: ts(d: -0.5, bold: true)))),
                       pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('Tax', style: ts(d: -0.5, bold: true)))),
