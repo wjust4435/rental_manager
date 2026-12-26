@@ -53,7 +53,7 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  static const int currentSchemaVersion = 56;
+  static const int currentSchemaVersion = 58;
 
   AppDatabase(super.e);
 
@@ -148,6 +148,32 @@ class AppDatabase extends _$AppDatabase {
                   }
                 }
                 await m.createTable(schema.expenseCategories);
+              },
+              from56To57: (m, schema) async {
+                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+                  final tblExists = await rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    [tbl],
+                  );
+                  if (tblExists.isEmpty) return;
+                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
+                  if (cols.any((c) => c['name'] == col.name)) return;
+                  await m.addColumn(table, col);
+                }
+
+                await safeAddCol('customers', schema.customers, schema.customers.stateCode);
+                await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.stateCode);
+              },
+              from57To58: (m, schema) async {
+                final tblExists = await rawQuery(
+                  "SELECT name FROM sqlite_master WHERE type='table' AND name='expenses'",
+                );
+                if (tblExists.isNotEmpty) {
+                  final cols = await rawQuery('PRAGMA table_info("expenses")');
+                  if (!cols.any((c) => c['name'] == 'voucherNo')) {
+                    await m.addColumn(schema.expenses, schema.expenses.voucherNo);
+                  }
+                }
               },
             )(m, stepFrom, newV);
           }
@@ -665,6 +691,7 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("customers", "phone2 TEXT DEFAULT ''");
     await safeAddColumn("customers", "partyType TEXT DEFAULT 'Customer'");
     await safeAddColumn("customers", "taxRegNo TEXT DEFAULT ''");
+    await safeAddColumn("customers", "stateCode TEXT DEFAULT ''");
     await safeAddColumn("customers", "isBlacklisted INTEGER DEFAULT 0");
     await safeAddColumn("customers", "bankName TEXT DEFAULT ''");
     await safeAddColumn("customers", "bankAccountName TEXT DEFAULT ''");
@@ -740,6 +767,7 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("business_info", "taxRate REAL DEFAULT 0");
     await safeAddColumn("business_info", "taxMode TEXT DEFAULT 'exclusive'");
     await safeAddColumn("business_info", "taxRegNo TEXT DEFAULT ''");
+    await safeAddColumn("business_info", "stateCode TEXT DEFAULT ''");
     await safeAddColumn("business_info", "fyStartMonth INTEGER DEFAULT 4");
     await safeAddColumn("business_info", "logoPath TEXT DEFAULT ''");
     await safeAddColumn("business_info", "countryCode TEXT DEFAULT 'IN'");
@@ -759,6 +787,7 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("expenses", "accountType TEXT DEFAULT ''");
     await safeAddColumn("expenses", "toAccountType TEXT DEFAULT ''");
     await safeAddColumn("expenses", "isReimbursement INTEGER DEFAULT 0");
+    await safeAddColumn("expenses", "voucherNo TEXT DEFAULT ''");
 
     await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");

@@ -68,6 +68,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
     String joinedDate = '',
     String partyType = 'Customer',
     String taxRegNo = '',
+    String stateCode = '',
     String customerNumber = '',
     String bankName = '',
     String bankAccountName = '',
@@ -92,6 +93,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
         isBlacklisted: const Value(0),
         partyType: Value(partyType),
         taxRegNo: Value(taxRegNo),
+        stateCode: Value(stateCode.trim().toUpperCase()),
         bankName: Value(bankName),
         bankAccountName: Value(bankAccountName),
         bankAccountNo: Value(bankAccountNo),
@@ -103,6 +105,83 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
         paymentTermDays: Value((paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null),
       ),
     );
+  }
+
+  static String _partySeqKey(String partyType) =>
+      partyType.trim().toLowerCase() == 'supplier' ? 'SUPP_SEQ' : 'CUST_SEQ';
+
+  /// Returns the next safe sequential party number for the **active business**,
+  /// checking both the `sequences` table and the highest existing numeric
+  /// suffix in `customers` matching [prefix] (prevents Demo Data & multi-business
+  /// collisions).
+  Future<int> getNextPartySequence({
+    required String partyType,
+    required String prefix,
+  }) async {
+    final normType = partyType.trim().toLowerCase() == 'supplier' ? 'Supplier' : 'Customer';
+    final seqKey = _partySeqKey(normType);
+
+    int storedSeq = 1;
+    final seqRow = await customSelect(
+      'SELECT seqValue FROM sequences WHERE seqKey = ?',
+      variables: [Variable.withString(seqKey)],
+    ).getSingleOrNull();
+    if (seqRow != null) {
+      storedSeq = (seqRow.data['seqValue'] as num?)?.toInt() ?? 1;
+    }
+
+    final existingRows = await customSelect(
+      "SELECT COALESCE(customerNumber, '') as num FROM customers WHERE COALESCE(partyType, 'Customer') = ?",
+      variables: [Variable.withString(normType)],
+    ).get();
+
+    final pfxLower = prefix.trim().toLowerCase();
+    int maxExisting = 0;
+    for (final r in existingRows) {
+      final raw = (r.data['num'] as String? ?? '').trim();
+      if (raw.isEmpty) continue;
+      final lower = raw.toLowerCase();
+      String digitsPart = '';
+      if (pfxLower.isNotEmpty && lower.startsWith(pfxLower)) {
+        digitsPart = raw.substring(pfxLower.length);
+      } else {
+        final m = RegExp(r'(\d+)$').firstMatch(raw);
+        if (m != null && pfxLower.isEmpty) digitsPart = m.group(1)!;
+      }
+      final parsed = int.tryParse(digitsPart);
+      if (parsed != null && parsed > maxExisting) {
+        maxExisting = parsed;
+      }
+    }
+
+    final next = maxExisting + 1;
+    return storedSeq > next ? storedSeq : (next < 1 ? 1 : next);
+  }
+
+  Future<void> setNextPartySequence({
+    required String partyType,
+    required int nextSeq,
+  }) async {
+    final seqKey = _partySeqKey(partyType);
+    final safeVal = nextSeq < 1 ? 1 : nextSeq;
+    await customStatement(
+      'INSERT OR REPLACE INTO sequences (seqKey, seqValue) VALUES (?, ?)',
+      [seqKey, safeVal],
+    );
+  }
+
+  Future<String> consumeNextPartyNumber({
+    required String partyType,
+    required String prefix,
+  }) {
+    return attachedDatabase.transaction(() async {
+      final cleanPrefix = prefix.trim().isEmpty
+          ? (partyType.trim().toLowerCase() == 'supplier' ? 'S' : 'C')
+          : prefix.trim();
+      final nextSeq = await getNextPartySequence(partyType: partyType, prefix: cleanPrefix);
+      await setNextPartySequence(partyType: partyType, nextSeq: nextSeq + 1);
+      return '$cleanPrefix${nextSeq.toString().padLeft(4, '0')}';
+    });
   }
 
   Future<void> updateCustomer(
@@ -117,6 +196,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
     int isBlacklisted = 0,
     String partyType = 'Customer',
     String taxRegNo = '',
+    String? stateCode,
     String customerNumber = '',
     String? bankName,
     String? bankAccountName,
@@ -146,6 +226,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
           isBlacklisted: Value(isBlacklisted),
           partyType: Value(partyType),
           taxRegNo: Value(taxRegNo),
+          stateCode: stateCode != null ? Value(stateCode.trim().toUpperCase()) : const Value.absent(),
           bankName: bankName != null ? Value(bankName) : const Value.absent(),
           bankAccountName: bankAccountName != null ? Value(bankAccountName) : const Value.absent(),
           bankAccountNo: bankAccountNo != null ? Value(bankAccountNo) : const Value.absent(),

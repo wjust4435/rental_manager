@@ -46,14 +46,16 @@ class DatabaseHelper {
   static bool _isGroupSettled(
     List<Map<String, dynamic>> lines,
     int? orderId,
-    int? rentalId,
-  ) {
+    int? rentalId, {
+    double allocatedCredit = 0.0,
+  }) {
     final grp = RentalGroup(
       orderId: orderId,
       fallbackId: orderId == null ? rentalId : null,
       items: lines,
     );
-    return (grp.isCancelled || grp.isFullyReturned) && grp.balance.abs() <= 0.01;
+    final netBal = grp.isCancelled ? grp.balance : (grp.balance - allocatedCredit);
+    return (grp.isCancelled || grp.isFullyReturned) && netBal.abs() <= 0.01;
   }
 
   static Future<({int rentalCount, int poCount})> getOverdueNotificationCounts(int days) async {
@@ -783,7 +785,21 @@ class DatabaseHelper {
 
   static Future<void> voidCreditDebitNote(int noteId, {String reason = ''}) async {
     final db = await getDatabase();
-    return db.financeDao.voidCreditDebitNote(noteId, reason: reason);
+    final affectedAllocs = await (db.select(db.noteAllocations)
+          ..where((a) => a.noteId.equals(noteId)))
+        .get();
+    final arOrderIds = affectedAllocs
+        .where((a) => a.targetDocType == 'order')
+        .map((a) => a.targetDocId)
+        .toSet();
+    await db.financeDao.voidCreditDebitNote(noteId, reason: reason);
+    for (final oid in arOrderIds) {
+      final cn = (await db.financeDao.getAllocatedCreditByTarget('order'))[oid] ?? 0.0;
+      await db.ordersDao.syncGroupSettlement(
+        orderId: oid,
+        isSettledFn: (lines, oId, rId) => _isGroupSettled(lines, oId, rId, allocatedCredit: cn),
+      );
+    }
   }
 
   static Future<void> allocateCreditToTarget(
@@ -896,14 +912,18 @@ class DatabaseHelper {
   static Future<Map<String, dynamic>> getDashboardData() async {
     final db = await getDatabase();
     final rows = await db.reportsDao.getNonCancelledRentalRows(includeItemName: true);
+    final arAlloc = await db.financeDao.getAllocatedCreditByTarget('order');
+    final apAlloc = await db.financeDao.getAllocatedCreditByTarget('purchase_order');
     final groups = groupRentalsByInvoice(rows);
 
     double pendingCollections = 0.0;
     final custStats = <String, ({int invoices, double revenue})>{};
 
     for (final g in groups) {
-      if (!g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01) {
-        pendingCollections += g.balance;
+      final cn = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
+      final netBal = g.isCancelled ? g.balance : (g.balance - cn);
+      if (!g.isCancelled && g.isFullyReturned && !g.isSettled && netBal > 0.01) {
+        pendingCollections += netBal;
       }
       final name = g.contractor.trim();
       if (name.isNotEmpty && (!g.isSale || g.isFullyReturned)) {
@@ -923,7 +943,9 @@ class DatabaseHelper {
     final pos = await db.reportsDao.getReceivedActivePurchaseOrders();
     double pendingPayables = 0.0;
     for (final po in pos) {
-      final bal = poBalance(po);
+      final poId = po['id'] as int?;
+      final dn = poId != null ? (apAlloc[poId] ?? 0.0) : 0.0;
+      final bal = poBalance(po) - dn;
       if (bal > 0.01) pendingPayables += bal;
     }
 
@@ -942,10 +964,18 @@ class DatabaseHelper {
     required List<Map<String, dynamic>> vendorRentalRows,
     required List<Map<String, dynamic>> nonPoExpenses,
     required List<Map<String, dynamic>> issuedNotes,
+    Map<int, double> arAllocMap = const {},
+    Map<int, double> apAllocMap = const {},
+    Set<int>? rentalPoIds,
     DateTime? now,
   }) {
     final ref = now ?? DateTime.now();
     final today = DateTime(ref.year, ref.month, ref.day);
+    final hireInPoIds = rentalPoIds ??
+        vendorRentalRows
+            .map((p) => p['id'])
+            .whereType<int>()
+            .toSet();
 
     // 1. A/R, A/P, active customers & top customers
     final allGroups = groupRentalsByInvoice(rentalRows);
@@ -957,12 +987,14 @@ class DatabaseHelper {
 
     final activeGroups = <RentalGroup>[];
     for (final g in allGroups) {
+      final cn = g.orderId != null ? (arAllocMap[g.orderId!] ?? 0.0) : 0.0;
+      final netBal = g.isCancelled ? g.balance : (g.balance - cn);
       if ((g.isFullyReturned || g.isCancelled) && !g.isSettled) {
-        if (!g.isCancelled && g.balance > 0.01) {
-          pendingCollections += g.balance;
+        if (!g.isCancelled && netBal > 0.01) {
+          pendingCollections += netBal;
           openArCount++;
-        } else if (g.balance < -0.01) {
-          refundDueTotal += -g.balance;
+        } else if (netBal < -0.01) {
+          refundDueTotal += -netBal;
         }
       }
       if (!g.isCancelled) {
@@ -993,7 +1025,9 @@ class DatabaseHelper {
     double overpaidPoTotal = 0.0;
     int openPoCount = 0;
     for (final po in receivedActivePOs) {
-      final bal = poBalance(po);
+      final poId = po['id'] as int?;
+      final dn = poId != null ? (apAllocMap[poId] ?? 0.0) : 0.0;
+      final bal = poBalance(po) - dn;
       if (bal > 0.01) {
         pendingPayables += bal;
         openPoCount++;
@@ -1083,7 +1117,7 @@ class DatabaseHelper {
         final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
         final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
         final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
-        final amt = ((eff.subtotal + penalty - poDisc) - poRo).clamp(0.0, double.infinity);
+        final amt = ((eff.subtotal + penalty - poDisc) + poRo).clamp(0.0, double.infinity);
         if (isCur) {
           cVrent += amt;
           final idx = bucketIndexOf(d);
@@ -1146,13 +1180,19 @@ class DatabaseHelper {
             : ((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
         if (isCur) {
           if (n['side'] == 'AP') {
-            cDn += amt;
+            final srcPoId = n['sourceDocId'] as int?;
+            if (srcPoId == null || hireInPoIds.contains(srcPoId)) {
+              cDn += amt;
+            }
           } else {
             cCn += amt;
           }
         } else {
           if (n['side'] == 'AP') {
-            pDn += amt;
+            final srcPoId = n['sourceDocId'] as int?;
+            if (srcPoId == null || hireInPoIds.contains(srcPoId)) {
+              pDn += amt;
+            }
           } else {
             pCn += amt;
           }
@@ -1248,12 +1288,16 @@ class DatabaseHelper {
     final vendorRentalRows = await db.reportsDao.getVendorRentalAccrualRows();
     final nonPoExpenses = await db.reportsDao.getNonPoExpenses();
     final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
+    final arAllocMap = await db.financeDao.getAllocatedCreditByTarget('order');
+    final apAllocMap = await db.financeDao.getAllocatedCreditByTarget('purchase_order');
     return computeDashboardAnalytics(
       rentalRows: rentalRows,
       receivedActivePOs: receivedActivePOs,
       vendorRentalRows: vendorRentalRows,
       nonPoExpenses: nonPoExpenses,
       issuedNotes: issuedNotes,
+      arAllocMap: arAllocMap,
+      apAllocMap: apAllocMap,
       now: now,
     );
   }
@@ -1344,19 +1388,31 @@ class DatabaseHelper {
         fallbackRentalId ??
         ((_isLedgerIdIntent(trimmedSearch) && parsedSearchId != null) ? parsedSearchId : null);
 
+    final arAlloc = await db.financeDao.getAllocatedCreditByTarget('order');
+    double netBalOf(RentalGroup g) {
+      final cn = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
+      return g.isCancelled ? g.balance : (g.balance - cn);
+    }
+
     if (scopedGroupId != null) {
       groups = groups.where((g) => _ledgerGroupIdOf(g) == scopedGroupId).toList();
-      groups = groups.where((g) => !g.isSettled && (g.isCancelled ? g.balance < -0.01 : g.balance.abs() > 0.01)).toList();
+      groups = groups.where((g) {
+        final nb = netBalOf(g);
+        return !g.isSettled && (g.isCancelled ? nb < -0.01 : nb.abs() > 0.01);
+      }).toList();
       return groups;
     }
 
     groups = groups.where((g) => (g.isFullyReturned || g.isCancelled) && !g.isSettled).toList();
     if (filterMode == 'Amount Due') {
-      groups = groups.where((g) => !g.isCancelled && g.balance > 0.01).toList();
+      groups = groups.where((g) => !g.isCancelled && netBalOf(g) > 0.01).toList();
     } else if (filterMode == 'Refund Due') {
-      groups = groups.where((g) => g.balance < -0.01).toList();
+      groups = groups.where((g) => netBalOf(g) < -0.01).toList();
     } else {
-      groups = groups.where((g) => (!g.isCancelled && g.balance > 0.01) || g.balance < -0.01).toList();
+      groups = groups.where((g) {
+        final nb = netBalOf(g);
+        return (!g.isCancelled && nb > 0.01) || nb < -0.01;
+      }).toList();
     }
 
     if (trimmedSearch.isNotEmpty) {
@@ -1381,6 +1437,8 @@ class DatabaseHelper {
     int? orderId,
     int? fallbackRentalId,
   }) async {
+    final db = await getDatabase();
+    final arAlloc = await db.financeDao.getAllocatedCreditByTarget('order');
     final groups = await getFilteredLedgerGroups(
       filterMode: filterMode,
       search: search,
@@ -1390,8 +1448,10 @@ class DatabaseHelper {
     double totalDue = 0.0;
     double totalRefund = 0.0;
     for (final g in groups) {
-      if (g.balance > 0.01) totalDue += g.balance;
-      if (g.balance < -0.01) totalRefund += g.balance.abs();
+      final cn = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
+      final nb = g.isCancelled ? g.balance : (g.balance - cn);
+      if (!g.isCancelled && nb > 0.01) totalDue += nb;
+      if (nb < -0.01) totalRefund += nb.abs();
     }
     return {
       'totalDue': totalDue,
@@ -1643,6 +1703,49 @@ class DatabaseHelper {
     );
   }
 
+  /// Atomically applies non-cash CN/DN credit offsets and records the companion
+  /// cash/bank bulk settlement in a single SQLite transaction so a failure in
+  /// either step rolls back both cleanly.
+  static Future<({String batchId, List<int> logIds})> settleBulkAtomically({
+    required bool isVendor,
+    required List<({int noteId, int targetDocId, double amount})> creditAllocs,
+    required List<Map<String, dynamic>> cashAllocations,
+    required String method,
+    required String paidAt,
+    required String batchId,
+    String referenceNo = '',
+  }) async {
+    final db = await getDatabase();
+    return db.transaction(() async {
+      if (creditAllocs.isNotEmpty) {
+        await db.financeDao.applyCreditsInBulk(
+          creditAllocs,
+          batchId: batchId,
+          paidAt: paidAt,
+        );
+      }
+      if (cashAllocations.isNotEmpty) {
+        return isVendor
+            ? await db.financeDao.recordBulkPOPayment(
+                allocations: cashAllocations,
+                method: method,
+                paidAt: paidAt,
+                referenceNo: referenceNo,
+                customBatchId: batchId,
+              )
+            : await db.financeDao.recordBulkOrderPayment(
+                allocations: cashAllocations,
+                paymentMethod: method,
+                paidAt: paidAt,
+                referenceNo: referenceNo,
+                customBatchId: batchId,
+                isSettledFn: _isGroupSettled,
+              );
+      }
+      return (batchId: batchId, logIds: const <int>[]);
+    });
+  }
+
   static Future<int> deleteOrderPaymentLog(int logId, {bool deleteWholeBatch = false}) async {
     final db = await getDatabase();
     final res = await db.financeDao.deleteOrderPaymentLog(
@@ -1669,6 +1772,21 @@ class DatabaseHelper {
     return db.partiesDao.getCustomers(search: search, partyType: partyType);
   }
 
+  static Future<int> getNextPartySequence({required String partyType, required String prefix}) async {
+    final db = await getDatabase();
+    return db.partiesDao.getNextPartySequence(partyType: partyType, prefix: prefix);
+  }
+
+  static Future<void> setNextPartySequence({required String partyType, required int nextSeq}) async {
+    final db = await getDatabase();
+    return db.partiesDao.setNextPartySequence(partyType: partyType, nextSeq: nextSeq);
+  }
+
+  static Future<String> consumeNextPartyNumber({required String partyType, required String prefix}) async {
+    final db = await getDatabase();
+    return db.partiesDao.consumeNextPartyNumber(partyType: partyType, prefix: prefix);
+  }
+
   static Future<int> insertCustomer(
     String name,
     String phone,
@@ -1679,6 +1797,7 @@ class DatabaseHelper {
     String joinedDate = '',
     String partyType = 'Customer',
     String taxRegNo = '',
+    String stateCode = '',
     String customerNumber = '',
     String bankName = '',
     String bankAccountName = '',
@@ -1701,6 +1820,7 @@ class DatabaseHelper {
       joinedDate: joinedDate,
       partyType: partyType,
       taxRegNo: taxRegNo,
+      stateCode: stateCode,
       customerNumber: customerNumber,
       bankName: bankName,
       bankAccountName: bankAccountName,
@@ -1726,6 +1846,7 @@ class DatabaseHelper {
     int isBlacklisted = 0,
     String partyType = 'Customer',
     String taxRegNo = '',
+    String? stateCode,
     String customerNumber = '',
     String? bankName,
     String? bankAccountName,
@@ -1751,6 +1872,7 @@ class DatabaseHelper {
       isBlacklisted: isBlacklisted,
       partyType: partyType,
       taxRegNo: taxRegNo,
+      stateCode: stateCode,
       customerNumber: customerNumber,
       bankName: bankName,
       bankAccountName: bankAccountName,
@@ -1773,19 +1895,26 @@ class DatabaseHelper {
   static Future<double> getCustomerOwedBalance(int customerId, String customerName) async {
     final db = await getDatabase();
     final rows = await db.partiesDao.getCustomerRentalRows(customerId, customerName, descending: false);
-    return groupRentalsByInvoice(rows)
-        .where((g) => !g.isCancelled && g.isFullyReturned && !g.isSettled && g.balance > 0.01)
-        .fold<double>(0.0, (s, g) => s + g.balance);
+    final arAlloc = await db.financeDao.getAllocatedCreditByTarget('order');
+    return groupRentalsByInvoice(rows).fold<double>(0.0, (s, g) {
+      if (g.isCancelled || !g.isFullyReturned || g.isSettled) return s;
+      final cn = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
+      final nb = g.balance - cn;
+      return nb > 0.01 ? s + nb : s;
+    });
   }
 
   static Future<double> getSupplierOwedBalance(int supplierId, String supplierName) async {
     final db = await getDatabase();
     final rows = await db.partiesDao.getSupplierBalanceRows(supplierId, supplierName);
+    final apAlloc = await db.financeDao.getAllocatedCreditByTarget('purchase_order');
     double owed = 0.0;
     for (final po in rows) {
       if ((po['isCancelled'] as int? ?? 0) == 1) continue;
       if ((po['isReceived'] as int? ?? 1) != 1) continue;
-      final bal = poBalance(po);
+      final poId = po['id'] as int?;
+      final dn = poId != null ? (apAlloc[poId] ?? 0.0) : 0.0;
+      final bal = poBalance(po) - dn;
       if (bal > 0.01) owed += bal;
     }
     return owed;
@@ -1800,6 +1929,7 @@ class DatabaseHelper {
   static Future<Map<String, dynamic>> getCustomerLifetimeStats(int customerId, String customerName) async {
     final db = await getDatabase();
     final rows = await db.partiesDao.getCustomerRentalRows(customerId, customerName, descending: false);
+    final arAlloc = await db.financeDao.getAllocatedCreditByTarget('order');
     final groups = groupRentalsByInvoice(rows);
     double totalSpent = 0.0;
     double owedBalance = 0.0;
@@ -1820,8 +1950,10 @@ class DatabaseHelper {
         activeRentals += g.items.where((r) => r['returned'] == 0 && (r['isCancelled'] as int? ?? 0) == 0).length;
       }
       if (g.isFullyReturned && !g.isSettled) {
-        if (g.balance > 0.01) owedBalance += g.balance;
-        if (g.balance < -0.01) refundBalance += g.balance.abs();
+        final cn = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
+        final nb = g.balance - cn;
+        if (nb > 0.01) owedBalance += nb;
+        if (nb < -0.01) refundBalance += nb.abs();
       }
     }
 
@@ -1838,6 +1970,7 @@ class DatabaseHelper {
   static Future<Map<String, dynamic>> getSupplierLifetimeStats(int supplierId, String supplierName) async {
     final db = await getDatabase();
     final pos = await db.partiesDao.getSupplierPurchaseOrderRows(supplierId, supplierName);
+    final apAlloc = await db.financeDao.getAllocatedCreditByTarget('purchase_order');
 
     double totalProcured = 0.0;
     double payableBal = 0.0;
@@ -1852,8 +1985,10 @@ class DatabaseHelper {
         continue;
       }
 
+      final poId = po['id'] as int?;
+      final dn = poId != null ? (apAlloc[poId] ?? 0.0) : 0.0;
       final gt = effectivePOFinancials(po).grandTotal;
-      final bal = poBalance(po);
+      final bal = poBalance(po) - dn;
       final isReceived = (po['isReceived'] as int? ?? 1) == 1;
 
       totalProcured += gt;
@@ -1985,7 +2120,7 @@ class DatabaseHelper {
     if (row == null) {
       _cachedBizInfo = {
         'name': '', 'phone': '', 'phone2': '', 'email': '', 'address': '', 'upiId': '', 'upiName': '',
-        'taxProfile': 'No Tax', 'taxType': 'none', 'taxRate': 0.0, 'taxMode': 'exclusive', 'taxRegNo': '', 'fyStartMonth': 4, 'logoPath': '',
+        'taxProfile': 'No Tax', 'taxType': 'none', 'taxRate': 0.0, 'taxMode': 'exclusive', 'taxRegNo': '', 'stateCode': '', 'fyStartMonth': 4, 'logoPath': '',
         'countryCode': 'IN', 'currencySymbol': '\u20B9', 'bankName': '', 'bankAccountName': '', 'bankAccountNo': '', 'bankCode': '', 'bankExtra': '', 'paymentLink': '',
         'openingCashBalance': 0.0, 'openingBankBalance': 0.0, 'openingBalanceDate': '',
       };
@@ -2029,6 +2164,7 @@ class DatabaseHelper {
     double taxRate = 0.0,
     String taxMode = 'exclusive',
     String taxRegNo = '',
+    String? stateCode,
     int fyStartMonth = 4,
     String? logoPath,
     String countryCode = 'IN',
@@ -2046,6 +2182,7 @@ class DatabaseHelper {
     final db = await getDatabase();
     final current = await getBusinessInfo();
     final effectiveLogoPath = logoPath ?? (current['logoPath'] as String? ?? '');
+    final effectiveStateCode = (stateCode ?? (current['stateCode'] as String? ?? '')).trim().toUpperCase();
     final effectiveCurr = currencySymbol.trim().isEmpty ? '\u20B9' : currencySymbol.trim();
     final effectiveCountry = kRegions.containsKey(countryCode) ? countryCode : 'IN';
     final effectiveOpenCash = openingCashBalance ?? ((current['openingCashBalance'] as num?)?.toDouble() ?? 0.0);
@@ -2066,6 +2203,7 @@ class DatabaseHelper {
         taxRate: Value(taxRate),
         taxMode: Value(taxMode),
         taxRegNo: Value(taxRegNo),
+        stateCode: Value(effectiveStateCode),
         fyStartMonth: Value(fyStartMonth),
         logoPath: Value(effectiveLogoPath),
         countryCode: Value(effectiveCountry),
@@ -2095,6 +2233,7 @@ class DatabaseHelper {
       'taxRate': taxRate,
       'taxMode': taxMode,
       'taxRegNo': taxRegNo,
+      'stateCode': effectiveStateCode,
       'fyStartMonth': fyStartMonth,
       'logoPath': effectiveLogoPath,
       'countryCode': effectiveCountry,
@@ -2112,7 +2251,7 @@ class DatabaseHelper {
 
     _cachedBizInfo = {
       'name': name, 'phone': phone, 'phone2': phone2, 'email': email, 'address': address, 'upiId': upiId, 'upiName': upiName,
-      'taxProfile': taxProfile, 'taxType': taxType, 'taxRate': taxRate, 'taxMode': taxMode, 'taxRegNo': taxRegNo, 'fyStartMonth': fyStartMonth,
+      'taxProfile': taxProfile, 'taxType': taxType, 'taxRate': taxRate, 'taxMode': taxMode, 'taxRegNo': taxRegNo, 'stateCode': effectiveStateCode, 'fyStartMonth': fyStartMonth,
       'logoPath': effectiveLogoPath,
       'countryCode': effectiveCountry, 'currencySymbol': effectiveCurr,
       'bankName': bankName, 'bankAccountName': bankAccountName, 'bankAccountNo': bankAccountNo, 'bankCode': bankCode, 'bankExtra': bankExtra, 'paymentLink': paymentLink,
@@ -2538,12 +2677,15 @@ class DatabaseHelper {
   static String getFiscalYear(DateTime date, int fyStartMonth) =>
       dbGetFiscalYear(date, fyStartMonth);
 
-  static Future<String> generateBatchId({required bool isVendor, String? fyPrefix}) async {
+  static Future<String> generateBatchId({required bool isVendor, bool isRefund = false, String? fyPrefix}) async {
     final db = await getDatabase();
     final biz = await getBusinessInfo();
     final fyStartMonth = (biz['fyStartMonth'] as int?) ?? 4;
     final prefix = fyPrefix ?? dbGetFiscalYear(DateTime.now(), fyStartMonth);
-    return db.ordersDao.generateNextSequence(isVendor ? 'VPAY' : 'PAY', prefix);
+    final docType = isVendor
+        ? (isRefund ? 'SREF' : 'SPAY')
+        : (isRefund ? 'CREF' : 'CPAY');
+    return db.ordersDao.generateNextSequence(docType, prefix);
   }
 
   static Future<String> generateNextSequence(AppDatabase txn, String docType, String fyPrefix) =>
@@ -2680,6 +2822,10 @@ class DatabaseHelper {
     final double rev = rentalRev + salesRev;
 
     final vendorRentalRows = await db.reportsDao.getVendorRentalAccrualRows();
+    final hireInPoIds = vendorRentalRows
+        .map((p) => p['id'])
+        .whereType<int>()
+        .toSet();
     double vendorRentalExp = 0.0;
     for (final po in vendorRentalRows) {
       final recStr = (po['receivedDate'] as String? ?? '').trim();
@@ -2689,7 +2835,7 @@ class DatabaseHelper {
       final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
       final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
       final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
-      vendorRentalExp += ((eff.subtotal + penalty - poDisc) - poRo).clamp(0.0, double.infinity);
+      vendorRentalExp += ((eff.subtotal + penalty - poDisc) + poRo).clamp(0.0, double.infinity);
     }
 
     final expRows = await db.reportsDao.getNonPoExpenses();
@@ -2708,7 +2854,8 @@ class DatabaseHelper {
       }
     }
 
-    // Apply issued Credit Notes (A/R) & Debit Notes (A/P) using their issueDate (never mutating past invoice periods).
+    // Apply issued Credit Notes (A/R) & Debit Notes (A/P hire-in only — capitalized asset PO DNs
+    // adjust asset cost rather than P&L income) using issueDate.
     final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
     double cnAdj = 0.0;
     double dnAdj = 0.0;
@@ -2719,7 +2866,11 @@ class DatabaseHelper {
           ? ((n['subtotal'] as num?)?.toDouble() ?? 0.0)
           : ((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
       if (n['side'] == 'AP') {
-        dnAdj += amt;
+        final srcPoId = n['sourceDocId'] as int?;
+        // Exclude DNs linked to capitalized asset ('purchase') POs; allow hire-in & unlinked AP DNs.
+        if (srcPoId == null || hireInPoIds.contains(srcPoId)) {
+          dnAdj += amt;
+        }
       } else {
         cnAdj += amt;
       }
@@ -2747,9 +2898,12 @@ class DatabaseHelper {
     String partyName,
     double bal,
     int days,
-    bool hasDueDate,
-  ) {
-    final entry = byParty.putIfAbsent(partyName, () => {
+    bool hasDueDate, {
+    int? partyId,
+  }) {
+    final key = partyId != null ? 'id:$partyId' : 'name:${partyName.trim().toLowerCase()}';
+    final entry = byParty.putIfAbsent(key, () => {
+      'partyId': partyId,
       'name': partyName,
       'current': 0.0,
       '1_30': 0.0,
@@ -2815,7 +2969,7 @@ class DatabaseHelper {
         anchor = latestRet ?? pureNow;
       }
       final days = pureNow.difference(anchor).inDays;
-      _addAgingBucket(byCustomer, g.contractor, bal, days, hasDueDate);
+      _addAgingBucket(byCustomer, g.contractor, bal, days, hasDueDate, partyId: g.customerId);
     }
 
     final result = byCustomer.values.toList();
@@ -2840,6 +2994,7 @@ class DatabaseHelper {
       final bal = (poBalance(po) - dnApplied).clamp(0.0, double.infinity);
       if (bal <= 0.01) continue;
 
+      final supplierId = po['supplierId'] as int?;
       final supplierName = po['supplierName'] as String? ?? 'Unknown Supplier';
       final dueStr = (po['dueDate'] as String? ?? '').trim();
       final dueParsed = dueStr.isNotEmpty ? dbSafeParseDate(dueStr) : null;
@@ -2856,7 +3011,7 @@ class DatabaseHelper {
         anchor = DateTime(d.year, d.month, d.day);
       }
       final days = pureNow.difference(anchor).inDays;
-      _addAgingBucket(bySupplier, supplierName, bal, days, hasDueDate);
+      _addAgingBucket(bySupplier, supplierName, bal, days, hasDueDate, partyId: supplierId);
     }
 
     final res = bySupplier.values.toList()
@@ -2935,13 +3090,13 @@ class DatabaseHelper {
       for (final poi in poItems) {
         final rate = (poi['taxRate'] as num?)?.toDouble() ?? 0.0;
         final tAmt = (poi['taxAmount'] as num?)?.toDouble() ?? 0.0;
-        if (rate <= 0 && tAmt <= 0) continue;
         final poMeta = poMetaMap[poi['poId'] as int];
         final poType = (poMeta?['taxType'] as String? ?? 'tax').toLowerCase();
         final effectiveType = poType == 'none' ? 'tax' : poType;
         final isIncl = (poMeta?['taxMode'] as String? ?? 'exclusive').toLowerCase() == 'inclusive';
         final rawLine = (poi['lineTotal'] as num?)?.toDouble() ?? 0.0;
         final lineBase = isIncl ? (rawLine - tAmt).clamp(0.0, double.infinity) : rawLine;
+        if (lineBase <= 0.0001 && tAmt <= 0.0001) continue;
         final key = '$effectiveType|${rate.toStringAsFixed(2)}';
         final cur = inputSlabTotals.putIfAbsent(key, () => {
           'type': effectiveType,
@@ -2958,7 +3113,22 @@ class DatabaseHelper {
     // (never mutating past filed invoice/bill periods).
     final biz = await getBusinessInfo();
     final rawBizTaxType = (biz['taxType'] as String? ?? 'tax').toLowerCase();
-    final noteTaxType = rawBizTaxType == 'none' ? 'tax' : rawBizTaxType;
+    final defaultNoteTaxType = rawBizTaxType == 'none' ? 'tax' : rawBizTaxType;
+    final orderTaxTypeMap = <int, String>{};
+    for (final g in groups) {
+      if (g.orderId != null) {
+        final ot = (g.taxType.trim().toLowerCase());
+        if (ot.isNotEmpty && ot != 'none') orderTaxTypeMap[g.orderId!] = ot;
+      }
+    }
+    final poTaxTypeMap = <int, String>{};
+    for (final po in poRows) {
+      final pid = po['id'];
+      final pt = (po['taxType'] as String? ?? '').trim().toLowerCase();
+      if (pid is int && pt.isNotEmpty && pt != 'none') {
+        poTaxTypeMap[pid] = pt;
+      }
+    }
 
     final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
     double outputCnBase = 0.0;
@@ -2970,6 +3140,11 @@ class DatabaseHelper {
       if ((n['affectsTax'] as int? ?? 1) != 1) continue;
       if (!_inDateRange(n['issueDate'], range)) continue;
       final bool isAP = n['side'] == 'AP';
+      final srcId = n['sourceDocId'] as int?;
+      final noteTaxType = (isAP
+              ? (srcId != null ? poTaxTypeMap[srcId] : null)
+              : (srcId != null ? orderTaxTypeMap[srcId] : null)) ??
+          defaultNoteTaxType;
       final noteId = n['id'] as int;
       final noteItems = await db.financeDao.getCreditDebitNoteItems(noteId);
 
@@ -3073,6 +3248,20 @@ class DatabaseHelper {
         final share = totalBase > 0.0001 ? (lineBase / totalBase) : (1.0 / activeItems.length);
         final lineNetRev = (lineBase - (gDisc * share)).clamp(0.0, double.infinity);
         revenueMap[itemId] = (revenueMap[itemId] ?? 0.0) + lineNetRev;
+      }
+    }
+
+    // Deduct issued A/R Credit Notes from per-asset revenue
+    final issuedArNotes = await db.financeDao.getCreditDebitNotes(side: 'AR', status: 'issued');
+    for (final n in issuedArNotes) {
+      final noteItems = await db.financeDao.getCreditDebitNoteItems(n['id'] as int);
+      for (final it in noteItems) {
+        final itemId = it['itemId'] as int?;
+        if (itemId == null) continue;
+        final gross = (it['lineTotal'] as num?)?.toDouble() ?? 0.0;
+        final tax = (it['taxAmount'] as num?)?.toDouble() ?? 0.0;
+        final base = (gross - tax).clamp(0.0, double.infinity);
+        revenueMap[itemId] = ((revenueMap[itemId] ?? 0.0) - base).clamp(0.0, double.infinity);
       }
     }
 

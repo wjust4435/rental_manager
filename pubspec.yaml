@@ -1,7 +1,7 @@
 name: rental_manager
 description: Offline rental and inventory manager for any item type
 publish_to: none
-version: 3.3.0+29
+version: 3.4.0+30
 
 # ---------------------------------------------------------------------------
 # License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
@@ -32,6 +32,10 @@ dependencies:
   flutter_markdown_plus: ^1.1.0
   drift: 2.34.0
   sqlite3: ^3.5.2
+  http: ^1.7.0
+  cryptography: ^2.9.0
+  google_sign_in: ^7.2.0
+  workmanager: ^0.10.10
 
 dev_dependencies:
   flutter_test:

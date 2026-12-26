@@ -202,12 +202,18 @@ $_poItemsSummarySql
       final amtPaid = (poData['amountPaid'] as num?)?.toDouble() ?? 0.0;
       if (amtPaid > 0) {
         await attachedDatabase.ensureVendorPaymentLogsTableExists();
+        final voucherId = await attachedDatabase.ordersDao.generatePaymentVoucherId(
+          isVendor: true,
+          paidAt: orderDateStr,
+          isRefund: amtPaid < -0.0001,
+        );
         await into(vendorPaymentLogs).insert(
           VendorPaymentLogsCompanion.insert(
             poId: poId,
             amount: amtPaid,
             method: paymentMethod,
             paidAt: orderDateStr,
+            batchId: Value(voucherId),
           ),
         );
       }
@@ -240,12 +246,21 @@ $_poItemsSummarySql
           final existingItem = await (select(items)..where((i) => i.id.equals(itemId)))
               .getSingleOrNull();
           if (existingItem != null) {
+            final oldQty = (existingItem.total - (existingItem.lostQty ?? 0)).clamp(0, existingItem.total);
+            final oldPrice = existingItem.purchasePrice ?? 0.0;
+            final newQtyTotal = oldQty + qty;
+            final weightedCost = (oldQty > 0 && oldPrice > 0 && newQtyTotal > 0)
+                ? double.parse((((oldQty * oldPrice) + (qty * unitCost)) / newQtyTotal).toStringAsFixed(2))
+                : unitCost;
+            final keepPurchaseDate = (existingItem.purchaseDate ?? '').trim().isNotEmpty
+                ? existingItem.purchaseDate!
+                : orderDateStr;
             await (update(items)..where((i) => i.id.equals(itemId))).write(
               ItemsCompanion(
                 total: Value(existingItem.total + qty),
-                purchasePrice: Value(unitCost),
+                purchasePrice: Value(weightedCost),
                 supplierId: Value(poData['supplierId'] as int?),
-                purchaseDate: Value(orderDateStr),
+                purchaseDate: Value(keepPurchaseDate),
               ),
             );
           }
@@ -266,6 +281,12 @@ $_poItemsSummarySql
       final po = await (select(purchaseOrders)..where((p) => p.id.equals(poId)))
           .getSingleOrNull();
       if (po == null) return;
+      if ((po.isCancelled ?? 0) == 1) {
+        throw Exception('Cannot receive items on a cancelled purchase order.');
+      }
+      if ((po.orderType ?? 'purchase').toLowerCase() == 'rental') {
+        throw Exception('Use Return Vendor Rental for hire-in orders.');
+      }
 
       final bool isInclusive = (po.taxMode ?? 'exclusive').toLowerCase() == 'inclusive';
       double totalGrossDeduction = 0.0;
@@ -294,6 +315,9 @@ $_poItemsSummarySql
         final oldDmg = row.damagedQty ?? 0;
         final pendingQty = (rowQty - oldRec - oldDmg).clamp(0, rowQty);
         final totalActionQty = acceptedQty + damagedQty;
+        if (totalActionQty > pendingQty) {
+          throw Exception('Received + damaged quantity ($totalActionQty) exceeds pending quantity ($pendingQty).');
+        }
 
         int targetPoiId = poItemId;
         double targetLineTotal = row.lineTotal ?? 0.0;
@@ -349,20 +373,25 @@ $_poItemsSummarySql
 
         if (deduction > 0) {
           if (damagedQty > 0) {
+            final lineGross = isInclusive ? targetLineTotal : (targetLineTotal + targetLineTax);
+            final lineBase = isInclusive
+                ? (targetLineTotal - targetLineTax).clamp(0.0, double.infinity)
+                : targetLineTotal;
+            final effDed = deduction.clamp(0.0, lineGross);
             final rate = row.taxRate ?? 0.0;
             final rawTaxRev = rate > 0
-                ? double.parse((deduction - (deduction / (1.0 + rate / 100.0))).toStringAsFixed(2))
+                ? double.parse((effDed - (effDed / (1.0 + rate / 100.0))).toStringAsFixed(2))
                 : 0.0;
             final taxRev = rawTaxRev.clamp(0.0, targetLineTax);
-            final baseRev = double.parse((deduction - taxRev).toStringAsFixed(2));
-            final lineDrop = isInclusive ? deduction : baseRev;
+            final baseRev = double.parse((effDed - taxRev).clamp(0.0, lineBase).toStringAsFixed(2));
+            final lineDrop = isInclusive ? effDed : baseRev;
             await (update(purchaseOrderItems)..where((p) => p.id.equals(targetPoiId))).write(
               PurchaseOrderItemsCompanion(
                 lineTotal: Value((targetLineTotal - lineDrop).clamp(0.0, double.infinity)),
                 taxAmount: Value((targetLineTax - taxRev).clamp(0.0, double.infinity)),
               ),
             );
-            totalGrossDeduction += deduction;
+            totalGrossDeduction += effDed;
             totalBaseDeduction += baseRev;
             totalTaxDeduction += taxRev;
           } else {
@@ -374,12 +403,22 @@ $_poItemsSummarySql
           final existingItem = await (select(items)..where((i) => i.id.equals(itemId)))
               .getSingleOrNull();
           if (existingItem != null) {
+            final oldQty = (existingItem.total - (existingItem.lostQty ?? 0)).clamp(0, existingItem.total);
+            final oldPrice = existingItem.purchasePrice ?? 0.0;
+            final unitCost = (item['unitCost'] as num?)?.toDouble() ?? (row.unitCost ?? 0.0);
+            final newQtyTotal = oldQty + acceptedQty;
+            final weightedCost = (oldQty > 0 && oldPrice > 0 && newQtyTotal > 0)
+                ? double.parse((((oldQty * oldPrice) + (acceptedQty * unitCost)) / newQtyTotal).toStringAsFixed(2))
+                : unitCost;
+            final keepPurchaseDate = (existingItem.purchaseDate ?? '').trim().isNotEmpty
+                ? existingItem.purchaseDate!
+                : receivedDate;
             await (update(items)..where((i) => i.id.equals(itemId))).write(
               ItemsCompanion(
                 total: Value(existingItem.total + acceptedQty),
-                purchasePrice: Value((item['unitCost'] as num?)?.toDouble() ?? 0.0),
+                purchasePrice: Value(weightedCost),
                 supplierId: Value(po.supplierId),
-                purchaseDate: Value(receivedDate),
+                purchaseDate: Value(keepPurchaseDate),
               ),
             );
           }
@@ -459,6 +498,9 @@ $_poItemsSummarySql
       if ((po.isCancelled ?? 0) == 1) {
         throw Exception('Cannot return a cancelled vendor rental.');
       }
+      if ((po.isReceived ?? 0) == 1) {
+        return; // Idempotency guard: already returned/finalized
+      }
 
       final bool isInclusive = (po.taxMode ?? 'exclusive').toLowerCase() == 'inclusive';
       final String orderDateStr = po.orderDate ?? returnDate;
@@ -514,7 +556,32 @@ $_poItemsSummarySql
       final existingDiscount = po.discount ?? 0.0;
       final totalPenalty = existingPenalty + penaltyFee;
       final totalDiscount = existingDiscount + discount;
-      final grandTotal = (sumPreDiscGrand + totalPenalty - totalDiscount).clamp(0.0, double.infinity);
+
+      // Mirror A/R calculateFinancialBreakdown: tax late/damage penaltyFee using the PO's
+      // dominant active line tax rate & taxMode when the PO is taxable.
+      final poTaxType = (po.taxType ?? 'none').trim().toLowerCase();
+      double penTaxRate = 0.0;
+      if (poTaxType != 'none' && penaltyFee > 0.0) {
+        for (final poi in poItems) {
+          final tr = poi.taxRate ?? 0.0;
+          if (tr > penTaxRate) penTaxRate = tr;
+        }
+      }
+      double penaltyBase = penaltyFee;
+      double penaltyTax = 0.0;
+      double penaltyGrand = penaltyFee;
+      if (penTaxRate > 0.0 && penaltyFee > 0.0) {
+        if (isInclusive) {
+          penaltyBase = penaltyFee / (1.0 + penTaxRate / 100.0);
+          penaltyTax = penaltyFee - penaltyBase;
+        } else {
+          penaltyTax = penaltyFee * (penTaxRate / 100.0);
+          penaltyGrand = penaltyFee + penaltyTax;
+        }
+      }
+      final finalSub = sumBase + (penaltyFee > 0.0 ? penaltyBase : 0.0);
+      final finalTax = sumTax + penaltyTax;
+      final grandTotal = (sumPreDiscGrand + existingPenalty + penaltyGrand - totalDiscount).clamp(0.0, double.infinity);
 
       int? termDaysToSet;
       String? dueToSet;
@@ -536,8 +603,8 @@ $_poItemsSummarySql
         PurchaseOrdersCompanion(
           isReceived: const Value(1),
           receivedDate: Value(returnDate),
-          subtotal: Value(sumBase),
-          taxAmount: Value(sumTax),
+          subtotal: Value(finalSub),
+          taxAmount: Value(finalTax),
           penaltyFee: Value(totalPenalty),
           discount: Value(totalDiscount),
           grandTotal: Value(grandTotal),
@@ -579,10 +646,23 @@ $_poItemsSummarySql
       }
 
       await attachedDatabase.ensureVendorPaymentLogsTableExists();
-      final logs = await (select(vendorPaymentLogs)
+      final allLogs = await (select(vendorPaymentLogs)
             ..where((v) => v.poId.equals(poId))
             ..orderBy([(v) => OrderingTerm.asc(v.id)]))
           .get();
+      final issuedDnNos = (await (attachedDatabase.select(attachedDatabase.creditDebitNotes)
+            ..where((n) => n.side.equals('AP') & n.sourceDocId.equals(poId)))
+          .get())
+          .map((n) => (n.noteNumber ?? '').trim())
+          .where((s) => s.isNotEmpty)
+          .toSet();
+      final logs = allLogs.where((l) {
+        final m = l.method.trim();
+        if (m == 'Debit Note' || m == 'Credit Note') return false;
+        final ref = (l.referenceNo ?? '').trim();
+        if (l.amount < -0.009 && ref.isNotEmpty && issuedDnNos.contains(ref)) return false;
+        return true;
+      }).toList();
       final laterSum = logs.length > 1
           ? logs.skip(1).fold<double>(0.0, (s, l) => s + l.amount)
           : 0.0;
@@ -626,12 +706,18 @@ $_poItemsSummarySql
           );
         }
       } else if (newAmountPaid.abs() > 0.0001) {
+        final voucherId = await attachedDatabase.ordersDao.generatePaymentVoucherId(
+          isVendor: true,
+          paidAt: orderDateIso,
+          isRefund: newAmountPaid < -0.0001,
+        );
         await into(vendorPaymentLogs).insert(
           VendorPaymentLogsCompanion.insert(
             poId: poId,
             amount: newAmountPaid,
             method: paymentMethod,
             paidAt: orderDateIso,
+            batchId: Value(voucherId),
           ),
         );
       }
@@ -677,7 +763,22 @@ $_poItemsSummarySql
             }
           }
         }
+        final activeIssuedNotes = await (attachedDatabase.select(attachedDatabase.creditDebitNotes)
+              ..where((n) =>
+                  n.side.equals('AP') &
+                  n.sourceDocId.equals(poId) &
+                  n.status.equals('issued')))
+            .get();
+        if (activeIssuedNotes.isNotEmpty) {
+          throw Exception(
+            'Cannot cancel PO: void issued Debit Note(s) (${activeIssuedNotes.map((n) => n.noteNumber).join(', ')}) first to avoid double-reversing tax and profit.',
+          );
+        }
         await (attachedDatabase.delete(attachedDatabase.noteAllocations)..where((a) => a.targetDocType.equals('purchase_order') & a.targetDocId.equals(poId))).go();
+        await attachedDatabase.ensureVendorPaymentLogsTableExists();
+        await (attachedDatabase.delete(vendorPaymentLogs)
+              ..where((v) => v.poId.equals(poId) & v.method.equals('Debit Note')))
+            .go();
         await (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
           const PurchaseOrdersCompanion(isCancelled: Value(1)),
         );

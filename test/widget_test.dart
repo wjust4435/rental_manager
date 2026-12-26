@@ -1581,7 +1581,7 @@ void main() {
           'customerRefNo': '',
           'isCancelled': 0,
           'firstLogId': 10,
-          'batchId': 'PAY-26-27-0001',
+          'batchId': 'CPAY-26-27-0001',
           'referenceNo': 'UTR8821',
         },
         {
@@ -1599,7 +1599,7 @@ void main() {
           'customerRefNo': '',
           'isCancelled': 0,
           'firstLogId': 9,
-          'batchId': 'PAY-26-27-0001',
+          'batchId': 'CPAY-26-27-0001',
           'referenceNo': 'UTR8821',
         },
         {
@@ -1638,7 +1638,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Bulk Pay (2 invoices)'), findsOneWidget);
-      expect(find.text('Batch: PAY-26-27-0001'), findsOneWidget);
+      expect(find.text('Batch: CPAY-26-27-0001'), findsOneWidget);
       expect(find.text('Ref: UTR8821'), findsOneWidget);
       expect(find.text('Single Contractor'), findsOneWidget);
       expect(find.text('PO: SITE-PO-99'), findsOneWidget);
@@ -1671,7 +1671,7 @@ void main() {
           'isReceived': 1,
           'orderType': 'purchase',
           'firstLogId': 20,
-          'batchId': 'VPAY-26-27-0001',
+          'batchId': 'SPAY-26-27-0001',
           'referenceNo': 'NEFT4410',
         },
         {
@@ -1690,7 +1690,7 @@ void main() {
           'isReceived': 1,
           'orderType': 'purchase',
           'firstLogId': 19,
-          'batchId': 'VPAY-26-27-0001',
+          'batchId': 'SPAY-26-27-0001',
           'referenceNo': 'NEFT4410',
         },
         {
@@ -1727,7 +1727,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Bulk Pay (2 POs)'), findsOneWidget);
-      expect(find.text('Batch: VPAY-26-27-0001'), findsOneWidget);
+      expect(find.text('Batch: SPAY-26-27-0001'), findsOneWidget);
       expect(find.text('Single Vendor Co.'), findsOneWidget);
       expect(find.text('Bill: BILL-305'), findsOneWidget);
       expect(find.text('Vendor Bill: BILL-305'), findsNothing);
@@ -1763,7 +1763,7 @@ void main() {
           'customerRefNo': '',
           'isCancelled': 0,
           'firstLogId': 31,
-          'batchId': 'PAY-26-27-0099',
+          'batchId': 'CPAY-26-27-0099',
           'referenceNo': '',
         },
         {
@@ -1781,7 +1781,7 @@ void main() {
           'customerRefNo': '',
           'isCancelled': 0,
           'firstLogId': 32,
-          'batchId': 'PAY-26-27-0099',
+          'batchId': 'CPAY-26-27-0099',
           'referenceNo': '',
         },
       ];
@@ -1821,7 +1821,7 @@ void main() {
           'isReceived': 1,
           'orderType': 'purchase',
           'firstLogId': 41,
-          'batchId': 'VPAY-26-27-0099',
+          'batchId': 'SPAY-26-27-0099',
           'referenceNo': '',
         },
         {
@@ -1840,7 +1840,7 @@ void main() {
           'isReceived': 1,
           'orderType': 'purchase',
           'firstLogId': 42,
-          'batchId': 'VPAY-26-27-0099',
+          'batchId': 'SPAY-26-27-0099',
           'referenceNo': '',
         },
       ];
@@ -2615,11 +2615,47 @@ void main() {
         expect((taxAfter['inputTax'] as double), closeTo(90.0 - 18.0, 0.01));
         expect((taxAfter['netPayable'] as double), closeTo(144.0 - 72.0, 0.01));
 
-        // Verify P&L net reconciles with CN (200 + 100 = 300) and DN (100)
+        // Verify P&L net reconciles with CN (200 + 100 = 300).
+        // The AP DN above is linked to a capitalized asset ('purchase') PO, so it reduces
+        // Balance Sheet asset cost & Input Tax Credit rather than creating phantom P&L income.
         final pnl = await DatabaseHelper.getProfitAndLoss('All Time');
         expect((pnl['creditNotes'] as double), closeTo(300.0, 0.01));
-        expect((pnl['debitNotes'] as double), closeTo(100.0, 0.01));
-        expect((pnl['net'] as double), closeTo(1000.0 - 300.0 + 100.0, 0.01));
+        expect((pnl['debitNotes'] as double), closeTo(0.0, 0.01));
+        expect((pnl['net'] as double), closeTo(1000.0 - 300.0, 0.01));
+
+        // Issue a non-tax AP Debit Note against a hire-in ('rental') PO: MUST reduce P&L expense.
+        final hirePoId = await db.into(db.purchaseOrders).insert(
+          PurchaseOrdersCompanion.insert(
+            supplierId: Value(supId),
+            poNumber: const Value('PO-HIRE-1'),
+            orderType: const Value('rental'),
+            orderDate: const Value('2026-12-13'),
+            receivedDate: const Value('2026-12-13'),
+            isReceived: const Value(1),
+            subtotal: const Value(200.0),
+            taxAmount: const Value(0.0),
+            grandTotal: const Value(200.0),
+            taxType: const Value('none'),
+            taxMode: const Value('exclusive'),
+          ),
+        );
+        await db.financeDao.createCreditDebitNote(
+          side: 'AP',
+          sourceDocType: 'purchase_order',
+          sourceDocId: hirePoId,
+          partyName: 'Apex Supply',
+          issueDate: '2026-12-14',
+          status: 'issued',
+          reasonCode: 'Rate Adjustment',
+          affectsTax: false,
+          subtotal: 50.0,
+          grandTotalOverride: 50.0,
+          autoAllocateCap: 50.0,
+        );
+        final pnlWithHire = await DatabaseHelper.getProfitAndLoss('All Time');
+        expect((pnlWithHire['vendorRentals'] as double), closeTo(200.0, 0.01));
+        expect((pnlWithHire['debitNotes'] as double), closeTo(50.0, 0.01));
+        expect((pnlWithHire['net'] as double), closeTo(1000.0 - 300.0 - 200.0 + 50.0, 0.01));
       } finally {
         await DatabaseHelper.closeDatabase();
       }

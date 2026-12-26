@@ -21,6 +21,14 @@ class PdfService {
     _cachedFontKey = null;
   }
 
+  static double _r2(double v) {
+    final r = (v * 100).round() / 100.0;
+    return r == 0.0 ? 0.0 : r;
+  }
+
+  static String _fmtPct(double rate) =>
+      '${rate == rate.roundToDouble() ? rate.toStringAsFixed(0) : rate.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '')}%';
+
   static Future<Map<String, pw.Font>> _loadPdfFonts() async {
     final family = appSettingsNotifier.fontFamily;
     if (_cachedFonts != null && _cachedFontKey == family) return _cachedFonts!;
@@ -100,7 +108,7 @@ class PdfService {
       (biz['currencySymbol'] as String? ?? appSettingsNotifier.currencySymbol),
       countryCode: countryCode,
     );
-    final upiString = 'upi://pay?pa=$upiId&pn=${Uri.encodeComponent(upiName)}&cu=$currCode';
+    final upiString = 'upi://pay?pa=${Uri.encodeComponent(upiId)}&pn=${Uri.encodeComponent(upiName)}&cu=$currCode';
     final qrData = (supportsUpi && upiId.isNotEmpty) ? upiString : paymentLink;
     final hasBank = bankName.isNotEmpty || bankAccountName.isNotEmpty || bankAccountNo.isNotEmpty || bankCode.isNotEmpty || bankExtra.isNotEmpty;
     final hasQr = qrData.isNotEmpty;
@@ -405,7 +413,7 @@ class PdfService {
         : (order['customerName'] as String? ?? '');
 
     final is57mm = pageSize == '57mm';
-    final isCancelled = rentals.any((r) => (r['isCancelled'] as int? ?? 0) == 1);
+    final isCancelled = rentals.isNotEmpty && rentals.every((r) => (r['isCancelled'] as int? ?? 0) == 1);
     final orderTaxType = order['taxType'] as String? ?? 'none';
     final orderTaxMode = order['taxMode'] as String? ?? 'exclusive';
     final orderTaxRate = (order['taxRate'] as num?)?.toDouble() ?? 0.0;
@@ -602,7 +610,7 @@ class PdfService {
 
     final is57mm = pageSize == '57mm';
     final isSale = (order['orderType'] as String? ?? 'rental').toLowerCase() == 'sale';
-    final isCancelled = rentals.any((r) => (r['isCancelled'] as int? ?? 0) == 1);
+    final isCancelled = rentals.isNotEmpty && rentals.every((r) => (r['isCancelled'] as int? ?? 0) == 1);
     final orderTaxType = order['taxType'] as String? ?? 'none';
     final orderTaxMode = order['taxMode'] as String? ?? 'exclusive';
     final orderTaxRate = (order['taxRate'] as num?)?.toDouble() ?? 0.0;
@@ -653,6 +661,7 @@ class PdfService {
     final List<pw.Widget> customLineItems57mm = [];
 
     for (final r in group.items) {
+      if (!isCancelled && (r['isCancelled'] as int? ?? 0) == 1) continue;
       final unit = ((r['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
       final dur = RentalUtils.calculateBillingDuration(
         r['checkoutDate'] as String?,
@@ -671,8 +680,10 @@ class PdfService {
       final ded = RentalGroup.lineDeductionBreakdown(r, rawLineTotal + penAmt, lineTaxSettings);
       final isLineInclusive = (lineTaxSettings['mode'] as String? ?? 'exclusive') == 'inclusive';
       final lineTotal = (rawLineTotal - (isLineInclusive ? ded.grossDrop : ded.baseRev)).clamp(0.0, double.infinity);
-      lineSubtotal += lineTotal;
-      totalPenalty += penAmt;
+      if (!isCancelled) {
+        lineSubtotal += lineTotal;
+        totalPenalty += penAmt;
+      }
 
       final dmgQty = (r['damagedQty'] as int?) ?? 0;
       final rejSuffix = (isSale && dmgQty > 0) ? ' ($dmgQty Rej)' : '';
@@ -685,7 +696,7 @@ class PdfService {
           : (outStr.isNotEmpty || retStr.isNotEmpty
               ? '$itemTitle\n$outStr - ${retStr.isEmpty ? 'Active' : retStr}'
               : itemTitle);
-      final itemTitle57mm = isSale ? itemTitle : '$itemTitle | Ret: $retStr';
+      final itemTitle57mm = isSale ? itemTitle : '$itemTitle | ${retStr.isEmpty ? 'Active' : 'Returned: $retStr'}';
       final uomRaw = (r['unit'] as String? ?? '').trim();
       final qtyStr = uomRaw.isNotEmpty ? '${r['qty'] ?? 0} $uomRaw' : (r['qty'] ?? 0).toString();
       final unitPrice = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
@@ -765,19 +776,34 @@ class PdfService {
     final totalTaxAmount = fin['taxAmount'] as double;
     final badDebt = group.badDebt;
 
+    final noteAllocs = await DatabaseHelper.getNoteAllocationsForTargetDoc('order', orderId);
+    final cnApplied = isCancelled
+        ? 0.0
+        : noteAllocs.fold<double>(0.0, (s, na) => s + ((na['amount'] as num?)?.toDouble() ?? 0.0));
+
+    // Exclude non-cash CN/DN offset rows so they are never misclassified as cash refunds
+    final cashLogs = logs.where((p) {
+      final m = (p['method'] as String? ?? '').trim().toLowerCase();
+      return m != 'credit note' && m != 'debit note';
+    }).toList();
+    final firstPosCashId = cashLogs
+        .where((p) => ((p['amount'] as num?)?.toDouble() ?? 0.0) > 0)
+        .map((p) => p['id'])
+        .firstOrNull;
+
     double advancePaid = 0.0;
     double laterPayments = 0.0;
     double totalRefunds = 0.0;
 
-    if (logs.isNotEmpty) {
-      for (var p in logs) {
+    if (cashLogs.isNotEmpty) {
+      for (var p in cashLogs) {
         double amt = (p['amount'] as num).toDouble();
         if (amt < 0) {
           totalRefunds += amt.abs();
         } else {
-          String pDate = (p['paidAt'] as String).split('T')[0];
-          String cDate = (order['createdDate'] as String).split('T')[0];
-          if (pDate == cDate && advancePaid == 0.0 && p['id'] == logs.first['id']) {
+          String pDate = (p['paidAt'] as String? ?? '').split('T')[0];
+          String cDate = (order['createdDate'] as String? ?? '').split('T')[0];
+          if (pDate == cDate && advancePaid == 0.0 && p['id'] == firstPosCashId) {
             advancePaid += amt;
           } else {
             laterPayments += amt;
@@ -793,45 +819,52 @@ class PdfService {
       }
     }
 
-    final balance = (grandTotal + roundOff) - advancePaid - laterPayments + totalRefunds - badDebt;
+    final balance = (grandTotal + roundOff) - advancePaid - laterPayments + totalRefunds - badDebt - cnApplied;
 
     final List<pw.Widget> taxRows = [];
-    if (totalTaxAmount > 0 || slabs.isNotEmpty) {
+    if (!isCancelled && (totalTaxAmount > 0 || slabs.isNotEmpty)) {
       taxRows.add(finRow('Taxable Base:', formatMoney(taxableBase)));
-      final double totalSlabTax = slabs.isNotEmpty
-          ? slabs.fold(0.0, (s, sl) => s + (sl['tax'] as num).toDouble())
-          : totalTaxAmount;
-      final firstType = slabs.isNotEmpty ? (slabs.first['type'] as String) : 'gst';
-      final firstMode = slabs.isNotEmpty ? (slabs.first['mode'] as String) : 'exclusive';
-      final modeTag = firstMode == 'inclusive' ? ' incl.' : '';
-
-      if (firstType == 'gst' && countryCode == 'IN') {
-        bool isInterState = false;
-        if (effectiveBizRegNo.length >= 2 && custTaxRegNo.length >= 2) {
-          if (effectiveBizRegNo.substring(0, 2) != custTaxRegNo.substring(0, 2)) {
-            isInterState = true;
+      final isInterState = effectiveBizRegNo.length >= 2 &&
+          custTaxRegNo.length >= 2 &&
+          effectiveBizRegNo.substring(0, 2) != custTaxRegNo.substring(0, 2);
+      if (slabs.isNotEmpty) {
+        for (final sl in slabs) {
+          final slType = (sl['type'] as String? ?? 'gst').toLowerCase();
+          final slMode = (sl['mode'] as String? ?? 'exclusive').toLowerCase();
+          final slRate = (sl['rate'] as num?)?.toDouble() ?? 0.0;
+          final slTax = _r2((sl['tax'] as num?)?.toDouble() ?? 0.0);
+          if (slTax <= 0.004) continue;
+          final isIncl = slMode == 'inclusive';
+          final modeTag = isIncl ? ' incl.' : '';
+          final valPrefix = isIncl ? '' : '+ ';
+          final pctStr = _fmtPct(slRate);
+          if (slType == 'gst' && countryCode == 'IN') {
+            if (isInterState) {
+              taxRows.add(finRow('IGST $pctStr$modeTag:', '$valPrefix${formatMoney(slTax)}'));
+            } else {
+              final halfRateStr = _fmtPct(slRate / 2.0);
+              final halfTax = _r2(slTax / 2.0);
+              final otherHalfTax = _r2(slTax - halfTax);
+              taxRows.add(finRow('CGST $halfRateStr$modeTag:', '$valPrefix${formatMoney(halfTax)}'));
+              taxRows.add(finRow('SGST $halfRateStr$modeTag:', '$valPrefix${formatMoney(otherHalfTax)}'));
+            }
+          } else {
+            taxRows.add(finRow('${DatabaseHelper.taxLabel(slType)} $pctStr$modeTag:', '$valPrefix${formatMoney(slTax)}'));
           }
         }
-        if (isInterState) {
-          taxRows.add(finRow('IGST$modeTag:', '+ ${formatMoney(totalSlabTax)}'));
-        } else {
-          final halfTax = totalSlabTax / 2;
-          taxRows.add(finRow('CGST$modeTag:', '+ ${formatMoney(halfTax)}'));
-          taxRows.add(finRow('SGST$modeTag:', '+ ${formatMoney(halfTax)}'));
-        }
       } else {
-        taxRows.add(finRow('${DatabaseHelper.taxLabel(firstType)}$modeTag:', '+ ${formatMoney(totalSlabTax)}'));
+        taxRows.add(finRow('${DatabaseHelper.taxLabel(orderTaxType)}:', '+ ${formatMoney(_r2(totalTaxAmount))}'));
       }
     }
 
-    final bool isRefundDue = balance < -0.001;
-    final balanceLabel = balance > 0.001 ? 'BALANCE DUE:' : (isRefundDue ? 'REFUND DUE:' : 'BALANCE DUE:');
-    final balanceValue = formatMoney(balance.abs());
+    final bool isRefundDue = balance < -0.005;
+    final balanceLabel = isRefundDue ? 'REFUND DUE:' : 'BALANCE DUE:';
+    final balanceValue = formatMoney(balance.abs() <= 0.005 ? 0.0 : balance.abs());
     final String statusStr = isCancelled
         ? '*** VOIDED / CANCELLED ***'
         : (isRefundDue
             ? '*** REFUND PENDING ***'
-            : (rentals.every((r) => (r['isSettled'] as int? ?? 0) == 1) ? '*** SETTLED ***' : '*** PENDING ***'));
+            : (balance.abs() <= 0.01 ? '*** SETTLED ***' : '*** PENDING ***'));
     final invNo = order['invoiceNumber']?.toString().isNotEmpty == true ? order['invoiceNumber'] as String : 'INV-$orderId';
     final termDays = order['paymentTermDays'] as int?;
     final dueDateStr = (order['dueDate'] as String? ?? '').trim();
@@ -841,8 +874,6 @@ class PdfService {
         : '';
     final partyAddress = rentals.isNotEmpty ? ((rentals.first['address'] as String?) ?? '') : '';
     final hasBankOrQr = theme['hasBankOrQr'] == true;
-
-    final noteAllocs = await DatabaseHelper.getNoteAllocationsForTargetDoc('order', orderId);
 
     final totalsList = <pw.Widget>[
       finRow(isSale ? 'Items Subtotal:' : 'Rentals Subtotal:', formatMoney(lineSubtotal)),
@@ -1024,8 +1055,8 @@ class PdfService {
     final isVendorRental = (po['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental';
     final isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
     final showAsBill = isVendorBill ?? isReceived;
-    final poTaxType = po['taxType'] as String? ?? 'none';
-    final poTaxMode = po['taxMode'] as String? ?? 'exclusive';
+    final poTaxType = (po['taxType'] as String? ?? 'none').toLowerCase();
+    final poTaxMode = (po['taxMode'] as String? ?? 'exclusive').toLowerCase();
     final bizTaxType = (biz['taxType'] as String? ?? 'none').trim().toLowerCase();
     final bizTaxRegNo = (biz['taxRegNo'] as String? ?? '').trim();
     final effectiveTaxType = poTaxType != 'none' ? poTaxType : bizTaxType;
@@ -1039,21 +1070,36 @@ class PdfService {
     final discount = (po['discount'] as num?)?.toDouble() ?? 0.0;
     final penalty = (po['penaltyFee'] as num?)?.toDouble() ?? 0.0;
     final amountPaid = (po['amountPaid'] as num?)?.toDouble() ?? 0.0;
-    final balance = eff.balance;
+
+    final noteAllocs = await DatabaseHelper.getNoteAllocationsForTargetDoc('purchase_order', poId);
+    final dnApplied = isCancelled
+        ? 0.0
+        : noteAllocs.fold<double>(0.0, (s, na) => s + ((na['amount'] as num?)?.toDouble() ?? 0.0));
+    final balance = (isCancelled || eff.balance < 0)
+        ? eff.balance
+        : (eff.balance - dnApplied).clamp(0.0, double.infinity);
 
     final paymentLogs = await db.financeDao.getVendorPaymentLogsForPo(poId);
+    final cashPoLogs = paymentLogs.where((p) {
+      final m = (p['method'] as String? ?? '').trim().toLowerCase();
+      return m != 'debit note' && m != 'credit note';
+    }).toList();
+    final firstPosPoCashId = cashPoLogs
+        .where((p) => ((p['amount'] as num?)?.toDouble() ?? 0.0) > 0)
+        .map((p) => p['id'])
+        .firstOrNull;
     double initialAdvance = 0.0;
     double laterPayments = 0.0;
     double totalRefunds = 0.0;
     final orderDatePrefix = (po['orderDate'] as String? ?? '').split('T').first;
-    if (paymentLogs.isNotEmpty) {
-      for (final p in paymentLogs) {
+    if (cashPoLogs.isNotEmpty) {
+      for (final p in cashPoLogs) {
         final amt = (p['amount'] as num).toDouble();
         if (amt < 0) {
           totalRefunds += amt.abs();
         } else {
           final pDate = (p['paidAt'] as String? ?? '').split('T').first;
-          if (pDate == orderDatePrefix && initialAdvance == 0.0 && p['id'] == paymentLogs.first['id']) {
+          if (pDate == orderDatePrefix && initialAdvance == 0.0 && p['id'] == firstPosPoCashId) {
             initialAdvance += amt;
           } else {
             laterPayments += amt;
@@ -1121,7 +1167,7 @@ class PdfService {
         }
       }
 
-      if (rate > 0 || lineTax > 0) {
+      if (!isCancelled && (rate > 0 || lineTax > 0)) {
         hasAnyLineTax = true;
         slabMap[rate] = (slabMap[rate] ?? 0.0) + lineTax;
       }
@@ -1139,7 +1185,7 @@ class PdfService {
           ? ''
           : (isLineDone
               ? [
-                  if (hasPartialSplit && effRecDate.isNotEmpty) 'Rec: ${DatabaseHelper.formatDateString(effRecDate)}' else if (hasPartialSplit) 'Received',
+                  if (hasPartialSplit && effRecDate.isNotEmpty) 'Received: ${DatabaseHelper.formatDateString(effRecDate)}' else if (hasPartialSplit) 'Received',
                   if (dmgQty > 0) '$dmgQty Rej',
                 ].join(', ')
               : (hasPartialSplit ? 'Pending' : ''));
@@ -1227,23 +1273,36 @@ class PdfService {
     }
 
     final List<pw.Widget> taxRows = [];
-    final modeTag = poTaxMode == 'inclusive' ? ' incl.' : '';
-    final double totalSlabTax = slabMap.values.fold(0.0, (s, v) => s + v);
-    final double effTax = totalSlabTax > 0.009 ? totalSlabTax : taxAmount;
+    final isPoIncl = poTaxMode == 'inclusive';
+    final modeTag = isPoIncl ? ' incl.' : '';
+    final valPrefix = isPoIncl ? '' : '+ ';
+    final double effTax = isCancelled ? 0.0 : (slabMap.values.fold(0.0, (s, v) => s + v) > 0.009 ? slabMap.values.fold(0.0, (s, v) => s + v) : taxAmount);
 
-    if (effTax > 0.009) {
-      if (effectiveTaxType == 'gst' && countryCode == 'IN') {
-        final isInterState = bizTaxRegNo.length >= 2 && supplierTaxRegNo.length >= 2 &&
-            bizTaxRegNo.substring(0, 2) != supplierTaxRegNo.substring(0, 2);
-        if (isInterState) {
-          taxRows.add(finRow('IGST$modeTag:', '+ ${formatMoney(effTax)}'));
-        } else {
-          final halfTax = effTax / 2;
-          taxRows.add(finRow('CGST$modeTag:', '+ ${formatMoney(halfTax)}'));
-          taxRows.add(finRow('SGST$modeTag:', '+ ${formatMoney(halfTax)}'));
+    if (!isCancelled && effTax > 0.009) {
+      final isInterState = bizTaxRegNo.length >= 2 && supplierTaxRegNo.length >= 2 &&
+          bizTaxRegNo.substring(0, 2) != supplierTaxRegNo.substring(0, 2);
+      final sortedRates = slabMap.keys.toList()..sort();
+      if (sortedRates.isNotEmpty) {
+        for (final rate in sortedRates) {
+          final slTax = _r2(slabMap[rate] ?? 0.0);
+          if (slTax <= 0.004) continue;
+          final pctStr = _fmtPct(rate);
+          if (effectiveTaxType == 'gst' && countryCode == 'IN') {
+            if (isInterState) {
+              taxRows.add(finRow('IGST $pctStr$modeTag:', '$valPrefix${formatMoney(slTax)}'));
+            } else {
+              final halfRateStr = _fmtPct(rate / 2.0);
+              final halfTax = _r2(slTax / 2.0);
+              final otherHalfTax = _r2(slTax - halfTax);
+              taxRows.add(finRow('CGST $halfRateStr$modeTag:', '$valPrefix${formatMoney(halfTax)}'));
+              taxRows.add(finRow('SGST $halfRateStr$modeTag:', '$valPrefix${formatMoney(otherHalfTax)}'));
+            }
+          } else {
+            taxRows.add(finRow('${DatabaseHelper.taxLabel(effectiveTaxType)} $pctStr$modeTag:', '$valPrefix${formatMoney(slTax)}'));
+          }
         }
       } else {
-        taxRows.add(finRow('${DatabaseHelper.taxLabel(effectiveTaxType)}$modeTag:', '+ ${formatMoney(effTax)}'));
+        taxRows.add(finRow('${DatabaseHelper.taxLabel(effectiveTaxType)}$modeTag:', '$valPrefix${formatMoney(_r2(effTax))}'));
       }
     }
 
@@ -1259,13 +1318,11 @@ class PdfService {
             : (balance <= 0.001 ? '*** SETTLED ***' : '*** PENDING ***'));
     final notes = (po['notes'] as String? ?? '').trim();
 
-    final noteAllocs = await DatabaseHelper.getNoteAllocationsForTargetDoc('purchase_order', poId);
-
     final totalsList = <pw.Widget>[
       finRow(isVendorRental ? 'Hire Subtotal:' : 'Taxable Subtotal:', formatMoney(subtotal)),
       if (penalty > 0) finRow('Penalty:', '+ ${formatMoney(penalty)}'),
-      if (discount > 0) finRow('Discount:', '- ${formatMoney(discount)}'),
       ...taxRows,
+      if (discount > 0) finRow('Discount:', '- ${formatMoney(discount)}'),
       pw.Divider(height: 6, thickness: 0.5, borderStyle: is57mm ? pw.BorderStyle.dashed : pw.BorderStyle.solid),
       finRow('GRAND TOTAL:', formatMoney(grandTotal), bold: true),
       if (roundOff < -0.005) finRow('Underpayment Adj.:', '- ${formatMoney(-roundOff)}'),
@@ -1440,12 +1497,14 @@ class PdfService {
     if (note == null) throw Exception('Credit/Debit Note not found.');
 
     final biz = await DatabaseHelper.getBusinessInfo();
-    final Map<String, dynamic> tax = {
-      'taxType': biz['taxType'] ?? 'none',
-      'taxRate': biz['taxRate'] ?? 0.0,
-      'taxMode': biz['taxMode'] ?? 'exclusive',
-      'taxRegNo': biz['taxRegNo'] ?? '',
-    };
+    final countryCode = (biz['countryCode'] as String? ?? appSettingsNotifier.activeCountryCode).trim();
+    final Map<String, dynamic> tax = DatabaseHelper.buildTaxSettings(
+      (biz['taxType'] as String? ?? 'none'),
+      (biz['taxMode'] as String? ?? 'exclusive'),
+      (note['taxRate'] as num?)?.toDouble() ?? 0.0,
+      (biz['taxRegNo'] as String? ?? ''),
+      countryCode: countryCode,
+    );
     final bool is57mm = pageSize == '57mm';
     final bool isAP = note['side'] == 'AP';
     final bool affectsTax = (note['affectsTax'] as int? ?? 1) == 1;
@@ -1456,7 +1515,7 @@ class PdfService {
 
     final String noteNo = (note['noteNumber'] as String? ?? '').trim();
     final String titleLabel = isPending
-        ? (isAP ? 'DEDUCTION CLAIM (PENDING)' : 'DEDUCTION CLAIM (PENDING)')
+        ? 'DEDUCTION CLAIM (PENDING)'
         : (isAP ? 'DEBIT NOTE' : 'CREDIT NOTE');
     final String partyLabel = isAP ? 'VENDOR' : 'BILL TO';
     final String partyName = (note['partyName'] as String? ?? '').trim();
@@ -1508,7 +1567,6 @@ class PdfService {
         : (isRejected ? '*** REJECTED ***' : (isPending ? '*** PENDING REVIEW ***' : (available > 0.01 ? '*** OPEN CREDIT ***' : '*** FULLY APPLIED ***')));
 
     final effectiveBizRegNo = (biz['taxRegNo'] as String? ?? '').trim();
-    final countryCode = (biz['countryCode'] as String? ?? appSettingsNotifier.activeCountryCode).trim();
     final effectiveTaxType = ((tax['type'] as String?) ?? 'none').trim().toLowerCase();
     final bool isGst = effectiveTaxType == 'gst';
     final taxRows = <pw.Widget>[];
@@ -1522,19 +1580,21 @@ class PdfService {
           }
         }
         if (isInterState) {
-          taxRows.add(finRow('IGST (${taxRate.toStringAsFixed(taxRate == taxRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(taxAmount)}'));
+          taxRows.add(finRow('IGST (${_fmtPct(taxRate)}):', '+ ${formatMoney(_r2(taxAmount))}'));
         } else {
-          final halfRate = taxRate / 2;
-          final halfTax = taxAmount / 2;
-          taxRows.add(finRow('CGST (${halfRate.toStringAsFixed(halfRate == halfRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(halfTax)}'));
-          taxRows.add(finRow('SGST (${halfRate.toStringAsFixed(halfRate == halfRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(halfTax)}'));
+          final halfRateStr = _fmtPct(taxRate / 2.0);
+          final halfTax = _r2(taxAmount / 2.0);
+          final otherHalfTax = _r2(taxAmount - halfTax);
+          taxRows.add(finRow('CGST ($halfRateStr):', '+ ${formatMoney(halfTax)}'));
+          taxRows.add(finRow('SGST ($halfRateStr):', '+ ${formatMoney(otherHalfTax)}'));
         }
       } else {
         final lbl = effectiveTaxType == 'none' ? 'Tax' : DatabaseHelper.taxLabel(effectiveTaxType);
-        taxRows.add(finRow('$lbl Adjustment (${taxRate.toStringAsFixed(taxRate == taxRate.roundToDouble() ? 0 : 1)}%):', '+ ${formatMoney(taxAmount)}'));
+        taxRows.add(finRow('$lbl Adjustment (${_fmtPct(taxRate)}):', '+ ${formatMoney(_r2(taxAmount))}'));
       }
     }
 
+    final noteTaxLabel = effectiveTaxType == 'none' ? 'Tax' : DatabaseHelper.taxLabel(effectiveTaxType);
     final List<pw.Widget> totalsList = [
       finRow('Taxable / Base Amount', formatMoney(subtotal)),
       ...taxRows,
@@ -1542,12 +1602,12 @@ class PdfService {
         pw.Padding(
           padding: const pw.EdgeInsets.symmetric(vertical: 2),
           child: pw.Text(
-            'Non-Tax Deduction — No GST/Tax Adjustment',
+            'Non-Tax Deduction — No $noteTaxLabel Adjustment',
             style: ts(d: -1.5, italic: true, color: PdfColors.grey700),
           ),
         ),
       pw.Divider(thickness: 0.6, color: PdfColors.grey600),
-      finRow('Total Note Amount', '- ${formatMoney(grandTotal)}', bold: true),
+      finRow('Total Note Amount', formatMoney(grandTotal.abs() <= 0.005 ? 0.0 : -grandTotal), bold: true),
       if (!isPending && !isVoid && !isRejected) ...[
         if (allocated > 0.009) finRow('Applied to Invoice/Bill', formatMoney(allocated)),
         if (refunded > 0.009) finRow('Refunded (Cash/Bank)', formatMoney(refunded)),
@@ -1562,25 +1622,25 @@ class PdfService {
           'No: ${noteNo.isNotEmpty ? noteNo : "PENDING"}',
           'Date: $issueDate',
           'Against ${isAP ? "Bill/PO" : "Invoice"}: $srcLabel ($srcDate)',
-          if (extRef.isNotEmpty) 'External Ref / DN #: $extRef',
+          if (extRef.isNotEmpty) 'External Ref / ${isAP ? "Vendor CN" : "Customer DN"} #: $extRef',
         ],
         partyLabel: partyLabel,
         partyName: partyName.isEmpty ? (isAP ? 'Supplier' : 'Customer') : partyName,
         partyTaxLabel: (affectsTax && partyTaxRegNo.isNotEmpty)
             ? DatabaseHelper.taxRegLabel(effectiveTaxType, countryCode: countryCode)
             : '',
-        partyTaxRegNo: partyTaxRegNo,
+        partyTaxRegNo: affectsTax ? partyTaxRegNo : '',
         partyPhone: partyPhone,
         partyEmail: partyEmail,
         partyAddress: partyAddress,
       ),
       pw.SizedBox(height: is57mm ? 4 : 10),
-      pw.Builder(
-        builder: (_) {
+      ...(() {
           final items = (note['items'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
           if (!is57mm) {
             if (items.isNotEmpty) {
-              return pw.Table(
+              return <pw.Widget>[
+                pw.Table(
                 border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
                 columnWidths: const {
                   0: pw.FlexColumnWidth(3.6),
@@ -1591,6 +1651,7 @@ class PdfService {
                 },
                 children: [
                   pw.TableRow(
+                    repeat: true,
                     decoration: const pw.BoxDecoration(color: PdfColors.grey200),
                     children: [
                       pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(countryCode == 'IN' ? 'Item / HSN' : 'Item / Tax Code', style: ts(d: -0.5, bold: true))),
@@ -1626,9 +1687,11 @@ class PdfService {
                       ],
                     ),
                 ],
-              );
+              ),
+              ];
             }
-            return pw.Table(
+            return <pw.Widget>[
+              pw.Table(
               border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
               columnWidths: const {
                 0: pw.FlexColumnWidth(4),
@@ -1638,6 +1701,7 @@ class PdfService {
               },
               children: [
                 pw.TableRow(
+                  repeat: true,
                   decoration: const pw.BoxDecoration(color: PdfColors.grey200),
                   children: [
                     pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text('Description', style: ts(d: -0.5, bold: true))),
@@ -1661,7 +1725,8 @@ class PdfService {
                   ],
                 ),
               ],
-            );
+            ),
+            ];
           } else {
             final customLineItems57mm = <pw.Widget>[];
             if (items.isNotEmpty) {
@@ -1678,7 +1743,7 @@ class PdfService {
                 final itemTitle = '$name${taxCode.isNotEmpty ? " ($taxCode)" : ""}';
 
                 customLineItems57mm.add(build57mmItemBlock(
-                  title: (affectsTax && itTaxRate > 0) ? '$itemTitle  |  Tax: ${itTaxRate.toStringAsFixed(itTaxRate == itTaxRate.roundToDouble() ? 0 : 1)}%' : itemTitle,
+                  title: (affectsTax && itTaxRate > 0) ? '$itemTitle  |  Tax: ${_fmtPct(itTaxRate)}' : itemTitle,
                   headers: const ['Qty', 'Price', 'Amount'],
                   values: [qtyStr, formatMoney(unitRate), formatMoney(lineBaseTotal)],
                   alignments: const {
@@ -1702,16 +1767,12 @@ class PdfService {
               );
             }
 
-            return pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-              children: [
-                ...customLineItems57mm,
-                pw.Divider(borderStyle: pw.BorderStyle.dashed, color: PdfColors.black),
-              ],
-            );
+            return <pw.Widget>[
+              ...customLineItems57mm,
+              pw.Divider(borderStyle: pw.BorderStyle.dashed, color: PdfColors.black),
+            ];
           }
-        },
-      ),
+      })(),
       pw.SizedBox(height: is57mm ? 4 : 12),
       pw.Column(
         mainAxisSize: pw.MainAxisSize.min,
@@ -1720,7 +1781,7 @@ class PdfService {
           if (is57mm) ...[
             ...totalsList,
             pw.Divider(thickness: 0.8, color: PdfColors.black),
-            finRow(isAP ? 'AVAILABLE DEBIT' : 'AVAILABLE CREDIT', '- ${formatMoney(available)}', bold: true),
+            finRow(isAP ? 'AVAILABLE DEBIT' : 'AVAILABLE CREDIT', formatMoney(available.abs() <= 0.005 ? 0.0 : -available), bold: true),
             pw.SizedBox(height: 4),
             pw.Center(child: pw.Text(statusBanner, style: ts(d: -0.5, bold: true))),
             if (notes.isNotEmpty) ...[pw.SizedBox(height: 3), pw.Text('Note: $notes', style: ts(d: -1.0, italic: true))],
@@ -1756,7 +1817,7 @@ class PdfService {
                       ...totalsList,
                       (theme['balanceBoxA4'] as pw.Widget Function(String, String))(
                         isAP ? 'AVAILABLE DEBIT' : 'AVAILABLE CREDIT',
-                        '- ${formatMoney(available)}',
+                        formatMoney(available.abs() <= 0.005 ? 0.0 : -available),
                       ),
                       if (appSettingsNotifier.showInvoiceSignatures) ...[
                         pw.SizedBox(height: 22),
@@ -1771,6 +1832,266 @@ class PdfService {
         ],
       ),
     ]);
+    return doc.save();
+  }
+
+  /// Universal CPA-compliant A4 tabular report PDF generator for the Export
+  /// Center (A/R, A/P, Cash/Settlements, Tax Filing, P&L, Aging, Inventory,
+  /// Expense/Revenue, and Losses/Bad Debt).
+  static Future<Uint8List> generateReportPdf({
+    required String title,
+    required String subtitle,
+    required Map<String, dynamic> biz,
+    required List<({String label, String value, bool bold})> summaryMetrics,
+    required List<({
+      String heading,
+      List<String> headers,
+      List<List<String>> rows,
+      List<bool> rightAlign,
+      List<String>? totalsRow,
+      List<double> columnWidths,
+    })> tables,
+    List<String> notes = const [],
+    bool landscape = false,
+  }) async {
+    final fonts = await _loadPdfFonts();
+    final logoBytes = await DatabaseHelper.getVerifiedBusinessLogoBytes();
+    final bizName = (biz['name'] as String? ?? '').trim();
+    final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
+    final taxType = (biz['taxType'] as String? ?? 'none').trim();
+    final taxRegNo = (biz['taxRegNo'] as String? ?? '').trim();
+    final generatedAt = '${DatabaseHelper.formatDateFromDt(DateTime.now())} ${formatTimeByPreference(DateTime.now())}';
+    // Replace narrow/non-breaking spaces (e.g., intl fr_FR U+202F) that bundled PDF fonts lack.
+    String safe(String s) => s.replaceAll('\u202F', ' ').replaceAll('\u00A0', ' ');
+
+    pw.TextStyle ts({double size = 8.5, bool bold = false, bool italic = false, PdfColor color = PdfColors.black}) =>
+        pw.TextStyle(
+          fontSize: size,
+          font: bold ? fonts['bold'] : italic ? fonts['italic'] : fonts['regular'],
+          color: color,
+        );
+
+    final pageFormat = landscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4;
+    final doc = pw.Document();
+
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: pageFormat,
+        margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 30),
+        header: (ctx) => pw.Container(
+          margin: const pw.EdgeInsets.only(bottom: 10),
+          padding: const pw.EdgeInsets.only(bottom: 6),
+          decoration: const pw.BoxDecoration(
+            border: pw.Border(bottom: pw.BorderSide(color: PdfColors.grey400, width: 0.7)),
+          ),
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              if (logoBytes != null) ...[
+                pw.Image(pw.MemoryImage(logoBytes), width: 32, height: 32, fit: pw.BoxFit.contain),
+                pw.SizedBox(width: 8),
+              ],
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(safe(title), style: ts(size: 13, bold: true)),
+                        pw.SizedBox(height: 2),
+                        pw.Text(
+                          safe([
+                            if (bizName.isNotEmpty) bizName,
+                            if (taxRegNo.isNotEmpty && taxType.toLowerCase() != 'none')
+                              '${DatabaseHelper.taxRegLabel(taxType, countryCode: countryCode)}: $taxRegNo',
+                            subtitle,
+                          ].join('  •  ')),
+                          style: ts(size: 7.5, color: PdfColors.grey700),
+                        ),
+                      ],
+                ),
+              ),
+              pw.Text(safe(generatedAt), style: ts(size: 7, color: PdfColors.grey600)),
+            ],
+          ),
+        ),
+        footer: (ctx) => pw.Container(
+          margin: const pw.EdgeInsets.only(top: 8),
+          padding: const pw.EdgeInsets.only(top: 4),
+          decoration: const pw.BoxDecoration(
+            border: pw.Border(top: pw.BorderSide(color: PdfColors.grey300, width: 0.5)),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('Rental ERP  •  Generated Report', style: ts(size: 7, color: PdfColors.grey600)),
+              pw.Text('Page ${ctx.pageNumber} of ${ctx.pagesCount}', style: ts(size: 7, color: PdfColors.grey600)),
+            ],
+          ),
+        ),
+        build: (ctx) {
+          final widgets = <pw.Widget>[];
+
+          if (summaryMetrics.isNotEmpty) {
+            widgets.add(
+              pw.Container(
+                padding: const pw.EdgeInsets.all(8),
+                margin: const pw.EdgeInsets.only(bottom: 12),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.grey100,
+                  border: pw.Border.all(color: PdfColors.grey300, width: 0.6),
+                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+                ),
+                child: pw.Wrap(
+                  spacing: 18,
+                  runSpacing: 6,
+                  children: summaryMetrics
+                      .map((m) => pw.SizedBox(
+                            width: landscape ? 170 : 120,
+                            child: pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                pw.Text(safe(m.label), style: ts(size: 7, color: PdfColors.grey700)),
+                                pw.SizedBox(height: 1),
+                                pw.Text(safe(m.value), style: ts(size: 9.5, bold: m.bold)),
+                              ],
+                            ),
+                          ))
+                      .toList(),
+                ),
+              ),
+            );
+          }
+
+          for (final table in tables) {
+            if (table.heading.isNotEmpty) {
+              widgets.add(
+                pw.Padding(
+                  padding: const pw.EdgeInsets.only(top: 6, bottom: 4),
+                  child: pw.Text(table.heading, style: ts(size: 10, bold: true)),
+                ),
+              );
+            }
+            if (table.rows.isEmpty) {
+              widgets.add(
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 8),
+                  child: pw.Text('No records for the selected period.', style: ts(size: 8, italic: true, color: PdfColors.grey600)),
+                ),
+              );
+              continue;
+            }
+
+            final colCount = table.headers.length;
+            final flexWidths = table.columnWidths.isNotEmpty
+                ? {
+                    for (var c = 0; c < colCount; c++)
+                      c: pw.FlexColumnWidth(
+                        c < table.columnWidths.length && table.columnWidths[c] > 0
+                            ? table.columnWidths[c]
+                            : 12.0,
+                      ),
+                  }
+                : null;
+            pw.Alignment alignAt(int i) => (i < table.rightAlign.length && table.rightAlign[i])
+                ? pw.Alignment.centerRight
+                : pw.Alignment.centerLeft;
+
+            final allRows = <pw.TableRow>[
+              pw.TableRow(
+                repeat: true,
+                decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                children: [
+                  for (var c = 0; c < colCount; c++)
+                    pw.Container(
+                      padding: const pw.EdgeInsets.symmetric(horizontal: 3.5, vertical: 4),
+                      alignment: alignAt(c),
+                      child: pw.Text(safe(table.headers[c]), style: ts(size: 7.2, bold: true)),
+                    ),
+                ],
+              ),
+              for (var r = 0; r < table.rows.length; r++)
+                pw.TableRow(
+                  decoration: r.isOdd ? const pw.BoxDecoration(color: PdfColors.grey50) : null,
+                  children: [
+                    for (var c = 0; c < colCount; c++)
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(horizontal: 3.5, vertical: 2.2),
+                        alignment: alignAt(c),
+                        child: pw.Text(
+                          safe(c < table.rows[r].length ? table.rows[r][c] : ''),
+                          style: ts(size: 7.0),
+                        ),
+                      ),
+                  ],
+                ),
+              if (table.totalsRow != null)
+                pw.TableRow(
+                  decoration: const pw.BoxDecoration(
+                    color: PdfColors.grey200,
+                    border: pw.Border(
+                      top: pw.BorderSide(color: PdfColors.grey600, width: 0.7),
+                      bottom: pw.BorderSide(color: PdfColors.grey600, width: 0.7),
+                    ),
+                  ),
+                  children: [
+                    for (var c = 0; c < colCount; c++)
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(horizontal: 3.5, vertical: 4),
+                        alignment: alignAt(c),
+                        child: pw.Text(
+                          safe(c < table.totalsRow!.length ? table.totalsRow![c] : ''),
+                          style: ts(size: 7.2, bold: true),
+                        ),
+                      ),
+                  ],
+                ),
+            ];
+
+            widgets.add(
+              pw.Table(
+                columnWidths: flexWidths,
+                border: pw.TableBorder.symmetric(
+                  inside: const pw.BorderSide(color: PdfColors.grey300, width: 0.3),
+                  outside: const pw.BorderSide(color: PdfColors.grey400, width: 0.5),
+                ),
+                children: allRows,
+              ),
+            );
+            widgets.add(pw.SizedBox(height: 7));
+          }
+
+          if (notes.isNotEmpty) {
+            widgets.add(pw.SizedBox(height: 4));
+            widgets.add(
+              pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.all(6),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: PdfColors.grey300, width: 0.5),
+                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(3)),
+                ),
+                child: pw.RichText(
+                  text: pw.TextSpan(
+                    children: [
+                      pw.TextSpan(
+                        text: 'Compliance & Audit Notes\n',
+                        style: ts(size: 7.5, bold: true, color: PdfColors.grey800),
+                      ),
+                      pw.TextSpan(
+                        text: notes.map((n) => safe('• $n')).join('\n'),
+                        style: ts(size: 7, italic: true, color: PdfColors.grey700),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return widgets;
+        },
+      ),
+    );
+
     return doc.save();
   }
 }

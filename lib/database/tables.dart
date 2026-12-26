@@ -123,6 +123,8 @@ class Customers extends Table {
       text().named('partyType').nullable().withDefault(const Constant('Customer'))();
   TextColumn get taxRegNo =>
       text().named('taxRegNo').nullable().withDefault(const Constant(''))();
+  TextColumn get stateCode =>
+      text().named('stateCode').nullable().withDefault(const Constant(''))();
   TextColumn get bankName =>
       text().named('bankName').nullable().withDefault(const Constant(''))();
   TextColumn get bankAccountName =>
@@ -251,6 +253,8 @@ class BusinessInfos extends Table {
       text().named('taxMode').nullable().withDefault(const Constant('exclusive'))();
   TextColumn get taxRegNo =>
       text().named('taxRegNo').nullable().withDefault(const Constant(''))();
+  TextColumn get stateCode =>
+      text().named('stateCode').nullable().withDefault(const Constant(''))();
   IntColumn get fyStartMonth =>
       integer().named('fyStartMonth').nullable().withDefault(const Constant(4))();
   TextColumn get logoPath =>
@@ -314,6 +318,8 @@ class Expenses extends Table {
       text().named('toAccountType').nullable().withDefault(const Constant(''))();
   IntColumn get isReimbursement =>
       integer().named('isReimbursement').nullable().withDefault(const Constant(0))();
+  TextColumn get voucherNo =>
+      text().named('voucherNo').nullable().withDefault(const Constant(''))();
 }
 
 /// Legacy suppliers table (kept for migration compatibility).

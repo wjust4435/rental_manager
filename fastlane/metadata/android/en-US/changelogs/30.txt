@@ -1,0 +1,5 @@
+• Excel & PDF Reports center + scoped export buttons on every screen
+• Region-aware Tax Filing (IN GSTR-1/3B, UK MTD, AU BAS, CA CRA, US) with State/Place of Supply (DB v57)
+• Encrypted Local & Google Drive Auto-Backup (AES-256-GCM) with folder picker & retention
+• Unified vouchers: CPAY/CREF, SPAY/SREF & EXP/REV/TRF (DB v58)
+• Orders/Invoices tabs rename, clearer Type/Status, About dialog & Privacy Policy update

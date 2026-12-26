@@ -9,8 +9,8 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `3.3.0`
-- **Database Schema:** `v56`
+- **App Version:** `3.4.0`
+- **Database Schema:** `v58`
 - **Languages:** English, Español, Français, Português, Deutsch, Bahasa Indonesia *(auto-follows Android device language)*
 - **Platform:** Android (Flutter)
 - **Showcase & Interactive App Demo:** [rental-manager-ab0a02.gitlab.io](https://rental-manager-ab0a02.gitlab.io/) *(Mirror: [GitHub Pages](https://wjust4435.github.io/rental_manager/))*
@@ -102,8 +102,11 @@ Open rental alerts, due-date-aware pending payment reminders, daily summary dige
 **Regional:** App Language (`System Default`, `English`, `Español`, `Français`, `Português`, `Deutsch`, `Bahasa Indonesia`), number grouping format (Match Business Region / Indian / International / European), date format, time format (12h/24h).  
 **About:** In-app SHA-256 verified APK updater with Markdown release notes (GitHub/GitLab builds; store-managed on Google Play & F-Droid builds), Privacy & Terms.
 
-### 💾 Backup & Restore & Media Integrity
-Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 verified attachments across orders, POs, parties, expenses, and payment proofs), immediate in-app workspace refresh on restore, legacy `.db` restore support, and attachment integrity diagnostics.
+### 💾 Backup & Restore, Encryption & Cloud Backup
+- **Local Backups:** Manual or scheduled (Daily / Weekly / Monthly) rolling `.zip` snapshots saved to the internal folder or a custom visible Android folder (SAF), containing the SQLite database, business logo, and SHA-256 verified attachments.
+- **Optional AES-256-GCM Encryption:** Protect local and cloud backups with a password (`RMENC2`, 600,000 PBKDF2-HMAC-SHA256 iterations, `.zip.enc`) computed in a background isolate.
+- **Optional Google Drive Backup:** Opt-in upload/restore inside a visible **`Rental Manager Backups/`** folder using the minimal `drive.file` scope (hidden on F-Droid builds), with cross-device overwrite warnings and automatic retention pruning.
+- **Safe Restore:** Verifies SQLite integrity before swapping, creates a pre-restore safety snapshot, rolls back automatically on failure, and refreshes the workspace immediately. Legacy `.db` restore is also supported.
 
 ---
 
@@ -113,9 +116,10 @@ Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 
 |-------------------|--------------------------------|
 | Framework         | Flutter (Dart)                 |
 | Database          | SQLite (`drift`, `sqlite3`)    |
-| PDF Generation    | `pdf`, `printing`              |
+| PDF & Excel       | `pdf`, `printing`, custom OOXML `.xlsx` writer |
 | File Operations   | `file_picker`, `path_provider` |
-| Backup & Integrity| `archive`, `crypto`, `image`   |
+| Backup & Integrity| `archive`, `crypto`, `cryptography`, `image` |
+| Cloud & Scheduling| `google_sign_in`, `http`, `workmanager` *(Drive opt-in; hidden on F-Droid)* |
 | Sharing           | `share_plus`                   |
 | Notifications     | `flutter_local_notifications`  |
 | Charts            | `fl_chart`                     |
@@ -127,9 +131,11 @@ Self-contained `.zip` backup/restore (SQLite database + business logo + SHA-256 
 
 ## Offline & Privacy
 
-- **Offline-First:** All business data is stored locally in SQLite on device (`INTERNET` permission is used solely when you manually tap *Check for Updates* to query public GitHub/GitLab release APIs; no business data is ever transmitted)
-- **No Telemetry:** No external analytics, cloud sync, or background uploads
-- **User Control:** Manual backup/restore and full local data control — see [PRIVACY.md](PRIVACY.md) for Privacy Policy & Terms
+- **Offline-First:** All business data is stored locally in SQLite on your device. No internet connection is required for daily operations.
+- **Limited Network Use:** `INTERNET` permission is used only for:
+  - **Optional Google Drive Backup** (strictly opt-in via the minimal `drive.file` scope, saving only inside `Rental Manager Backups/` in your own Google Drive; hidden on F-Droid builds)
+  - **Manual Update Checks** on GitHub/GitLab builds (read-only HTTPS requests to public release APIs; omitted on Google Play and F-Droid builds)
+- **No Developer Servers, Ads, or Telemetry:** Zero developer cloud backend, ads, or analytics — see [PRIVACY.md](PRIVACY.md) for the full Privacy Policy (including Google API Limited Use disclosure) & Terms & Conditions.
 
 ---
 

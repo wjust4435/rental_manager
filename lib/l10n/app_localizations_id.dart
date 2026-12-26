@@ -21,10 +21,10 @@ class AppLocalizationsId extends AppLocalizations {
   String get tabInventory => 'Inventaris';
 
   @override
-  String get tabRentals => 'Sewa';
+  String get tabRentals => 'Pesanan';
 
   @override
-  String get tabHistory => 'Riwayat';
+  String get tabHistory => 'Faktur';
 
   @override
   String get drawerManagement => 'MANAJEMEN';

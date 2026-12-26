@@ -37,6 +37,34 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     return '$docType-$fyPrefix-$nextVal';
   }
 
+  /// Generates the next sequential voucher ID for [docType] using [dateIso]'s fiscal year.
+  Future<String> generateVoucherId(String docType, String dateIso) async {
+    final biz = await (select(businessInfos)..where((b) => b.id.equals(1)))
+        .getSingleOrNull();
+    final fyStartMonth = biz?.fyStartMonth ?? 4;
+    final dt = dbSafeParseDate(dateIso) ?? DateTime.now();
+    final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
+    return generateNextSequence(docType, fyPrefix);
+  }
+
+  /// Generates the next sequential payment/refund voucher ID:
+  /// - A/R (Customer): `CPAY` (payment received) / `CREF` (refund given)
+  /// - A/P (Supplier): `SPAY` (payment given) / `SREF` (refund received)
+  /// Reuses [customBatchId] if given.
+  Future<String> generatePaymentVoucherId({
+    required bool isVendor,
+    required String paidAt,
+    bool isRefund = false,
+    String customBatchId = '',
+  }) async {
+    final trimmed = customBatchId.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    final prefix = isVendor
+        ? (isRefund ? 'SREF' : 'SPAY')
+        : (isRefund ? 'CREF' : 'CPAY');
+    return generateVoucherId(prefix, paidAt);
+  }
+
   Future<String> peekNextSequence(String docType, DateTime date) async {
     final biz = await (select(businessInfos)..where((b) => b.id.equals(1)))
         .getSingleOrNull();
@@ -372,6 +400,11 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       }
 
       if (initialAdvance.abs() > 0.0001) {
+        final voucherId = await generatePaymentVoucherId(
+          isVendor: false,
+          paidAt: initialPaidAt,
+          isRefund: initialAdvance < -0.0001,
+        );
         await into(paymentLogs).insert(
           PaymentLogsCompanion.insert(
             orderId: Value(orderId),
@@ -379,6 +412,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
             amount: initialAdvance,
             method: Value(initialMethod),
             paidAt: Value(initialPaidAt),
+            batchId: Value(voucherId),
           ),
         );
       }
@@ -472,7 +506,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       }
 
       final effectiveFallbackId = fallbackId ?? (groupItems.first['id'] as int);
-      final logs = orderId != null
+      final allLogs = orderId != null
           ? await (select(paymentLogs)
                 ..where((p) => p.orderId.equals(orderId))
                 ..orderBy([(p) => OrderingTerm.asc(p.id)]))
@@ -481,6 +515,24 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
                 ..where((p) => p.fallbackRentalId.equals(effectiveFallbackId))
                 ..orderBy([(p) => OrderingTerm.asc(p.id)]))
               .get();
+
+      // Exclude non-cash CN/DN offset rows and CN cash-refund rows so editing an order
+      // never inflates cash payments or overwrites/deletes CN/DN audit logs.
+      final issuedCnNos = orderId != null
+          ? (await (attachedDatabase.select(attachedDatabase.creditDebitNotes)
+                  ..where((n) => n.side.equals('AR') & n.sourceDocId.equals(orderId)))
+                .get())
+              .map((n) => (n.noteNumber ?? '').trim())
+              .where((s) => s.isNotEmpty)
+              .toSet()
+          : const <String>{};
+      final logs = allLogs.where((l) {
+        final m = (l.method ?? '').trim();
+        if (m == 'Credit Note' || m == 'Debit Note') return false;
+        final ref = (l.referenceNo ?? '').trim();
+        if (l.amount < -0.009 && ref.isNotEmpty && issuedCnNos.contains(ref)) return false;
+        return true;
+      }).toList();
 
       final laterSum = logs.length > 1
           ? logs.skip(1).fold<double>(0.0, (s, l) => s + l.amount)
@@ -512,6 +564,11 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
           );
         }
       } else if (advanceDeposit.abs() > 0.0001) {
+        final voucherId = await generatePaymentVoucherId(
+          isVendor: false,
+          paidAt: checkoutDate,
+          isRefund: advanceDeposit < -0.0001,
+        );
         await into(paymentLogs).insert(
           PaymentLogsCompanion.insert(
             orderId: Value(orderId),
@@ -519,6 +576,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
             amount: advanceDeposit,
             method: Value(paymentMethod),
             paidAt: Value(checkoutDate),
+            batchId: Value(voucherId),
           ),
         );
       }
@@ -582,8 +640,13 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     return attachedDatabase.transaction(() async {
       for (final r in itemsList) {
         final rentalId = r['id'] as int;
-        final itemId = r['itemId'] as int;
-        final qty = r['qty'] as int;
+        final freshRental = await (select(rentals)..where((t) => t.id.equals(rentalId)))
+            .getSingleOrNull();
+        if (freshRental == null || (freshRental.returned ?? 0) == 1 || (freshRental.isCancelled ?? 0) == 1) {
+          continue; // Idempotency guard: never double-return or double-decrement stock
+        }
+        final itemId = freshRental.itemId ?? (r['itemId'] as int);
+        final qty = freshRental.qty ?? (r['qty'] as int);
 
         final rInfo = await customSelect(
           "SELECT COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental') as orderType "
@@ -670,9 +733,17 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
         if (totalReturnQty <= 0 && deduction <= 0) continue;
 
         final rentalId = rental['id'] as int;
+        final freshRental = await (select(rentals)..where((t) => t.id.equals(rentalId)))
+            .getSingleOrNull();
+        if (freshRental == null || (freshRental.returned ?? 0) == 1 || (freshRental.isCancelled ?? 0) == 1) {
+          continue; // Idempotency guard
+        }
+        final currentQty = freshRental.qty ?? (rental['qty'] as int);
+        if (totalReturnQty > currentQty) {
+          throw Exception('Return quantity ($totalReturnQty) exceeds active quantity ($currentQty).');
+        }
         firstTouchedRentalId ??= rentalId;
-        final itemId = rental['itemId'] as int;
-        final currentQty = rental['qty'] as int;
+        final itemId = freshRental.itemId ?? (rental['itemId'] as int);
 
         final rInfo = await customSelect(
           "SELECT COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental') as orderType "
@@ -918,7 +989,21 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       }
 
       for (final oid in touchedOrders) {
+        final activeIssuedNotes = await (attachedDatabase.select(attachedDatabase.creditDebitNotes)
+              ..where((n) =>
+                  n.side.equals('AR') &
+                  n.sourceDocId.equals(oid) &
+                  n.status.equals('issued')))
+            .get();
+        if (activeIssuedNotes.isNotEmpty) {
+          throw Exception(
+            'Cannot cancel order: void issued Credit Note(s) (${activeIssuedNotes.map((n) => n.noteNumber).join(', ')}) first to avoid double-reversing tax and revenue.',
+          );
+        }
         await (attachedDatabase.delete(attachedDatabase.noteAllocations)..where((a) => a.targetDocType.equals('order') & a.targetDocId.equals(oid))).go();
+        await (attachedDatabase.delete(attachedDatabase.paymentLogs)
+              ..where((p) => p.orderId.equals(oid) & p.method.equals('Credit Note')))
+            .go();
         final rows = await (select(rentals)..where((r) => r.orderId.equals(oid))).get();
         final totalAdv = rows.fold<double>(0.0, (s, r) => s + (r.advanceDeposit ?? 0.0));
         await (update(rentals)..where((r) => r.orderId.equals(oid))).write(

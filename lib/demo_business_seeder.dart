@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
 import 'database/app_database.dart';
 import 'database/daos/finance_dao.dart';
+import 'database/db_utils.dart';
 
 /// Isolated, dynamic relative-date seeder for the built-in DEMO BUSINESS sandbox.
 /// All dates are computed relative to [DateTime.now()] at seed/reset time so
@@ -242,6 +243,7 @@ class DemoBusinessSeeder {
         (13, 'S0005', 'Summit Demo Hardware', '5550100013', '', 'orders@summit-demo.example.com', 'Lane 13, Sample Trade Market, Demo City', 'New supplier (0 POs yet)', dateOnlyAt(-7), 0, 'Supplier', '07DEMO0013A1Z3', 30, '', '', '', '', '', '', '', ''),
       ];
       for (final p in parties) {
+        final demoState = p.$1 == 5 ? '06' : (p.$1 == 4 || p.$1 == 6 ? '07' : '');
         await txn.insertRow('customers', {
           'id': p.$1,
           'customerNumber': p.$2,
@@ -253,6 +255,7 @@ class DemoBusinessSeeder {
           'notes': p.$8,
           'joinedDate': p.$9,
           'isBlacklisted': p.$10,
+          'stateCode': demoState,
           'partyType': p.$11,
           'taxRegNo': p.$12,
           'paymentTermDays': p.$13,
@@ -405,6 +408,25 @@ class DemoBusinessSeeder {
         });
       }
 
+      // Per-FY voucher counters: reserve 1..5 in currFy for explicit CPAY/SPAY batches & CN-DN offsets.
+      final Map<String, int> cpaySeq = {currFy: 5};
+      final Map<String, int> crefSeq = {};
+      final Map<String, int> spaySeq = {currFy: 5};
+      final Map<String, int> srefSeq = {};
+      final Map<String, int> expSeq = {};
+      final Map<String, int> revSeq = {};
+      final Map<String, int> trfSeq = {};
+      String nextVoucherId(Map<String, int> counters, String prefix, String paidAt) {
+        final dt = DateTime.tryParse(paidAt) ?? today;
+        final fy = dbGetFiscalYear(dt, fyStartMonth);
+        final next = (counters[fy] ?? 0) + 1;
+        counters[fy] = next;
+        return '$prefix-$fy-$next';
+      }
+
+      final pendingPayLogs = <Map<String, dynamic>>[];
+      final pendingSPayLogs = <Map<String, dynamic>>[];
+
       Future<void> addPayLog({
         required int orderId,
         required double amount,
@@ -416,7 +438,7 @@ class DemoBusinessSeeder {
         double roundOff = 0.0,
         int isRecovery = 0,
       }) async {
-        await txn.insertRow('payment_logs', {
+        pendingPayLogs.add({
           'id': nextPayLogId++,
           'orderId': orderId,
           'fallbackRentalId': null,
@@ -424,7 +446,7 @@ class DemoBusinessSeeder {
           'method': method,
           'paidAt': paidAt,
           'isCleared': 0,
-          'batchId': batchId,
+          'batchId': batchId.trim(),
           'referenceNo': referenceNo,
           'discount': discount,
           'roundOff': roundOff,
@@ -492,7 +514,7 @@ class DemoBusinessSeeder {
       await addRental(itemId: 5, orderId: 9, customerId: 2, contractor: 'Beta Sample Civil Co.', phone: '5550100002', address: 'Sample East Hub', advanceDeposit: o9Total, qty: 1, checkoutDate: o9Out, rentalRate: 10000.0, returned: 1, returnDate: o9Ret, isSettled: 1, paymentMethod: 'Bank', invoiceNumber: 'INV-$currFy-1', taxRate: 18.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '997212', billingUnit: 'month', notes: 'Monthly proration + site attachment');
       await addRental(itemId: 1, orderId: 9, customerId: 2, contractor: 'Beta Sample Civil Co.', phone: '5550100002', address: 'Sample East Hub', advanceDeposit: 0.0, qty: 10, checkoutDate: o9Out, rentalRate: 10.0, returned: 1, returnDate: o9Ret, isSettled: 1, invoiceNumber: 'INV-$currFy-1', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day');
       await addPayLog(orderId: 9, amount: o9Adv, method: 'UPI', paidAt: o9Out);
-      await addPayLog(orderId: 9, amount: o9BatchPaid, method: 'Bank', paidAt: isoAt(-4), batchId: 'PAY-$currFy-1', referenceNo: 'UTR000001');
+      await addPayLog(orderId: 9, amount: o9BatchPaid, method: 'Bank', paidAt: isoAt(-4), batchId: 'CPAY-$currFy-1', referenceNo: 'UTR000001');
 
       // 10. Tax-Inclusive Settled Invoice via same Bulk Batch
       final o10Out = isoAt(-25);
@@ -504,7 +526,7 @@ class DemoBusinessSeeder {
       await addOrder(orderId: 10, customerId: 2, customerName: 'Beta Sample Civil Co.', createdDate: o10Out, proformaNumber: 'ORD-$currFy-9', invoiceNumber: 'INV-$currFy-2', paymentTermDays: 15, dueDate: dueIsoFromBase(o10Ret, 15), taxMode: 'inclusive');
       await addRental(itemId: 3, orderId: 10, customerId: 2, contractor: 'Beta Sample Civil Co.', phone: '5550100002', address: 'Sample East Yard', advanceDeposit: o10Total, qty: 15, checkoutDate: o10Out, rentalRate: 15.0, returned: 1, returnDate: o10Ret, isSettled: 1, paymentMethod: 'Bank', invoiceNumber: 'INV-$currFy-2', taxRate: 5.0, taxType: 'gst', taxMode: 'inclusive', taxCode: '7308', billingUnit: 'day', notes: 'Inclusive tax settled in batch');
       await addPayLog(orderId: 10, amount: o10Adv, method: 'Cash', paidAt: o10Out);
-      await addPayLog(orderId: 10, amount: o10BatchPaid, method: 'Bank', paidAt: isoAt(-4), batchId: 'PAY-$currFy-1', referenceNo: 'UTR000001');
+      await addPayLog(orderId: 10, amount: o10BatchPaid, method: 'Bank', paidAt: isoAt(-4), batchId: 'CPAY-$currFy-1', referenceNo: 'UTR000001');
 
       // 11. This Month Returned & Settled via Tolerance Auto-Clear (always inside current calendar month)
       final o11Out = thisMonthIso(5, hour: 10, minute: 0);
@@ -608,7 +630,7 @@ class DemoBusinessSeeder {
       final o25Cash = _round2(o25Total - o25Cn);
       await addOrder(orderId: 25, customerId: 1, customerName: 'Alpha Demo Builders', createdDate: o25Out, proformaNumber: 'ORD-$currFy-24', invoiceNumber: 'INV-$currFy-15', paymentTermDays: 15, dueDate: dueIsoFromBase(o25Ret, 15));
       await addRental(itemId: 1, orderId: 25, customerId: 1, contractor: 'Alpha Demo Builders', phone: '5550100001', address: 'Sample North Block C', advanceDeposit: o25Cash, qty: 10, checkoutDate: o25Out, rentalRate: 10.0, returned: 1, returnDate: o25Ret, isSettled: 1, paymentMethod: 'Cash', invoiceNumber: 'INV-$currFy-15', taxRate: 12.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '4403', billingUnit: 'day', notes: 'Settled via Bulk Settle: CN + Cash split');
-      await addPayLog(orderId: 25, amount: o25Cash, method: 'Cash', paidAt: o25SettleDt, batchId: 'PAY-$currFy-2');
+      await addPayLog(orderId: 25, amount: o25Cash, method: 'Cash', paidAt: o25SettleDt, batchId: 'CPAY-$currFy-2');
 
       // 26. Returned & Settled 100% via Credit Note ONLY (Zero Cash) - Gamma Demo Infra Ltd
       final o26Out = isoAt(-18);
@@ -619,9 +641,9 @@ class DemoBusinessSeeder {
       await addOrder(orderId: 26, customerId: 3, customerName: 'Gamma Demo Infra Ltd', createdDate: o26Out, proformaNumber: 'ORD-$currFy-25', invoiceNumber: 'INV-$currFy-16', paymentTermDays: 15, dueDate: dueIsoFromBase(o26Ret, 15));
       await addRental(itemId: 6, orderId: 26, customerId: 3, contractor: 'Gamma Demo Infra Ltd', phone: '5550100003', address: 'Sample Tech Lot 4', advanceDeposit: 0.0, qty: 5, checkoutDate: o26Out, rentalRate: 8.0, returned: 1, returnDate: o26Ret, isSettled: 1, paymentMethod: '', invoiceNumber: 'INV-$currFy-16', taxRate: 0.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day', notes: 'Cleared 100% by Credit Note (\u20B90 cash paid)');
 
-      // Purchase Orders, Vendor Hire-Ins & Vendor Bills (19 POs)
+      // Purchase Orders, Supplier Hire-Ins & Supplier Bills (19 POs)
       int nextPoItemId = 1;
-      int nextVPayId = 1;
+      int nextSPayId = 1;
 
       Future<void> addPO({
         required int id,
@@ -704,7 +726,7 @@ class DemoBusinessSeeder {
         });
       }
 
-      Future<void> addVPayLog({
+      Future<void> addSPayLog({
         required int poId,
         required double amount,
         required String method,
@@ -714,13 +736,13 @@ class DemoBusinessSeeder {
         double discount = 0.0,
         double roundOff = 0.0,
       }) async {
-        await txn.insertRow('vendor_payment_logs', {
-          'id': nextVPayId++,
+        pendingSPayLogs.add({
+          'id': nextSPayId++,
           'poId': poId,
           'amount': amount,
           'method': method,
           'paidAt': paidAt,
-          'batchId': batchId,
+          'batchId': batchId.trim(),
           'referenceNo': referenceNo,
           'discount': discount,
           'roundOff': roundOff,
@@ -731,7 +753,7 @@ class DemoBusinessSeeder {
       await addPO(id: 1, supplierId: 9, poNumber: 'PO-$currFy-1', orderDate: isoAt(-3), expectedDeliveryDate: isoAt(4), isReceived: 0, subtotal: 10350.0, taxAmount: 1797.0, grandTotal: 12147.0, amountPaid: 2000.0, notes: 'Awaiting delivery - ready for Full or Partial Receive');
       await addPOItem(poId: 1, itemId: 1, qty: 10, receivedQty: 0, unitCost: 110.0, lineTotal: 1100.0, taxRate: 12.0, taxAmount: 132.0, taxCode: '4403');
       await addPOItem(poId: 1, itemId: 2, qty: 5, receivedQty: 0, unitCost: 1850.0, lineTotal: 9250.0, taxRate: 18.0, taxAmount: 1665.0, taxCode: '730840');
-      await addVPayLog(poId: 1, amount: 2000.0, method: 'Bank', paidAt: isoAt(-3));
+      await addSPayLog(poId: 1, amount: 2000.0, method: 'Bank', paidAt: isoAt(-3));
 
       // PO 2: Pending DUE TODAY
       await addPO(id: 2, supplierId: 10, poNumber: 'PO-$currFy-2', orderDate: isoAt(-5), expectedDeliveryDate: isoAt(0), isReceived: 0, subtotal: 8400.0, taxAmount: 420.0, grandTotal: 8820.0, amountPaid: 0.0, notes: 'Due for delivery today');
@@ -745,28 +767,28 @@ class DemoBusinessSeeder {
       await addPO(id: 4, supplierId: 11, poNumber: 'PO-$currFy-4', billNumber: 'DEMO-PART-01', orderDate: isoAt(-10), expectedDeliveryDate: isoAt(2), isReceived: 0, subtotal: 1100.0, taxAmount: 132.0, discount: 100.0, penaltyFee: 50.0, grandTotal: 1182.0, amountPaid: 800.0, notes: 'Partial receipt: 6 good, 1 damaged (\u20B9100 deducted), 3 pending');
       await addPOItem(poId: 4, itemId: 1, qty: 3, receivedQty: 0, damagedQty: 0, unitCost: 110.0, lineTotal: 330.0, taxRate: 12.0, taxAmount: 39.6, taxCode: '4403');
       await addPOItem(poId: 4, itemId: 1, qty: 7, receivedQty: 6, damagedQty: 1, unitCost: 110.0, lineTotal: 770.0, taxRate: 12.0, taxAmount: 92.4, taxCode: '4403', receivedDate: isoAt(-6));
-      await addVPayLog(poId: 4, amount: 800.0, method: 'UPI', paidAt: isoAt(-10));
+      await addSPayLog(poId: 4, amount: 800.0, method: 'UPI', paidAt: isoAt(-10));
 
       // PO 5: Cancelled Pending PO - Blacklisted Supplier
       await addPO(id: 5, supplierId: 12, poNumber: 'PO-$currFy-5', orderDate: isoAt(-7), expectedDeliveryDate: isoAt(-2), isReceived: 0, subtotal: 550.0, taxAmount: 66.0, grandTotal: 616.0, amountPaid: 0.0, notes: 'Cancelled pending PO on blacklisted supplier', isCancelled: 1);
       await addPOItem(poId: 5, itemId: 1, qty: 5, receivedQty: 0, unitCost: 110.0, lineTotal: 550.0, taxRate: 12.0, taxAmount: 66.0, taxCode: '4403');
 
-      // PO 6: Received Vendor Bill (Mixed Slabs + Verified Attachment), Settled via Bulk Batch
-      await addPO(id: 6, supplierId: 9, poNumber: 'PO-$currFy-6', billNumber: 'BILL-ADS-101', orderDate: isoAt(-49), receivedDate: isoAt(-47), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-47), 30), isReceived: 1, subtotal: 13450.0, taxAmount: 1875.0, grandTotal: 15325.0, amountPaid: 15325.0, notes: 'Mixed tax slabs with attached vendor bill');
+      // PO 6: Received Supplier Bill (Mixed Slabs + Verified Attachment), Settled via Bulk Batch
+      await addPO(id: 6, supplierId: 9, poNumber: 'PO-$currFy-6', billNumber: 'BILL-ADS-101', orderDate: isoAt(-49), receivedDate: isoAt(-47), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-47), 30), isReceived: 1, subtotal: 13450.0, taxAmount: 1875.0, grandTotal: 15325.0, amountPaid: 15325.0, notes: 'Mixed tax slabs with attached supplier bill');
       await addPOItem(poId: 6, itemId: 2, qty: 5, receivedQty: 5, unitCost: 1850.0, lineTotal: 9250.0, taxRate: 18.0, taxAmount: 1665.0, taxCode: '730840');
       await addPOItem(poId: 6, itemId: 3, qty: 10, receivedQty: 10, unitCost: 420.0, lineTotal: 4200.0, taxRate: 5.0, taxAmount: 210.0, taxCode: '7308');
-      await addVPayLog(poId: 6, amount: 5000.0, method: 'Bank', paidAt: isoAt(-49));
-      await addVPayLog(poId: 6, amount: 10325.0, method: 'Bank', paidAt: isoAt(-12), batchId: 'VPAY-$currFy-1', referenceNo: 'NEFT00001');
+      await addSPayLog(poId: 6, amount: 5000.0, method: 'Bank', paidAt: isoAt(-49));
+      await addSPayLog(poId: 6, amount: 10325.0, method: 'Bank', paidAt: isoAt(-12), batchId: 'SPAY-$currFy-1', referenceNo: 'NEFT00001');
 
-      // PO 7: Tax-Inclusive Vendor Bill, Settled via same Bulk Batch
-      await addPO(id: 7, supplierId: 9, poNumber: 'PO-$currFy-7', billNumber: 'BILL-ADS-102', orderDate: isoAt(-33), receivedDate: isoAt(-31), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-31), 30), isReceived: 1, subtotal: 1000.0, taxAmount: 120.0, grandTotal: 1120.0, amountPaid: 1120.0, notes: 'Tax-inclusive vendor bill settled in batch', taxMode: 'inclusive');
+      // PO 7: Tax-Inclusive Supplier Bill, Settled via same Bulk Batch
+      await addPO(id: 7, supplierId: 9, poNumber: 'PO-$currFy-7', billNumber: 'BILL-ADS-102', orderDate: isoAt(-33), receivedDate: isoAt(-31), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-31), 30), isReceived: 1, subtotal: 1000.0, taxAmount: 120.0, grandTotal: 1120.0, amountPaid: 1120.0, notes: 'Tax-inclusive supplier bill settled in batch', taxMode: 'inclusive');
       await addPOItem(poId: 7, itemId: 1, qty: 10, receivedQty: 10, unitCost: 112.0, lineTotal: 1120.0, taxRate: 12.0, taxAmount: 120.0, taxCode: '4403');
-      await addVPayLog(poId: 7, amount: 1120.0, method: 'Bank', paidAt: isoAt(-12), batchId: 'VPAY-$currFy-1', referenceNo: 'NEFT00001');
+      await addSPayLog(poId: 7, amount: 1120.0, method: 'Bank', paidAt: isoAt(-12), batchId: 'SPAY-$currFy-1', referenceNo: 'NEFT00001');
 
       // PO 8 & 9: Open Received Bills (Current/Not Due & 1-30d past due) - Atlas Demo Supply (Bulk Pay Ready)
       await addPO(id: 8, supplierId: 9, poNumber: 'PO-$currFy-8', billNumber: 'BILL-ADS-201', orderDate: isoAt(-12), receivedDate: isoAt(-10), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-10), 30), isReceived: 1, subtotal: 3700.0, taxAmount: 666.0, grandTotal: 4366.0, amountPaid: 1000.0, notes: 'A/P Current / Not Due (Bulk Pay 1/2)');
       await addPOItem(poId: 8, itemId: 2, qty: 2, receivedQty: 2, unitCost: 1850.0, lineTotal: 3700.0, taxRate: 18.0, taxAmount: 666.0, taxCode: '730840');
-      await addVPayLog(poId: 8, amount: 1000.0, method: 'UPI', paidAt: isoAt(-12));
+      await addSPayLog(poId: 8, amount: 1000.0, method: 'UPI', paidAt: isoAt(-12));
 
       await addPO(id: 9, supplierId: 9, poNumber: 'PO-$currFy-9', billNumber: 'BILL-ADS-202', orderDate: isoAt(-44), receivedDate: isoAt(-42), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-42), 30), isReceived: 1, subtotal: 2200.0, taxAmount: 264.0, grandTotal: 2464.0, amountPaid: 0.0, notes: 'A/P Past due 1-30d (Bulk Pay 2/2)');
       await addPOItem(poId: 9, itemId: 1, qty: 20, receivedQty: 20, unitCost: 110.0, lineTotal: 2200.0, taxRate: 12.0, taxAmount: 264.0, taxCode: '4403');
@@ -777,48 +799,48 @@ class DemoBusinessSeeder {
 
       await addPO(id: 11, supplierId: 10, poNumber: 'PO-$currFy-11', billNumber: 'BILL-BSM-302', orderDate: isoAt(-114), receivedDate: isoAt(-110), paymentTermDays: 15, dueDate: dueIsoFromBase(isoAt(-110), 15), isReceived: 1, subtotal: 6300.0, taxAmount: 315.0, grandTotal: 6615.0, amountPaid: 1500.0, notes: 'A/P Aging 90+ days (NET 15)');
       await addPOItem(poId: 11, itemId: 3, qty: 15, receivedQty: 15, unitCost: 420.0, lineTotal: 6300.0, taxRate: 5.0, taxAmount: 315.0, taxCode: '7308');
-      await addVPayLog(poId: 11, amount: 1500.0, method: 'Bank', paidAt: isoAt(-114));
+      await addSPayLog(poId: 11, amount: 1500.0, method: 'Bank', paidAt: isoAt(-114));
 
-      // PO 12: Vendor Overpaid / REFUND DUE (This Month) - Crest Sample Equipment
+      // PO 12: Supplier Overpaid / REFUND DUE (This Month) - Crest Sample Equipment
       final po12Date = thisMonthIso(2, hour: 12, minute: 0);
-      await addPO(id: 12, supplierId: 11, poNumber: 'PO-$currFy-12', billNumber: 'BILL-CSE-401', orderDate: po12Date, receivedDate: po12Date, paymentTermDays: 45, dueDate: dueIsoFromBase(po12Date, 45), isReceived: 1, subtotal: 3700.0, taxAmount: 666.0, discount: 500.0, grandTotal: 3866.0, amountPaid: 4200.0, notes: 'Overpaid after credit note - vendor refund due');
+      await addPO(id: 12, supplierId: 11, poNumber: 'PO-$currFy-12', billNumber: 'BILL-CSE-401', orderDate: po12Date, receivedDate: po12Date, paymentTermDays: 45, dueDate: dueIsoFromBase(po12Date, 45), isReceived: 1, subtotal: 3700.0, taxAmount: 666.0, discount: 500.0, grandTotal: 3866.0, amountPaid: 4200.0, notes: 'Overpaid after debit note - supplier refund due');
       await addPOItem(poId: 12, itemId: 2, qty: 2, receivedQty: 2, unitCost: 1850.0, lineTotal: 3700.0, taxRate: 18.0, taxAmount: 666.0, taxCode: '730840');
-      await addVPayLog(poId: 12, amount: 4200.0, method: 'Bank', paidAt: po12Date);
+      await addSPayLog(poId: 12, amount: 4200.0, method: 'Bank', paidAt: po12Date);
 
-      // PO 13: Cancelled Received Bill + Vendor Refund Already Received (+600 / -600)
-      await addPO(id: 13, supplierId: 10, poNumber: 'PO-$currFy-13', billNumber: 'BILL-CAN-501', orderDate: isoAt(-20), receivedDate: isoAt(-20), paymentTermDays: 15, dueDate: dueIsoFromBase(isoAt(-20), 15), isReceived: 1, subtotal: 1000.0, taxAmount: 0.0, grandTotal: 1000.0, amountPaid: 0.0, notes: 'Cancelled vendor bill - advance refunded', isCancelled: 1, taxType: 'none');
+      // PO 13: Cancelled Received Bill + Supplier Refund Already Received (+600 / -600)
+      await addPO(id: 13, supplierId: 10, poNumber: 'PO-$currFy-13', billNumber: 'BILL-CAN-501', orderDate: isoAt(-20), receivedDate: isoAt(-20), paymentTermDays: 15, dueDate: dueIsoFromBase(isoAt(-20), 15), isReceived: 1, subtotal: 1000.0, taxAmount: 0.0, grandTotal: 1000.0, amountPaid: 0.0, notes: 'Cancelled supplier bill - advance refunded', isCancelled: 1, taxType: 'none');
       await addPOItem(poId: 13, itemId: 6, qty: 4, receivedQty: 4, unitCost: 250.0, lineTotal: 1000.0, taxRate: 0.0, taxAmount: 0.0, taxCode: '6306');
-      await addVPayLog(poId: 13, amount: 600.0, method: 'Bank', paidAt: isoAt(-20));
-      await addVPayLog(poId: 13, amount: -600.0, method: 'Bank', paidAt: isoAt(-18));
+      await addSPayLog(poId: 13, amount: 600.0, method: 'Bank', paidAt: isoAt(-20));
+      await addSPayLog(poId: 13, amount: -600.0, method: 'Bank', paidAt: isoAt(-18));
 
-      // PO 14: Cancelled Pending PO with Unrefunded Advance -> Vendor Refund Pending (A/P mirror of Order 18)
-      await addPO(id: 14, supplierId: 11, poNumber: 'PO-$currFy-14', billNumber: 'BILL-CAN-502', orderDate: isoAt(-6), expectedDeliveryDate: isoAt(-1), isReceived: 0, subtotal: 1850.0, taxAmount: 333.0, grandTotal: 2183.0, amountPaid: 350.0, notes: 'Cancelled PO, \u20B9350 advance refund pending from vendor', isCancelled: 1);
+      // PO 14: Cancelled Pending PO with Unrefunded Advance -> Supplier Refund Pending (A/P mirror of Order 18)
+      await addPO(id: 14, supplierId: 11, poNumber: 'PO-$currFy-14', billNumber: 'BILL-CAN-502', orderDate: isoAt(-6), expectedDeliveryDate: isoAt(-1), isReceived: 0, subtotal: 1850.0, taxAmount: 333.0, grandTotal: 2183.0, amountPaid: 350.0, notes: 'Cancelled PO, \u20B9350 advance refund pending from supplier', isCancelled: 1);
       await addPOItem(poId: 14, itemId: 2, qty: 1, receivedQty: 0, unitCost: 1850.0, lineTotal: 1850.0, taxRate: 18.0, taxAmount: 333.0, taxCode: '730840');
-      await addVPayLog(poId: 14, amount: 350.0, method: 'UPI', paidAt: isoAt(-6));
+      await addSPayLog(poId: 14, amount: 350.0, method: 'UPI', paidAt: isoAt(-6));
 
-      // PO 15: Active Vendor Hire-In OVERDUE (-2d) - Crest Sample Equipment
-      await addPO(id: 15, supplierId: 11, poNumber: 'PO-$currFy-15', orderDate: isoAt(-6), expectedDeliveryDate: isoAt(-2), isReceived: 0, subtotal: 1200.0, taxAmount: 336.0, grandTotal: 1536.0, amountPaid: 2000.0, notes: 'Hired-in concrete mixer overdue for vendor return', orderType: 'rental');
+      // PO 15: Active Supplier Hire-In OVERDUE (-2d) - Crest Sample Equipment
+      await addPO(id: 15, supplierId: 11, poNumber: 'PO-$currFy-15', orderDate: isoAt(-6), expectedDeliveryDate: isoAt(-2), isReceived: 0, subtotal: 1200.0, taxAmount: 336.0, grandTotal: 1536.0, amountPaid: 2000.0, notes: 'Hired-in concrete mixer overdue for supplier return', orderType: 'rental');
       await addPOItem(poId: 15, itemId: 4, qty: 1, receivedQty: 0, unitCost: 1200.0, lineTotal: 1200.0, taxRate: 28.0, taxAmount: 336.0, taxCode: '8474', billingUnit: 'day');
-      await addVPayLog(poId: 15, amount: 2000.0, method: 'Bank', paidAt: isoAt(-6));
+      await addSPayLog(poId: 15, amount: 2000.0, method: 'Bank', paidAt: isoAt(-6));
 
-      // PO 16: Active Vendor Hire-In Future (+4d, Advance Credit) - Atlas Demo Supply Co.
+      // PO 16: Active Supplier Hire-In Future (+4d, Advance Credit) - Atlas Demo Supply Co.
       await addPO(id: 16, supplierId: 9, poNumber: 'PO-$currFy-16', orderDate: isoAt(-4), expectedDeliveryDate: isoAt(4), isReceived: 0, subtotal: 120.0, taxAmount: 14.4, grandTotal: 134.4, amountPaid: 1000.0, notes: 'Sub-hired Balli props (advance covers accrued hire)', orderType: 'rental');
       await addPOItem(poId: 16, itemId: 1, qty: 20, receivedQty: 0, unitCost: 6.0, lineTotal: 120.0, taxRate: 12.0, taxAmount: 14.4, taxCode: '4403', billingUnit: 'day');
-      await addVPayLog(poId: 16, amount: 1000.0, method: 'UPI', paidAt: isoAt(-4));
+      await addSPayLog(poId: 16, amount: 1000.0, method: 'UPI', paidAt: isoAt(-4));
 
-      // PO 17: Returned Vendor Hire-In Bill (4 days, Penalty + Discount) - Crest Sample Equipment
-      await addPO(id: 17, supplierId: 11, poNumber: 'PO-$currFy-17', billNumber: 'RENT-CSE-101', orderDate: isoAt(-14), receivedDate: isoAt(-10), paymentTermDays: 45, dueDate: dueIsoFromBase(isoAt(-10), 45), isReceived: 1, subtotal: 3200.0, taxAmount: 576.0, penaltyFee: 200.0, discount: 100.0, grandTotal: 3876.0, amountPaid: 1500.0, notes: 'Returned vendor hire-in bill (4 days + late fee less credit)', orderType: 'rental');
+      // PO 17: Returned Supplier Hire-In Bill (4 days, Penalty + Discount) - Crest Sample Equipment
+      await addPO(id: 17, supplierId: 11, poNumber: 'PO-$currFy-17', billNumber: 'RENT-CSE-101', orderDate: isoAt(-14), receivedDate: isoAt(-10), paymentTermDays: 45, dueDate: dueIsoFromBase(isoAt(-10), 45), isReceived: 1, subtotal: 3200.0, taxAmount: 576.0, penaltyFee: 200.0, discount: 100.0, grandTotal: 3876.0, amountPaid: 1500.0, notes: 'Returned supplier hire-in bill (4 days + late fee less credit)', orderType: 'rental');
       await addPOItem(poId: 17, itemId: 2, qty: 40, receivedQty: 40, unitCost: 20.0, lineTotal: 3200.0, taxRate: 18.0, taxAmount: 576.0, taxCode: '730840', receivedDate: isoAt(-10), billingUnit: 'day');
-      await addVPayLog(poId: 17, amount: 1000.0, method: 'Bank', paidAt: isoAt(-14));
-      await addVPayLog(poId: 17, amount: 500.0, method: 'UPI', paidAt: isoAt(-10));
+      await addSPayLog(poId: 17, amount: 1000.0, method: 'Bank', paidAt: isoAt(-14));
+      await addSPayLog(poId: 17, amount: 500.0, method: 'UPI', paidAt: isoAt(-10));
 
-      // PO 18: Received Vendor Bill Settled via Bulk Pay Split (DN + Bank) - Atlas Demo Supply Co.
+      // PO 18: Received Supplier Bill Settled via Bulk Pay Split (DN + Bank) - Atlas Demo Supply Co.
       final po18SettleDt = isoAt(-2);
       await addPO(id: 18, supplierId: 9, poNumber: 'PO-$currFy-18', billNumber: 'BILL-ADS-203', orderDate: isoAt(-19), receivedDate: isoAt(-17), paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-17), 30), isReceived: 1, subtotal: 2100.0, taxAmount: 105.0, grandTotal: 2205.0, amountPaid: 1805.0, notes: 'Settled via Bulk Pay: DN + Bank split');
       await addPOItem(poId: 18, itemId: 3, qty: 5, receivedQty: 5, unitCost: 420.0, lineTotal: 2100.0, taxRate: 5.0, taxAmount: 105.0, taxCode: '7308');
-      await addVPayLog(poId: 18, amount: 1805.0, method: 'Bank', paidAt: po18SettleDt, batchId: 'VPAY-$currFy-2', referenceNo: 'NEFT00002');
+      await addSPayLog(poId: 18, amount: 1805.0, method: 'Bank', paidAt: po18SettleDt, batchId: 'SPAY-$currFy-2', referenceNo: 'NEFT00002');
 
-      // PO 19: Received Vendor Bill Cleared 100% by Debit Note ONLY (Zero Cash) - Beacon Sample Materials
+      // PO 19: Received Supplier Bill Cleared 100% by Debit Note ONLY (Zero Cash) - Beacon Sample Materials
       final po19SettleDt = isoAt(-1);
       await addPO(id: 19, supplierId: 10, poNumber: 'PO-$currFy-19', billNumber: 'BILL-BSM-303', orderDate: isoAt(-16), receivedDate: isoAt(-14), paymentTermDays: 15, dueDate: dueIsoFromBase(isoAt(-14), 15), isReceived: 1, subtotal: 500.0, taxAmount: 0.0, grandTotal: 500.0, amountPaid: 0.0, notes: 'Cleared 100% by Debit Note (\u20B90 cash paid)', taxType: 'none');
       await addPOItem(poId: 19, itemId: 6, qty: 2, receivedQty: 2, unitCost: 250.0, lineTotal: 500.0, taxRate: 0.0, taxAmount: 0.0, taxCode: '6306');
@@ -905,7 +927,18 @@ class DemoBusinessSeeder {
         // Cash -> Bank Transfer (excluded from P&L)
         (16, thisMonthIso(1), 'Cash → Bank', '', 5000.0, 'Transfer', '', 'Daily cash counter deposit to bank', 'Transfer', 'cash', 'bank', 0),
       ];
-      for (final e in expenses) {
+      final sortedExpenses = List.of(expenses)
+        ..sort((a, b) {
+          final cmp = a.$2.compareTo(b.$2);
+          return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
+        });
+      for (final e in sortedExpenses) {
+        final eType = e.$9;
+        final voucherNo = eType == 'Revenue'
+            ? nextVoucherId(revSeq, 'REV', e.$2)
+            : (eType == 'Transfer'
+                ? nextVoucherId(trfSeq, 'TRF', e.$2)
+                : nextVoucherId(expSeq, 'EXP', e.$2));
         await txn.insertRow('expenses', {
           'id': e.$1,
           'date': e.$2,
@@ -916,10 +949,11 @@ class DemoBusinessSeeder {
           'vendor': e.$7,
           'receiptPath': '',
           'notes': e.$8,
-          'type': e.$9,
+          'type': eType,
           'accountType': e.$10,
           'toAccountType': e.$11,
           'isReimbursement': e.$12,
+          'voucherNo': voucherNo,
         });
       }
 
@@ -1022,7 +1056,7 @@ class DemoBusinessSeeder {
           'partyId': 1, 'partyName': 'Alpha Demo Builders', 'issueDate': dateOnlyAt(-2),
           'status': 'issued', 'externalRefNo': '',
           'affectsTax': 0, 'subtotal': 200.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 200.0,
-          'refundedAmount': 0.0, 'notes': 'Applied with cash in Bulk Settle (PAY-$currFy-2)', 'voidedAt': '',
+          'refundedAmount': 0.0, 'notes': 'Applied with cash in Bulk Settle (CPAY-$currFy-2)', 'voidedAt': '',
           'items': [{'itemId': null, 'itemName': 'Site delay courtesy credit', 'qty': 1.0, 'unitRate': 200.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 200.0}],
         },
         {
@@ -1030,7 +1064,7 @@ class DemoBusinessSeeder {
           'partyId': 3, 'partyName': 'Gamma Demo Infra Ltd', 'issueDate': dateOnlyAt(-1),
           'status': 'issued', 'externalRefNo': '',
           'affectsTax': 0, 'subtotal': o26Total, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': o26Total,
-          'refundedAmount': 0.0, 'notes': 'Cleared INV-$currFy-16 100% with zero cash (PAY-$currFy-3)', 'voidedAt': '',
+          'refundedAmount': 0.0, 'notes': 'Cleared INV-$currFy-16 100% with zero cash (CPAY-$currFy-3)', 'voidedAt': '',
           'items': [{'itemId': null, 'itemName': 'Full settlement waiver credit', 'qty': 1.0, 'unitRate': o26Total, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': o26Total}],
         },
         {
@@ -1038,7 +1072,7 @@ class DemoBusinessSeeder {
           'partyId': 9, 'partyName': 'Atlas Demo Supply Co.', 'issueDate': dateOnlyAt(-2),
           'status': 'issued', 'externalRefNo': '',
           'affectsTax': 0, 'subtotal': 400.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 400.0,
-          'refundedAmount': 0.0, 'notes': 'Applied with bank transfer in Bulk Pay (VPAY-$currFy-2)', 'voidedAt': '',
+          'refundedAmount': 0.0, 'notes': 'Applied with bank transfer in Bulk Pay (SPAY-$currFy-2)', 'voidedAt': '',
           'items': [{'itemId': null, 'itemName': 'Unloading damage deduction', 'qty': 1.0, 'unitRate': 400.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 400.0}],
         },
         {
@@ -1046,7 +1080,7 @@ class DemoBusinessSeeder {
           'partyId': 10, 'partyName': 'Beacon Sample Materials', 'issueDate': dateOnlyAt(-1),
           'status': 'issued', 'externalRefNo': '',
           'affectsTax': 0, 'subtotal': 500.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'grandTotal': 500.0,
-          'refundedAmount': 0.0, 'notes': 'Cleared BILL-BSM-303 100% with zero cash (VPAY-$currFy-3)', 'voidedAt': '',
+          'refundedAmount': 0.0, 'notes': 'Cleared BILL-BSM-303 100% with zero cash (SPAY-$currFy-3)', 'voidedAt': '',
           'items': [{'itemId': null, 'itemName': 'Full credit against return bill', 'qty': 1.0, 'unitRate': 500.0, 'taxRate': 0.0, 'taxAmount': 0.0, 'taxCode': '', 'lineTotal': 500.0}],
         },
       ];
@@ -1069,18 +1103,18 @@ class DemoBusinessSeeder {
       // Note Allocations link issued CN/DN amounts to source invoices/bills with negative non-cash audit logs.
       // Every allocation carries a unique sequential batch/voucher ID for audit traceability.
       final noteAllocs = [
-        {'id': 1, 'noteId': 1, 'targetDocType': 'order', 'targetDocId': 12, 'amount': 295.0, 'allocatedAt': isoAt(-6), 'noteNo': 'CN-$currFy-1', 'batchId': 'PAY-$currFy-4'},
-        {'id': 2, 'noteId': 2, 'targetDocType': 'order', 'targetDocId': 9, 'amount': 200.0, 'allocatedAt': isoAt(-4), 'noteNo': 'CN-$currFy-2', 'batchId': 'PAY-$currFy-5'},
-        {'id': 3, 'noteId': 6, 'targetDocType': 'purchase_order', 'targetDocId': 8, 'amount': 472.0, 'allocatedAt': isoAt(-5), 'noteNo': 'DN-$currFy-1', 'batchId': 'VPAY-$currFy-4'},
-        {'id': 4, 'noteId': 7, 'targetDocType': 'purchase_order', 'targetDocId': 12, 'amount': 250.0, 'allocatedAt': isoAt(-3), 'noteNo': 'DN-$currFy-2', 'batchId': 'VPAY-$currFy-5'},
-        // Bulk Settle Split (CN + Cash): INV-$currFy-15 settled with ₹200 CN + cash in PAY-$currFy-2
-        {'id': 5, 'noteId': 12, 'targetDocType': 'order', 'targetDocId': 25, 'amount': o25Cn, 'allocatedAt': o25SettleDt, 'noteNo': 'CN-$currFy-5', 'batchId': 'PAY-$currFy-2'},
-        // 100% Credit Note Settlement (₹0 cash): INV-$currFy-16 cleared in full in PAY-$currFy-3
-        {'id': 6, 'noteId': 13, 'targetDocType': 'order', 'targetDocId': 26, 'amount': o26Total, 'allocatedAt': o26SettleDt, 'noteNo': 'CN-$currFy-6', 'batchId': 'PAY-$currFy-3'},
-        // A/P Mirror — Bulk Pay Split (DN + Bank): BILL-ADS-203 settled with ₹400 DN + ₹1,805 Bank in VPAY-$currFy-2
-        {'id': 7, 'noteId': 14, 'targetDocType': 'purchase_order', 'targetDocId': 18, 'amount': 400.0, 'allocatedAt': po18SettleDt, 'noteNo': 'DN-$currFy-4', 'batchId': 'VPAY-$currFy-2'},
-        // A/P Mirror — 100% Debit Note Settlement (₹0 cash): BILL-BSM-303 cleared in full in VPAY-$currFy-3
-        {'id': 8, 'noteId': 15, 'targetDocType': 'purchase_order', 'targetDocId': 19, 'amount': 500.0, 'allocatedAt': po19SettleDt, 'noteNo': 'DN-$currFy-5', 'batchId': 'VPAY-$currFy-3'},
+        {'id': 1, 'noteId': 1, 'targetDocType': 'order', 'targetDocId': 12, 'amount': 295.0, 'allocatedAt': isoAt(-6), 'noteNo': 'CN-$currFy-1', 'batchId': 'CPAY-$currFy-4'},
+        {'id': 2, 'noteId': 2, 'targetDocType': 'order', 'targetDocId': 9, 'amount': 200.0, 'allocatedAt': isoAt(-4), 'noteNo': 'CN-$currFy-2', 'batchId': 'CPAY-$currFy-5'},
+        {'id': 3, 'noteId': 6, 'targetDocType': 'purchase_order', 'targetDocId': 8, 'amount': 472.0, 'allocatedAt': isoAt(-5), 'noteNo': 'DN-$currFy-1', 'batchId': 'SPAY-$currFy-4'},
+        {'id': 4, 'noteId': 7, 'targetDocType': 'purchase_order', 'targetDocId': 12, 'amount': 250.0, 'allocatedAt': isoAt(-3), 'noteNo': 'DN-$currFy-2', 'batchId': 'SPAY-$currFy-5'},
+        // Bulk Settle Split (CN + Cash): INV-$currFy-15 settled with ₹200 CN + cash in CPAY-$currFy-2
+        {'id': 5, 'noteId': 12, 'targetDocType': 'order', 'targetDocId': 25, 'amount': o25Cn, 'allocatedAt': o25SettleDt, 'noteNo': 'CN-$currFy-5', 'batchId': 'CPAY-$currFy-2'},
+        // 100% Credit Note Settlement (₹0 cash): INV-$currFy-16 cleared in full in CPAY-$currFy-3
+        {'id': 6, 'noteId': 13, 'targetDocType': 'order', 'targetDocId': 26, 'amount': o26Total, 'allocatedAt': o26SettleDt, 'noteNo': 'CN-$currFy-6', 'batchId': 'CPAY-$currFy-3'},
+        // A/P Mirror — Bulk Pay Split (DN + Bank): BILL-ADS-203 settled with ₹400 DN + ₹1,805 Bank in SPAY-$currFy-2
+        {'id': 7, 'noteId': 14, 'targetDocType': 'purchase_order', 'targetDocId': 18, 'amount': 400.0, 'allocatedAt': po18SettleDt, 'noteNo': 'DN-$currFy-4', 'batchId': 'SPAY-$currFy-2'},
+        // A/P Mirror — 100% Debit Note Settlement (₹0 cash): BILL-BSM-303 cleared in full in SPAY-$currFy-3
+        {'id': 8, 'noteId': 15, 'targetDocType': 'purchase_order', 'targetDocId': 19, 'amount': 500.0, 'allocatedAt': po19SettleDt, 'noteNo': 'DN-$currFy-5', 'batchId': 'SPAY-$currFy-3'},
       ];
       for (final a in noteAllocs) {
         final noteNo = a.remove('noteNo') as String;
@@ -1132,6 +1166,41 @@ class DemoBusinessSeeder {
         });
       }
 
+      // Flush buffered payment/refund logs in chronological order so voucher IDs increase with date.
+      pendingPayLogs.sort((a, b) {
+        final cmp = (a['paidAt'] as String).compareTo(b['paidAt'] as String);
+        return cmp != 0 ? cmp : (a['id'] as int).compareTo(b['id'] as int);
+      });
+      for (final row in pendingPayLogs) {
+        final rawBatch = (row['batchId'] as String).trim();
+        final amt = (row['amount'] as num).toDouble();
+        final paidAt = row['paidAt'] as String;
+        row['batchId'] = rawBatch.isNotEmpty
+            ? rawBatch
+            : (amt < -0.0001
+                ? nextVoucherId(crefSeq, 'CREF', paidAt)
+                : nextVoucherId(cpaySeq, 'CPAY', paidAt));
+        row.remove('id'); // Let SQLite assign id after noteAllocs inserts
+        await txn.insertRow('payment_logs', row);
+      }
+
+      pendingSPayLogs.sort((a, b) {
+        final cmp = (a['paidAt'] as String).compareTo(b['paidAt'] as String);
+        return cmp != 0 ? cmp : (a['id'] as int).compareTo(b['id'] as int);
+      });
+      for (final row in pendingSPayLogs) {
+        final rawBatch = (row['batchId'] as String).trim();
+        final amt = (row['amount'] as num).toDouble();
+        final paidAt = row['paidAt'] as String;
+        row['batchId'] = rawBatch.isNotEmpty
+            ? rawBatch
+            : (amt < -0.0001
+                ? nextVoucherId(srefSeq, 'SREF', paidAt)
+                : nextVoucherId(spaySeq, 'SPAY', paidAt));
+        row.remove('id'); // Let SQLite assign id after noteAllocs inserts
+        await txn.insertRow('vendor_payment_logs', row);
+      }
+
       // Sequences aligned with seeded document numbers
       final seqs = [
         ('ORD-$prevFy', 1),
@@ -1139,8 +1208,13 @@ class DemoBusinessSeeder {
         ('ORD-$currFy', 25),
         ('INV-$currFy', 16),
         ('PO-$currFy', 19),
-        ('PAY-$currFy', 5),
-        ('VPAY-$currFy', 5),
+        for (final e in cpaySeq.entries) ('CPAY-${e.key}', e.value),
+        for (final e in crefSeq.entries) ('CREF-${e.key}', e.value),
+        for (final e in spaySeq.entries) ('SPAY-${e.key}', e.value),
+        for (final e in srefSeq.entries) ('SREF-${e.key}', e.value),
+        for (final e in expSeq.entries) ('EXP-${e.key}', e.value),
+        for (final e in revSeq.entries) ('REV-${e.key}', e.value),
+        for (final e in trfSeq.entries) ('TRF-${e.key}', e.value),
         ('CN_$currFy', 6),
         ('DN_$currFy', 5),
       ];

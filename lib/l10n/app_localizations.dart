@@ -133,13 +133,13 @@ abstract class AppLocalizations {
   /// No description provided for @tabRentals.
   ///
   /// In en, this message translates to:
-  /// **'Rentals'**
+  /// **'Orders'**
   String get tabRentals;
 
   /// No description provided for @tabHistory.
   ///
   /// In en, this message translates to:
-  /// **'History'**
+  /// **'Invoices'**
   String get tabHistory;
 
   /// No description provided for @drawerManagement.

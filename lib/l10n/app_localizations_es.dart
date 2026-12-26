@@ -21,10 +21,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get tabInventory => 'Inventario';
 
   @override
-  String get tabRentals => 'Alquileres';
+  String get tabRentals => 'Pedidos';
 
   @override
-  String get tabHistory => 'Historial';
+  String get tabHistory => 'Facturas';
 
   @override
   String get drawerManagement => 'GESTIÓN';

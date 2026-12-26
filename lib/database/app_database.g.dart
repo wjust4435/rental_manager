@@ -2453,6 +2453,14 @@ class $CustomersTable extends Customers
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant(''));
+  static const VerificationMeta _stateCodeMeta =
+      const VerificationMeta('stateCode');
+  @override
+  late final GeneratedColumn<String> stateCode = GeneratedColumn<String>(
+      'stateCode', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
   static const VerificationMeta _bankNameMeta =
       const VerificationMeta('bankName');
   @override
@@ -2536,6 +2544,7 @@ class $CustomersTable extends Customers
         isBlacklisted,
         partyType,
         taxRegNo,
+        stateCode,
         bankName,
         bankAccountName,
         bankAccountNo,
@@ -2608,6 +2617,10 @@ class $CustomersTable extends Customers
     if (data.containsKey('taxRegNo')) {
       context.handle(_taxRegNoMeta,
           taxRegNo.isAcceptableOrUnknown(data['taxRegNo']!, _taxRegNoMeta));
+    }
+    if (data.containsKey('stateCode')) {
+      context.handle(_stateCodeMeta,
+          stateCode.isAcceptableOrUnknown(data['stateCode']!, _stateCodeMeta));
     }
     if (data.containsKey('bankName')) {
       context.handle(_bankNameMeta,
@@ -2686,6 +2699,8 @@ class $CustomersTable extends Customers
           .read(DriftSqlType.string, data['${effectivePrefix}partyType']),
       taxRegNo: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}taxRegNo']),
+      stateCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}stateCode']),
       bankName: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}bankName']),
       bankAccountName: attachedDatabase.typeMapping
@@ -2726,6 +2741,7 @@ class Customer extends DataClass implements Insertable<Customer> {
   final int? isBlacklisted;
   final String? partyType;
   final String? taxRegNo;
+  final String? stateCode;
   final String? bankName;
   final String? bankAccountName;
   final String? bankAccountNo;
@@ -2748,6 +2764,7 @@ class Customer extends DataClass implements Insertable<Customer> {
       this.isBlacklisted,
       this.partyType,
       this.taxRegNo,
+      this.stateCode,
       this.bankName,
       this.bankAccountName,
       this.bankAccountNo,
@@ -2793,6 +2810,9 @@ class Customer extends DataClass implements Insertable<Customer> {
     }
     if (!nullToAbsent || taxRegNo != null) {
       map['taxRegNo'] = Variable<String>(taxRegNo);
+    }
+    if (!nullToAbsent || stateCode != null) {
+      map['stateCode'] = Variable<String>(stateCode);
     }
     if (!nullToAbsent || bankName != null) {
       map['bankName'] = Variable<String>(bankName);
@@ -2854,6 +2874,9 @@ class Customer extends DataClass implements Insertable<Customer> {
       taxRegNo: taxRegNo == null && nullToAbsent
           ? const Value.absent()
           : Value(taxRegNo),
+      stateCode: stateCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(stateCode),
       bankName: bankName == null && nullToAbsent
           ? const Value.absent()
           : Value(bankName),
@@ -2899,6 +2922,7 @@ class Customer extends DataClass implements Insertable<Customer> {
       isBlacklisted: serializer.fromJson<int?>(json['isBlacklisted']),
       partyType: serializer.fromJson<String?>(json['partyType']),
       taxRegNo: serializer.fromJson<String?>(json['taxRegNo']),
+      stateCode: serializer.fromJson<String?>(json['stateCode']),
       bankName: serializer.fromJson<String?>(json['bankName']),
       bankAccountName: serializer.fromJson<String?>(json['bankAccountName']),
       bankAccountNo: serializer.fromJson<String?>(json['bankAccountNo']),
@@ -2926,6 +2950,7 @@ class Customer extends DataClass implements Insertable<Customer> {
       'isBlacklisted': serializer.toJson<int?>(isBlacklisted),
       'partyType': serializer.toJson<String?>(partyType),
       'taxRegNo': serializer.toJson<String?>(taxRegNo),
+      'stateCode': serializer.toJson<String?>(stateCode),
       'bankName': serializer.toJson<String?>(bankName),
       'bankAccountName': serializer.toJson<String?>(bankAccountName),
       'bankAccountNo': serializer.toJson<String?>(bankAccountNo),
@@ -2951,6 +2976,7 @@ class Customer extends DataClass implements Insertable<Customer> {
           Value<int?> isBlacklisted = const Value.absent(),
           Value<String?> partyType = const Value.absent(),
           Value<String?> taxRegNo = const Value.absent(),
+          Value<String?> stateCode = const Value.absent(),
           Value<String?> bankName = const Value.absent(),
           Value<String?> bankAccountName = const Value.absent(),
           Value<String?> bankAccountNo = const Value.absent(),
@@ -2975,6 +3001,7 @@ class Customer extends DataClass implements Insertable<Customer> {
             isBlacklisted.present ? isBlacklisted.value : this.isBlacklisted,
         partyType: partyType.present ? partyType.value : this.partyType,
         taxRegNo: taxRegNo.present ? taxRegNo.value : this.taxRegNo,
+        stateCode: stateCode.present ? stateCode.value : this.stateCode,
         bankName: bankName.present ? bankName.value : this.bankName,
         bankAccountName: bankAccountName.present
             ? bankAccountName.value
@@ -3009,6 +3036,7 @@ class Customer extends DataClass implements Insertable<Customer> {
           : this.isBlacklisted,
       partyType: data.partyType.present ? data.partyType.value : this.partyType,
       taxRegNo: data.taxRegNo.present ? data.taxRegNo.value : this.taxRegNo,
+      stateCode: data.stateCode.present ? data.stateCode.value : this.stateCode,
       bankName: data.bankName.present ? data.bankName.value : this.bankName,
       bankAccountName: data.bankAccountName.present
           ? data.bankAccountName.value
@@ -3043,6 +3071,7 @@ class Customer extends DataClass implements Insertable<Customer> {
           ..write('isBlacklisted: $isBlacklisted, ')
           ..write('partyType: $partyType, ')
           ..write('taxRegNo: $taxRegNo, ')
+          ..write('stateCode: $stateCode, ')
           ..write('bankName: $bankName, ')
           ..write('bankAccountName: $bankAccountName, ')
           ..write('bankAccountNo: $bankAccountNo, ')
@@ -3070,6 +3099,7 @@ class Customer extends DataClass implements Insertable<Customer> {
         isBlacklisted,
         partyType,
         taxRegNo,
+        stateCode,
         bankName,
         bankAccountName,
         bankAccountNo,
@@ -3096,6 +3126,7 @@ class Customer extends DataClass implements Insertable<Customer> {
           other.isBlacklisted == this.isBlacklisted &&
           other.partyType == this.partyType &&
           other.taxRegNo == this.taxRegNo &&
+          other.stateCode == this.stateCode &&
           other.bankName == this.bankName &&
           other.bankAccountName == this.bankAccountName &&
           other.bankAccountNo == this.bankAccountNo &&
@@ -3120,6 +3151,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
   final Value<int?> isBlacklisted;
   final Value<String?> partyType;
   final Value<String?> taxRegNo;
+  final Value<String?> stateCode;
   final Value<String?> bankName;
   final Value<String?> bankAccountName;
   final Value<String?> bankAccountNo;
@@ -3142,6 +3174,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
     this.isBlacklisted = const Value.absent(),
     this.partyType = const Value.absent(),
     this.taxRegNo = const Value.absent(),
+    this.stateCode = const Value.absent(),
     this.bankName = const Value.absent(),
     this.bankAccountName = const Value.absent(),
     this.bankAccountNo = const Value.absent(),
@@ -3165,6 +3198,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
     this.isBlacklisted = const Value.absent(),
     this.partyType = const Value.absent(),
     this.taxRegNo = const Value.absent(),
+    this.stateCode = const Value.absent(),
     this.bankName = const Value.absent(),
     this.bankAccountName = const Value.absent(),
     this.bankAccountNo = const Value.absent(),
@@ -3188,6 +3222,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
     Expression<int>? isBlacklisted,
     Expression<String>? partyType,
     Expression<String>? taxRegNo,
+    Expression<String>? stateCode,
     Expression<String>? bankName,
     Expression<String>? bankAccountName,
     Expression<String>? bankAccountNo,
@@ -3211,6 +3246,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
       if (isBlacklisted != null) 'isBlacklisted': isBlacklisted,
       if (partyType != null) 'partyType': partyType,
       if (taxRegNo != null) 'taxRegNo': taxRegNo,
+      if (stateCode != null) 'stateCode': stateCode,
       if (bankName != null) 'bankName': bankName,
       if (bankAccountName != null) 'bankAccountName': bankAccountName,
       if (bankAccountNo != null) 'bankAccountNo': bankAccountNo,
@@ -3236,6 +3272,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
       Value<int?>? isBlacklisted,
       Value<String?>? partyType,
       Value<String?>? taxRegNo,
+      Value<String?>? stateCode,
       Value<String?>? bankName,
       Value<String?>? bankAccountName,
       Value<String?>? bankAccountNo,
@@ -3258,6 +3295,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
       isBlacklisted: isBlacklisted ?? this.isBlacklisted,
       partyType: partyType ?? this.partyType,
       taxRegNo: taxRegNo ?? this.taxRegNo,
+      stateCode: stateCode ?? this.stateCode,
       bankName: bankName ?? this.bankName,
       bankAccountName: bankAccountName ?? this.bankAccountName,
       bankAccountNo: bankAccountNo ?? this.bankAccountNo,
@@ -3309,6 +3347,9 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
     if (taxRegNo.present) {
       map['taxRegNo'] = Variable<String>(taxRegNo.value);
     }
+    if (stateCode.present) {
+      map['stateCode'] = Variable<String>(stateCode.value);
+    }
     if (bankName.present) {
       map['bankName'] = Variable<String>(bankName.value);
     }
@@ -3354,6 +3395,7 @@ class CustomersCompanion extends UpdateCompanion<Customer> {
           ..write('isBlacklisted: $isBlacklisted, ')
           ..write('partyType: $partyType, ')
           ..write('taxRegNo: $taxRegNo, ')
+          ..write('stateCode: $stateCode, ')
           ..write('bankName: $bankName, ')
           ..write('bankAccountName: $bankAccountName, ')
           ..write('bankAccountNo: $bankAccountNo, ')
@@ -5308,6 +5350,14 @@ class $BusinessInfosTable extends BusinessInfos
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant(''));
+  static const VerificationMeta _stateCodeMeta =
+      const VerificationMeta('stateCode');
+  @override
+  late final GeneratedColumn<String> stateCode = GeneratedColumn<String>(
+      'stateCode', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
   static const VerificationMeta _fyStartMonthMeta =
       const VerificationMeta('fyStartMonth');
   @override
@@ -5427,6 +5477,7 @@ class $BusinessInfosTable extends BusinessInfos
         taxRate,
         taxMode,
         taxRegNo,
+        stateCode,
         fyStartMonth,
         logoPath,
         countryCode,
@@ -5503,6 +5554,10 @@ class $BusinessInfosTable extends BusinessInfos
     if (data.containsKey('taxRegNo')) {
       context.handle(_taxRegNoMeta,
           taxRegNo.isAcceptableOrUnknown(data['taxRegNo']!, _taxRegNoMeta));
+    }
+    if (data.containsKey('stateCode')) {
+      context.handle(_stateCodeMeta,
+          stateCode.isAcceptableOrUnknown(data['stateCode']!, _stateCodeMeta));
     }
     if (data.containsKey('fyStartMonth')) {
       context.handle(
@@ -5609,6 +5664,8 @@ class $BusinessInfosTable extends BusinessInfos
           .read(DriftSqlType.string, data['${effectivePrefix}taxMode']),
       taxRegNo: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}taxRegNo']),
+      stateCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}stateCode']),
       fyStartMonth: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}fyStartMonth']),
       logoPath: attachedDatabase.typeMapping
@@ -5658,6 +5715,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
   final double? taxRate;
   final String? taxMode;
   final String? taxRegNo;
+  final String? stateCode;
   final int? fyStartMonth;
   final String? logoPath;
   final String? countryCode;
@@ -5685,6 +5743,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       this.taxRate,
       this.taxMode,
       this.taxRegNo,
+      this.stateCode,
       this.fyStartMonth,
       this.logoPath,
       this.countryCode,
@@ -5737,6 +5796,9 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
     }
     if (!nullToAbsent || taxRegNo != null) {
       map['taxRegNo'] = Variable<String>(taxRegNo);
+    }
+    if (!nullToAbsent || stateCode != null) {
+      map['stateCode'] = Variable<String>(stateCode);
     }
     if (!nullToAbsent || fyStartMonth != null) {
       map['fyStartMonth'] = Variable<int>(fyStartMonth);
@@ -5813,6 +5875,9 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       taxRegNo: taxRegNo == null && nullToAbsent
           ? const Value.absent()
           : Value(taxRegNo),
+      stateCode: stateCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(stateCode),
       fyStartMonth: fyStartMonth == null && nullToAbsent
           ? const Value.absent()
           : Value(fyStartMonth),
@@ -5872,6 +5937,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       taxRate: serializer.fromJson<double?>(json['taxRate']),
       taxMode: serializer.fromJson<String?>(json['taxMode']),
       taxRegNo: serializer.fromJson<String?>(json['taxRegNo']),
+      stateCode: serializer.fromJson<String?>(json['stateCode']),
       fyStartMonth: serializer.fromJson<int?>(json['fyStartMonth']),
       logoPath: serializer.fromJson<String?>(json['logoPath']),
       countryCode: serializer.fromJson<String?>(json['countryCode']),
@@ -5907,6 +5973,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       'taxRate': serializer.toJson<double?>(taxRate),
       'taxMode': serializer.toJson<String?>(taxMode),
       'taxRegNo': serializer.toJson<String?>(taxRegNo),
+      'stateCode': serializer.toJson<String?>(stateCode),
       'fyStartMonth': serializer.toJson<int?>(fyStartMonth),
       'logoPath': serializer.toJson<String?>(logoPath),
       'countryCode': serializer.toJson<String?>(countryCode),
@@ -5937,6 +6004,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
           Value<double?> taxRate = const Value.absent(),
           Value<String?> taxMode = const Value.absent(),
           Value<String?> taxRegNo = const Value.absent(),
+          Value<String?> stateCode = const Value.absent(),
           Value<int?> fyStartMonth = const Value.absent(),
           Value<String?> logoPath = const Value.absent(),
           Value<String?> countryCode = const Value.absent(),
@@ -5964,6 +6032,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
         taxRate: taxRate.present ? taxRate.value : this.taxRate,
         taxMode: taxMode.present ? taxMode.value : this.taxMode,
         taxRegNo: taxRegNo.present ? taxRegNo.value : this.taxRegNo,
+        stateCode: stateCode.present ? stateCode.value : this.stateCode,
         fyStartMonth:
             fyStartMonth.present ? fyStartMonth.value : this.fyStartMonth,
         logoPath: logoPath.present ? logoPath.value : this.logoPath,
@@ -6005,6 +6074,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
       taxRate: data.taxRate.present ? data.taxRate.value : this.taxRate,
       taxMode: data.taxMode.present ? data.taxMode.value : this.taxMode,
       taxRegNo: data.taxRegNo.present ? data.taxRegNo.value : this.taxRegNo,
+      stateCode: data.stateCode.present ? data.stateCode.value : this.stateCode,
       fyStartMonth: data.fyStartMonth.present
           ? data.fyStartMonth.value
           : this.fyStartMonth,
@@ -6053,6 +6123,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
           ..write('taxRate: $taxRate, ')
           ..write('taxMode: $taxMode, ')
           ..write('taxRegNo: $taxRegNo, ')
+          ..write('stateCode: $stateCode, ')
           ..write('fyStartMonth: $fyStartMonth, ')
           ..write('logoPath: $logoPath, ')
           ..write('countryCode: $countryCode, ')
@@ -6085,6 +6156,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
         taxRate,
         taxMode,
         taxRegNo,
+        stateCode,
         fyStartMonth,
         logoPath,
         countryCode,
@@ -6116,6 +6188,7 @@ class BusinessInfo extends DataClass implements Insertable<BusinessInfo> {
           other.taxRate == this.taxRate &&
           other.taxMode == this.taxMode &&
           other.taxRegNo == this.taxRegNo &&
+          other.stateCode == this.stateCode &&
           other.fyStartMonth == this.fyStartMonth &&
           other.logoPath == this.logoPath &&
           other.countryCode == this.countryCode &&
@@ -6145,6 +6218,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
   final Value<double?> taxRate;
   final Value<String?> taxMode;
   final Value<String?> taxRegNo;
+  final Value<String?> stateCode;
   final Value<int?> fyStartMonth;
   final Value<String?> logoPath;
   final Value<String?> countryCode;
@@ -6172,6 +6246,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     this.taxRate = const Value.absent(),
     this.taxMode = const Value.absent(),
     this.taxRegNo = const Value.absent(),
+    this.stateCode = const Value.absent(),
     this.fyStartMonth = const Value.absent(),
     this.logoPath = const Value.absent(),
     this.countryCode = const Value.absent(),
@@ -6200,6 +6275,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     this.taxRate = const Value.absent(),
     this.taxMode = const Value.absent(),
     this.taxRegNo = const Value.absent(),
+    this.stateCode = const Value.absent(),
     this.fyStartMonth = const Value.absent(),
     this.logoPath = const Value.absent(),
     this.countryCode = const Value.absent(),
@@ -6228,6 +6304,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     Expression<double>? taxRate,
     Expression<String>? taxMode,
     Expression<String>? taxRegNo,
+    Expression<String>? stateCode,
     Expression<int>? fyStartMonth,
     Expression<String>? logoPath,
     Expression<String>? countryCode,
@@ -6256,6 +6333,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
       if (taxRate != null) 'taxRate': taxRate,
       if (taxMode != null) 'taxMode': taxMode,
       if (taxRegNo != null) 'taxRegNo': taxRegNo,
+      if (stateCode != null) 'stateCode': stateCode,
       if (fyStartMonth != null) 'fyStartMonth': fyStartMonth,
       if (logoPath != null) 'logoPath': logoPath,
       if (countryCode != null) 'countryCode': countryCode,
@@ -6286,6 +6364,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
       Value<double?>? taxRate,
       Value<String?>? taxMode,
       Value<String?>? taxRegNo,
+      Value<String?>? stateCode,
       Value<int?>? fyStartMonth,
       Value<String?>? logoPath,
       Value<String?>? countryCode,
@@ -6313,6 +6392,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
       taxRate: taxRate ?? this.taxRate,
       taxMode: taxMode ?? this.taxMode,
       taxRegNo: taxRegNo ?? this.taxRegNo,
+      stateCode: stateCode ?? this.stateCode,
       fyStartMonth: fyStartMonth ?? this.fyStartMonth,
       logoPath: logoPath ?? this.logoPath,
       countryCode: countryCode ?? this.countryCode,
@@ -6370,6 +6450,9 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
     }
     if (taxRegNo.present) {
       map['taxRegNo'] = Variable<String>(taxRegNo.value);
+    }
+    if (stateCode.present) {
+      map['stateCode'] = Variable<String>(stateCode.value);
     }
     if (fyStartMonth.present) {
       map['fyStartMonth'] = Variable<int>(fyStartMonth.value);
@@ -6429,6 +6512,7 @@ class BusinessInfosCompanion extends UpdateCompanion<BusinessInfo> {
           ..write('taxRate: $taxRate, ')
           ..write('taxMode: $taxMode, ')
           ..write('taxRegNo: $taxRegNo, ')
+          ..write('stateCode: $stateCode, ')
           ..write('fyStartMonth: $fyStartMonth, ')
           ..write('logoPath: $logoPath, ')
           ..write('countryCode: $countryCode, ')
@@ -6732,6 +6816,14 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
       type: DriftSqlType.int,
       requiredDuringInsert: false,
       defaultValue: const Constant(0));
+  static const VerificationMeta _voucherNoMeta =
+      const VerificationMeta('voucherNo');
+  @override
+  late final GeneratedColumn<String> voucherNo = GeneratedColumn<String>(
+      'voucherNo', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -6746,7 +6838,8 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
         type,
         accountType,
         toAccountType,
-        isReimbursement
+        isReimbursement,
+        voucherNo
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -6827,6 +6920,10 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           isReimbursement.isAcceptableOrUnknown(
               data['isReimbursement']!, _isReimbursementMeta));
     }
+    if (data.containsKey('voucherNo')) {
+      context.handle(_voucherNoMeta,
+          voucherNo.isAcceptableOrUnknown(data['voucherNo']!, _voucherNoMeta));
+    }
     return context;
   }
 
@@ -6862,6 +6959,8 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           .read(DriftSqlType.string, data['${effectivePrefix}toAccountType']),
       isReimbursement: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}isReimbursement']),
+      voucherNo: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}voucherNo']),
     );
   }
 
@@ -6885,6 +6984,7 @@ class Expense extends DataClass implements Insertable<Expense> {
   final String? accountType;
   final String? toAccountType;
   final int? isReimbursement;
+  final String? voucherNo;
   const Expense(
       {required this.id,
       required this.date,
@@ -6898,7 +6998,8 @@ class Expense extends DataClass implements Insertable<Expense> {
       this.type,
       this.accountType,
       this.toAccountType,
-      this.isReimbursement});
+      this.isReimbursement,
+      this.voucherNo});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -6933,6 +7034,9 @@ class Expense extends DataClass implements Insertable<Expense> {
     if (!nullToAbsent || isReimbursement != null) {
       map['isReimbursement'] = Variable<int>(isReimbursement);
     }
+    if (!nullToAbsent || voucherNo != null) {
+      map['voucherNo'] = Variable<String>(voucherNo);
+    }
     return map;
   }
 
@@ -6965,6 +7069,9 @@ class Expense extends DataClass implements Insertable<Expense> {
       isReimbursement: isReimbursement == null && nullToAbsent
           ? const Value.absent()
           : Value(isReimbursement),
+      voucherNo: voucherNo == null && nullToAbsent
+          ? const Value.absent()
+          : Value(voucherNo),
     );
   }
 
@@ -6985,6 +7092,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       accountType: serializer.fromJson<String?>(json['accountType']),
       toAccountType: serializer.fromJson<String?>(json['toAccountType']),
       isReimbursement: serializer.fromJson<int?>(json['isReimbursement']),
+      voucherNo: serializer.fromJson<String?>(json['voucherNo']),
     );
   }
   @override
@@ -7004,6 +7112,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       'accountType': serializer.toJson<String?>(accountType),
       'toAccountType': serializer.toJson<String?>(toAccountType),
       'isReimbursement': serializer.toJson<int?>(isReimbursement),
+      'voucherNo': serializer.toJson<String?>(voucherNo),
     };
   }
 
@@ -7020,7 +7129,8 @@ class Expense extends DataClass implements Insertable<Expense> {
           Value<String?> type = const Value.absent(),
           Value<String?> accountType = const Value.absent(),
           Value<String?> toAccountType = const Value.absent(),
-          Value<int?> isReimbursement = const Value.absent()}) =>
+          Value<int?> isReimbursement = const Value.absent(),
+          Value<String?> voucherNo = const Value.absent()}) =>
       Expense(
         id: id ?? this.id,
         date: date ?? this.date,
@@ -7039,6 +7149,7 @@ class Expense extends DataClass implements Insertable<Expense> {
         isReimbursement: isReimbursement.present
             ? isReimbursement.value
             : this.isReimbursement,
+        voucherNo: voucherNo.present ? voucherNo.value : this.voucherNo,
       );
   Expense copyWithCompanion(ExpensesCompanion data) {
     return Expense(
@@ -7064,6 +7175,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       isReimbursement: data.isReimbursement.present
           ? data.isReimbursement.value
           : this.isReimbursement,
+      voucherNo: data.voucherNo.present ? data.voucherNo.value : this.voucherNo,
     );
   }
 
@@ -7082,7 +7194,8 @@ class Expense extends DataClass implements Insertable<Expense> {
           ..write('type: $type, ')
           ..write('accountType: $accountType, ')
           ..write('toAccountType: $toAccountType, ')
-          ..write('isReimbursement: $isReimbursement')
+          ..write('isReimbursement: $isReimbursement, ')
+          ..write('voucherNo: $voucherNo')
           ..write(')'))
         .toString();
   }
@@ -7101,7 +7214,8 @@ class Expense extends DataClass implements Insertable<Expense> {
       type,
       accountType,
       toAccountType,
-      isReimbursement);
+      isReimbursement,
+      voucherNo);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -7118,7 +7232,8 @@ class Expense extends DataClass implements Insertable<Expense> {
           other.type == this.type &&
           other.accountType == this.accountType &&
           other.toAccountType == this.toAccountType &&
-          other.isReimbursement == this.isReimbursement);
+          other.isReimbursement == this.isReimbursement &&
+          other.voucherNo == this.voucherNo);
 }
 
 class ExpensesCompanion extends UpdateCompanion<Expense> {
@@ -7135,6 +7250,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
   final Value<String?> accountType;
   final Value<String?> toAccountType;
   final Value<int?> isReimbursement;
+  final Value<String?> voucherNo;
   const ExpensesCompanion({
     this.id = const Value.absent(),
     this.date = const Value.absent(),
@@ -7149,6 +7265,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.accountType = const Value.absent(),
     this.toAccountType = const Value.absent(),
     this.isReimbursement = const Value.absent(),
+    this.voucherNo = const Value.absent(),
   });
   ExpensesCompanion.insert({
     this.id = const Value.absent(),
@@ -7164,6 +7281,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.accountType = const Value.absent(),
     this.toAccountType = const Value.absent(),
     this.isReimbursement = const Value.absent(),
+    this.voucherNo = const Value.absent(),
   })  : date = Value(date),
         category = Value(category),
         amount = Value(amount);
@@ -7181,6 +7299,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     Expression<String>? accountType,
     Expression<String>? toAccountType,
     Expression<int>? isReimbursement,
+    Expression<String>? voucherNo,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -7196,6 +7315,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       if (accountType != null) 'accountType': accountType,
       if (toAccountType != null) 'toAccountType': toAccountType,
       if (isReimbursement != null) 'isReimbursement': isReimbursement,
+      if (voucherNo != null) 'voucherNo': voucherNo,
     });
   }
 
@@ -7212,7 +7332,8 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       Value<String?>? type,
       Value<String?>? accountType,
       Value<String?>? toAccountType,
-      Value<int?>? isReimbursement}) {
+      Value<int?>? isReimbursement,
+      Value<String?>? voucherNo}) {
     return ExpensesCompanion(
       id: id ?? this.id,
       date: date ?? this.date,
@@ -7227,6 +7348,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       accountType: accountType ?? this.accountType,
       toAccountType: toAccountType ?? this.toAccountType,
       isReimbursement: isReimbursement ?? this.isReimbursement,
+      voucherNo: voucherNo ?? this.voucherNo,
     );
   }
 
@@ -7272,6 +7394,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     if (isReimbursement.present) {
       map['isReimbursement'] = Variable<int>(isReimbursement.value);
     }
+    if (voucherNo.present) {
+      map['voucherNo'] = Variable<String>(voucherNo.value);
+    }
     return map;
   }
 
@@ -7290,7 +7415,8 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
           ..write('type: $type, ')
           ..write('accountType: $accountType, ')
           ..write('toAccountType: $toAccountType, ')
-          ..write('isReimbursement: $isReimbursement')
+          ..write('isReimbursement: $isReimbursement, ')
+          ..write('voucherNo: $voucherNo')
           ..write(')'))
         .toString();
   }
@@ -13583,6 +13709,7 @@ typedef $$CustomersTableCreateCompanionBuilder = CustomersCompanion Function({
   Value<int?> isBlacklisted,
   Value<String?> partyType,
   Value<String?> taxRegNo,
+  Value<String?> stateCode,
   Value<String?> bankName,
   Value<String?> bankAccountName,
   Value<String?> bankAccountNo,
@@ -13606,6 +13733,7 @@ typedef $$CustomersTableUpdateCompanionBuilder = CustomersCompanion Function({
   Value<int?> isBlacklisted,
   Value<String?> partyType,
   Value<String?> taxRegNo,
+  Value<String?> stateCode,
   Value<String?> bankName,
   Value<String?> bankAccountName,
   Value<String?> bankAccountNo,
@@ -13662,6 +13790,9 @@ class $$CustomersTableFilterComposer
 
   ColumnFilters<String> get taxRegNo => $composableBuilder(
       column: $table.taxRegNo, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get stateCode => $composableBuilder(
+      column: $table.stateCode, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<String> get bankName => $composableBuilder(
       column: $table.bankName, builder: (column) => ColumnFilters(column));
@@ -13740,6 +13871,9 @@ class $$CustomersTableOrderingComposer
   ColumnOrderings<String> get taxRegNo => $composableBuilder(
       column: $table.taxRegNo, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get stateCode => $composableBuilder(
+      column: $table.stateCode, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<String> get bankName => $composableBuilder(
       column: $table.bankName, builder: (column) => ColumnOrderings(column));
 
@@ -13816,6 +13950,9 @@ class $$CustomersTableAnnotationComposer
   GeneratedColumn<String> get taxRegNo =>
       $composableBuilder(column: $table.taxRegNo, builder: (column) => column);
 
+  GeneratedColumn<String> get stateCode =>
+      $composableBuilder(column: $table.stateCode, builder: (column) => column);
+
   GeneratedColumn<String> get bankName =>
       $composableBuilder(column: $table.bankName, builder: (column) => column);
 
@@ -13879,6 +14016,7 @@ class $$CustomersTableTableManager extends RootTableManager<
             Value<int?> isBlacklisted = const Value.absent(),
             Value<String?> partyType = const Value.absent(),
             Value<String?> taxRegNo = const Value.absent(),
+            Value<String?> stateCode = const Value.absent(),
             Value<String?> bankName = const Value.absent(),
             Value<String?> bankAccountName = const Value.absent(),
             Value<String?> bankAccountNo = const Value.absent(),
@@ -13902,6 +14040,7 @@ class $$CustomersTableTableManager extends RootTableManager<
             isBlacklisted: isBlacklisted,
             partyType: partyType,
             taxRegNo: taxRegNo,
+            stateCode: stateCode,
             bankName: bankName,
             bankAccountName: bankAccountName,
             bankAccountNo: bankAccountNo,
@@ -13925,6 +14064,7 @@ class $$CustomersTableTableManager extends RootTableManager<
             Value<int?> isBlacklisted = const Value.absent(),
             Value<String?> partyType = const Value.absent(),
             Value<String?> taxRegNo = const Value.absent(),
+            Value<String?> stateCode = const Value.absent(),
             Value<String?> bankName = const Value.absent(),
             Value<String?> bankAccountName = const Value.absent(),
             Value<String?> bankAccountNo = const Value.absent(),
@@ -13948,6 +14088,7 @@ class $$CustomersTableTableManager extends RootTableManager<
             isBlacklisted: isBlacklisted,
             partyType: partyType,
             taxRegNo: taxRegNo,
+            stateCode: stateCode,
             bankName: bankName,
             bankAccountName: bankAccountName,
             bankAccountNo: bankAccountNo,
@@ -14805,6 +14946,7 @@ typedef $$BusinessInfosTableCreateCompanionBuilder = BusinessInfosCompanion
   Value<double?> taxRate,
   Value<String?> taxMode,
   Value<String?> taxRegNo,
+  Value<String?> stateCode,
   Value<int?> fyStartMonth,
   Value<String?> logoPath,
   Value<String?> countryCode,
@@ -14834,6 +14976,7 @@ typedef $$BusinessInfosTableUpdateCompanionBuilder = BusinessInfosCompanion
   Value<double?> taxRate,
   Value<String?> taxMode,
   Value<String?> taxRegNo,
+  Value<String?> stateCode,
   Value<int?> fyStartMonth,
   Value<String?> logoPath,
   Value<String?> countryCode,
@@ -14896,6 +15039,9 @@ class $$BusinessInfosTableFilterComposer
 
   ColumnFilters<String> get taxRegNo => $composableBuilder(
       column: $table.taxRegNo, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get stateCode => $composableBuilder(
+      column: $table.stateCode, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get fyStartMonth => $composableBuilder(
       column: $table.fyStartMonth, builder: (column) => ColumnFilters(column));
@@ -14989,6 +15135,9 @@ class $$BusinessInfosTableOrderingComposer
 
   ColumnOrderings<String> get taxRegNo => $composableBuilder(
       column: $table.taxRegNo, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get stateCode => $composableBuilder(
+      column: $table.stateCode, builder: (column) => ColumnOrderings(column));
 
   ColumnOrderings<int> get fyStartMonth => $composableBuilder(
       column: $table.fyStartMonth,
@@ -15085,6 +15234,9 @@ class $$BusinessInfosTableAnnotationComposer
   GeneratedColumn<String> get taxRegNo =>
       $composableBuilder(column: $table.taxRegNo, builder: (column) => column);
 
+  GeneratedColumn<String> get stateCode =>
+      $composableBuilder(column: $table.stateCode, builder: (column) => column);
+
   GeneratedColumn<int> get fyStartMonth => $composableBuilder(
       column: $table.fyStartMonth, builder: (column) => column);
 
@@ -15164,6 +15316,7 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             Value<double?> taxRate = const Value.absent(),
             Value<String?> taxMode = const Value.absent(),
             Value<String?> taxRegNo = const Value.absent(),
+            Value<String?> stateCode = const Value.absent(),
             Value<int?> fyStartMonth = const Value.absent(),
             Value<String?> logoPath = const Value.absent(),
             Value<String?> countryCode = const Value.absent(),
@@ -15192,6 +15345,7 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             taxRate: taxRate,
             taxMode: taxMode,
             taxRegNo: taxRegNo,
+            stateCode: stateCode,
             fyStartMonth: fyStartMonth,
             logoPath: logoPath,
             countryCode: countryCode,
@@ -15220,6 +15374,7 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             Value<double?> taxRate = const Value.absent(),
             Value<String?> taxMode = const Value.absent(),
             Value<String?> taxRegNo = const Value.absent(),
+            Value<String?> stateCode = const Value.absent(),
             Value<int?> fyStartMonth = const Value.absent(),
             Value<String?> logoPath = const Value.absent(),
             Value<String?> countryCode = const Value.absent(),
@@ -15248,6 +15403,7 @@ class $$BusinessInfosTableTableManager extends RootTableManager<
             taxRate: taxRate,
             taxMode: taxMode,
             taxRegNo: taxRegNo,
+            stateCode: stateCode,
             fyStartMonth: fyStartMonth,
             logoPath: logoPath,
             countryCode: countryCode,
@@ -15418,6 +15574,7 @@ typedef $$ExpensesTableCreateCompanionBuilder = ExpensesCompanion Function({
   Value<String?> accountType,
   Value<String?> toAccountType,
   Value<int?> isReimbursement,
+  Value<String?> voucherNo,
 });
 typedef $$ExpensesTableUpdateCompanionBuilder = ExpensesCompanion Function({
   Value<int> id,
@@ -15433,6 +15590,7 @@ typedef $$ExpensesTableUpdateCompanionBuilder = ExpensesCompanion Function({
   Value<String?> accountType,
   Value<String?> toAccountType,
   Value<int?> isReimbursement,
+  Value<String?> voucherNo,
 });
 
 class $$ExpensesTableFilterComposer
@@ -15483,6 +15641,9 @@ class $$ExpensesTableFilterComposer
   ColumnFilters<int> get isReimbursement => $composableBuilder(
       column: $table.isReimbursement,
       builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get voucherNo => $composableBuilder(
+      column: $table.voucherNo, builder: (column) => ColumnFilters(column));
 }
 
 class $$ExpensesTableOrderingComposer
@@ -15535,6 +15696,9 @@ class $$ExpensesTableOrderingComposer
   ColumnOrderings<int> get isReimbursement => $composableBuilder(
       column: $table.isReimbursement,
       builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get voucherNo => $composableBuilder(
+      column: $table.voucherNo, builder: (column) => ColumnOrderings(column));
 }
 
 class $$ExpensesTableAnnotationComposer
@@ -15584,6 +15748,9 @@ class $$ExpensesTableAnnotationComposer
 
   GeneratedColumn<int> get isReimbursement => $composableBuilder(
       column: $table.isReimbursement, builder: (column) => column);
+
+  GeneratedColumn<String> get voucherNo =>
+      $composableBuilder(column: $table.voucherNo, builder: (column) => column);
 }
 
 class $$ExpensesTableTableManager extends RootTableManager<
@@ -15622,6 +15789,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<String?> accountType = const Value.absent(),
             Value<String?> toAccountType = const Value.absent(),
             Value<int?> isReimbursement = const Value.absent(),
+            Value<String?> voucherNo = const Value.absent(),
           }) =>
               ExpensesCompanion(
             id: id,
@@ -15637,6 +15805,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             accountType: accountType,
             toAccountType: toAccountType,
             isReimbursement: isReimbursement,
+            voucherNo: voucherNo,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -15652,6 +15821,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<String?> accountType = const Value.absent(),
             Value<String?> toAccountType = const Value.absent(),
             Value<int?> isReimbursement = const Value.absent(),
+            Value<String?> voucherNo = const Value.absent(),
           }) =>
               ExpensesCompanion.insert(
             id: id,
@@ -15667,6 +15837,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             accountType: accountType,
             toAccountType: toAccountType,
             isReimbursement: isReimbursement,
+            voucherNo: voucherNo,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
