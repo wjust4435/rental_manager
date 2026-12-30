@@ -740,5 +740,16 @@
     "cndnItemDetailsUnavailable":  "Detalles no disponibles.",
     "biDefaultTaxRateLabel":  "{taxType} pred. %",
     "biDefaultTaxRateHelper":  "Si el artículo no tiene % de impuesto",
-    "invTaxPercentHelper":  "Ingrese 0 sin impuesto • Deje vacío para tasa de la empresa"
+    "invTaxPercentHelper":  "Ingrese 0 sin impuesto • Deje vacío para tasa de la empresa",
+    "modeCustomerOrderTitle":  "Nuevo pedido de cliente",
+    "modeSupplierOrderTitle":  "Nuevo pedido a proveedor",
+    "modeArSubtitle":  "Cuentas por cobrar (A/R)",
+    "modeApSubtitle":  "Cuentas por pagar (A/P)",
+    "modeRentalOrderTitle":  "Orden de alquiler",
+    "modeRentalOrderSubtitle":  "Alquilar artículos (diario/mensual, controla devolución)",
+    "modePurchaseOrderTitle":  "Orden de compra",
+    "modePurchaseOrderSubtitle":  "Comprar stock permanentemente (suma al inventario)",
+    "tabTrialBalance":  "Balance de comprobación",
+    "tabBalanceSheet":  "Balance general",
+    "expRevTitle":  "Gastos e ingresos"
 }

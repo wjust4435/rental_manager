@@ -740,5 +740,16 @@
     "cndnItemDetailsUnavailable":  "Item details unavailable.",
     "biDefaultTaxRateLabel":  "Default {taxType} %",
     "biDefaultTaxRateHelper":  "Fallback when item tax % is blank",
-    "invTaxPercentHelper":  "Enter 0 for no tax • Leave blank to use business tax rate"
+    "invTaxPercentHelper":  "Enter 0 for no tax • Leave blank to use business tax rate",
+    "modeCustomerOrderTitle":  "New Customer Order",
+    "modeSupplierOrderTitle":  "New Supplier Order",
+    "modeArSubtitle":  "Accounts Receivable (A/R)",
+    "modeApSubtitle":  "Accounts Payable (A/P)",
+    "modeRentalOrderTitle":  "Rental Order",
+    "modeRentalOrderSubtitle":  "Rent items out (daily/monthly, tracks return)",
+    "modePurchaseOrderTitle":  "Purchase Order (Buy)",
+    "modePurchaseOrderSubtitle":  "Buy stock permanently (adds to inventory)",
+    "tabTrialBalance":  "Trial Balance",
+    "tabBalanceSheet":  "Balance Sheet",
+    "expRevTitle":  "Expense & Revenue"
 }

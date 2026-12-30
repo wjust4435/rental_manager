@@ -25,6 +25,8 @@ mixin _$FinanceDaoMixin on DatabaseAccessor<AppDatabase> {
   $CreditDebitNoteItemsTable get creditDebitNoteItems =>
       attachedDatabase.creditDebitNoteItems;
   $ItemsTable get items => attachedDatabase.items;
+  $CashAccountsTable get cashAccounts => attachedDatabase.cashAccounts;
+  $AuditLogsTable get auditLogs => attachedDatabase.auditLogs;
   FinanceDaoManager get managers => FinanceDaoManager(this);
 }
 
@@ -70,4 +72,8 @@ class FinanceDaoManager {
           _db.attachedDatabase, _db.creditDebitNoteItems);
   $$ItemsTableTableManager get items =>
       $$ItemsTableTableManager(_db.attachedDatabase, _db.items);
+  $$CashAccountsTableTableManager get cashAccounts =>
+      $$CashAccountsTableTableManager(_db.attachedDatabase, _db.cashAccounts);
+  $$AuditLogsTableTableManager get auditLogs =>
+      $$AuditLogsTableTableManager(_db.attachedDatabase, _db.auditLogs);
 }

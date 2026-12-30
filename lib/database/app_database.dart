@@ -42,6 +42,12 @@ part 'app_database.g.dart';
     NoteAllocations,
     CreditDebitNoteItems,
     ExpenseCategories,
+    AssetUnits,
+    CashAccounts,
+    AuditLogs,
+    ChartOfAccounts,
+    JournalEntries,
+    JournalLines,
   ],
   daos: [
     ItemsDao,
@@ -53,7 +59,7 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  static const int currentSchemaVersion = 58;
+  static const int currentSchemaVersion = 62;
 
   AppDatabase(super.e);
 
@@ -147,6 +153,15 @@ class AppDatabase extends _$AppDatabase {
                     await m.addColumn(schema.expenses, schema.expenses.subcategory);
                   }
                 }
+                final itemsExists = await rawQuery(
+                  "SELECT name FROM sqlite_master WHERE type='table' AND name='items'",
+                );
+                if (itemsExists.isNotEmpty) {
+                  final itemCols = await rawQuery('PRAGMA table_info("items")');
+                  if (!itemCols.any((c) => c['name'] == 'unit')) {
+                    await m.addColumn(schema.items, schema.items.unit);
+                  }
+                }
                 await m.createTable(schema.expenseCategories);
               },
               from56To57: (m, schema) async {
@@ -174,6 +189,86 @@ class AppDatabase extends _$AppDatabase {
                     await m.addColumn(schema.expenses, schema.expenses.voucherNo);
                   }
                 }
+              },
+              from58To59: (m, schema) async {
+                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+                  final tblExists = await rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    [tbl],
+                  );
+                  if (tblExists.isEmpty) return;
+                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
+                  if (cols.any((c) => c['name'] == col.name)) return;
+                  await m.addColumn(table, col);
+                }
+
+                await safeAddCol('rentals', schema.rentals, schema.rentals.costBasis);
+                await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.kind);
+                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.kind);
+              },
+              from59To60: (m, schema) async {
+                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+                  final tblExists = await rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    [tbl],
+                  );
+                  if (tblExists.isEmpty) return;
+                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
+                  if (cols.any((c) => c['name'] == col.name)) return;
+                  await m.addColumn(table, col);
+                }
+
+                await safeAddCol('items', schema.items, schema.items.underRepairQty);
+                await safeAddCol('items', schema.items, schema.items.trackSerials);
+                await safeAddCol('customers', schema.customers, schema.customers.taxExempt);
+                await safeAddCol('customers', schema.customers, schema.customers.exemptionCertNo);
+                await safeAddCol('orders', schema.orders, schema.orders.isReverseCharge);
+                await safeAddCol('purchase_orders', schema.purchaseOrders, schema.purchaseOrders.isReverseCharge);
+                await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.cashAccountId);
+                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.isCleared);
+                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.cashAccountId);
+                await safeAddCol('expenses', schema.expenses, schema.expenses.cashAccountId);
+                await safeAddCol('expenses', schema.expenses, schema.expenses.toCashAccountId);
+                await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.enableRcm);
+                await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.b2clThreshold);
+                await m.createTable(schema.assetUnits);
+                await m.createTable(schema.cashAccounts);
+                await m.createTable(schema.auditLogs);
+                await m.createTable(schema.chartOfAccounts);
+                await m.createTable(schema.journalEntries);
+                await m.createTable(schema.journalLines);
+              },
+              from60To61: (m, schema) async {
+                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+                  final tblExists = await rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    [tbl],
+                  );
+                  if (tblExists.isEmpty) return;
+                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
+                  if (cols.any((c) => c['name'] == col.name)) return;
+                  await m.addColumn(table, col);
+                }
+
+                await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.notes);
+                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.notes);
+                await safeAddCol('orders', schema.orders, schema.orders.vendorOrderRef);
+                await safeAddCol('purchase_orders', schema.purchaseOrders, schema.purchaseOrders.vendorOrderRef);
+              },
+              from61To62: (m, schema) async {
+                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+                  final tblExists = await rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    [tbl],
+                  );
+                  if (tblExists.isEmpty) return;
+                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
+                  if (cols.any((c) => c['name'] == col.name)) return;
+                  await m.addColumn(table, col);
+                }
+
+                await safeAddCol('items', schema.items, schema.items.itemType);
+                await safeAddCol('items', schema.items, schema.items.rentalTaxCode);
               },
             )(m, stepFrom, newV);
           }
@@ -219,6 +314,23 @@ class AppDatabase extends _$AppDatabase {
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_note ON credit_debit_note_items(noteId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_cdn_items_item ON credit_debit_note_items(itemId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_exp_cat_type_parent ON expense_categories(type, parentId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_batch ON payment_logs(batchId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_payment_logs_paid_at ON payment_logs(paidAt)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_vendor_payment_logs_batch ON vendor_payment_logs(batchId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_vendor_payment_logs_paid_at ON vendor_payment_logs(paidAt)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_expenses_voucher ON expenses(voucherNo)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_orders_due_date ON orders(dueDate)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_orders_invoice_num ON orders(invoiceNumber)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_rentals_invoice_num ON rentals(invoiceNumber)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_customers_party_type ON customers(partyType)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_asset_units_item ON asset_units(itemId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_asset_units_serial ON asset_units(serialNo)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entityType, entityId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(createdAt)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_date ON journal_entries(entryDate)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_journal_lines_entry ON journal_lines(journalEntryId)");
+    await execute("CREATE INDEX IF NOT EXISTS idx_journal_lines_acct ON journal_lines(accountCode)");
   }
 
   Future<void> _runLegacyUpgrades(int oldV) async {
@@ -719,6 +831,7 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("rentals", "roundOff REAL DEFAULT 0");
     await safeAddColumn("rentals", "orderType TEXT DEFAULT 'rental'");
     await safeAddColumn("rentals", "deduction REAL DEFAULT 0");
+    await safeAddColumn("rentals", "costBasis REAL DEFAULT 0");
 
     await safeAddColumn("orders", "proformaNumber TEXT DEFAULT ''");
     await safeAddColumn("orders", "invoiceNumber TEXT DEFAULT ''");
@@ -794,10 +907,12 @@ class AppDatabase extends _$AppDatabase {
     await safeAddColumn("payment_logs", "discount REAL DEFAULT 0");
     await safeAddColumn("payment_logs", "roundOff REAL DEFAULT 0");
     await safeAddColumn("payment_logs", "isRecovery INTEGER DEFAULT 0");
+    await safeAddColumn("payment_logs", "kind TEXT DEFAULT 'payment'");
     await safeAddColumn("vendor_payment_logs", "batchId TEXT DEFAULT ''");
     await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
     await safeAddColumn("vendor_payment_logs", "discount REAL DEFAULT 0");
     await safeAddColumn("vendor_payment_logs", "roundOff REAL DEFAULT 0");
+    await safeAddColumn("vendor_payment_logs", "kind TEXT DEFAULT 'payment'");
 
     await execute('''
       CREATE TABLE IF NOT EXISTS credit_debit_notes(
@@ -855,6 +970,90 @@ class AppDatabase extends _$AppDatabase {
         iconKey TEXT NOT NULL DEFAULT 'category',
         isSystem INTEGER NOT NULL DEFAULT 0,
         sortOrder INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await safeAddColumn("items", "underRepairQty INTEGER DEFAULT 0");
+    await safeAddColumn("items", "trackSerials INTEGER DEFAULT 0");
+    await safeAddColumn("customers", "taxExempt INTEGER DEFAULT 0");
+    await safeAddColumn("customers", "exemptionCertNo TEXT DEFAULT ''");
+    await safeAddColumn("orders", "isReverseCharge INTEGER DEFAULT 0");
+    await safeAddColumn("purchase_orders", "isReverseCharge INTEGER DEFAULT 0");
+    await safeAddColumn("payment_logs", "cashAccountId INTEGER DEFAULT NULL");
+    await safeAddColumn("vendor_payment_logs", "isCleared INTEGER DEFAULT 0");
+    await safeAddColumn("vendor_payment_logs", "cashAccountId INTEGER DEFAULT NULL");
+    await safeAddColumn("expenses", "cashAccountId INTEGER DEFAULT NULL");
+    await safeAddColumn("expenses", "toCashAccountId INTEGER DEFAULT NULL");
+    await safeAddColumn("business_info", "enableRcm INTEGER DEFAULT 0");
+    await safeAddColumn("business_info", "b2clThreshold REAL DEFAULT 100000");
+    await safeAddColumn("payment_logs", "notes TEXT DEFAULT ''");
+    await safeAddColumn("vendor_payment_logs", "notes TEXT DEFAULT ''");
+    await safeAddColumn("orders", "vendorOrderRef TEXT DEFAULT ''");
+    await safeAddColumn("purchase_orders", "vendorOrderRef TEXT DEFAULT ''");
+    await safeAddColumn("items", "itemType TEXT DEFAULT 'goods'");
+    await safeAddColumn("items", "rentalTaxCode TEXT DEFAULT ''");
+    await execute('''
+      CREATE TABLE IF NOT EXISTS asset_units(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        itemId INTEGER NOT NULL,
+        serialNo TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'available',
+        purchaseDate TEXT DEFAULT '',
+        purchaseCost REAL DEFAULT 0,
+        currentOrderId INTEGER,
+        notes TEXT DEFAULT '',
+        FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS cash_accounts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        baseType TEXT NOT NULL DEFAULT 'bank',
+        openingBalance REAL DEFAULT 0,
+        isActive INTEGER DEFAULT 1,
+        notes TEXT DEFAULT ''
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS audit_logs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entityType TEXT NOT NULL,
+        entityId INTEGER,
+        action TEXT NOT NULL,
+        summary TEXT DEFAULT '',
+        beforeJson TEXT DEFAULT '',
+        afterJson TEXT DEFAULT '',
+        createdAt TEXT NOT NULL
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS chart_of_accounts(
+        code TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        isSystem INTEGER DEFAULT 1
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS journal_entries(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entryNo TEXT DEFAULT '',
+        entryDate TEXT NOT NULL,
+        sourceType TEXT DEFAULT '',
+        sourceId INTEGER,
+        memo TEXT DEFAULT '',
+        createdAt TEXT NOT NULL
+      )
+    ''');
+    await execute('''
+      CREATE TABLE IF NOT EXISTS journal_lines(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        journalEntryId INTEGER NOT NULL,
+        accountCode TEXT NOT NULL,
+        debit REAL NOT NULL DEFAULT 0,
+        credit REAL NOT NULL DEFAULT 0,
+        memo TEXT DEFAULT '',
+        FOREIGN KEY (journalEntryId) REFERENCES journal_entries (id) ON DELETE CASCADE
       )
     ''');
   }

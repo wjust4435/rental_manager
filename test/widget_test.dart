@@ -1565,6 +1565,11 @@ void main() {
     });
 
     testWidgets('PaymentHistoryScreen groups A/R and A/P bulk batches and expands breakout on tap', (WidgetTester tester) async {
+      // Explicitly verify the mobile phone card layout (default 800x600 is tablet portrait).
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final arRows = [
         {
           'id': 12,
@@ -1743,6 +1748,11 @@ void main() {
     });
 
     testWidgets('Disabling expandOrderCardBreakdown shows full bulk payment breakout immediately on both A/R and A/P', (WidgetTester tester) async {
+      // Explicitly verify the mobile phone card layout (default 800x600 is tablet portrait).
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       SharedPreferences.setMockInitialValues({});
       final customSettings = AppSettingsNotifier();
       await tester.runAsync(() => customSettings.setExpandOrderCardBreakdown(false));

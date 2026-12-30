@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backup_service.dart';
+import 'desktop_google_oauth.dart';
 
 /// Web OAuth 2.0 Client ID required on Android by `google_sign_in` v7
 /// (Credential Manager API). Can be overridden via:
@@ -129,8 +130,16 @@ class GoogleDriveBackupService implements CloudBackupProvider {
     if (_ownsHttpClient) _http.close();
   }
 
-  static bool get isConfiguredOnPlatform =>
-      !Platform.isAndroid || kGoogleServerClientId.trim().isNotEmpty;
+  static bool get isConfiguredOnPlatform {
+    if (DesktopGoogleOAuth.isSupportedPlatform) {
+      return !_kIsFdroidEnv;
+    }
+    return !Platform.isAndroid || kGoogleServerClientId.trim().isNotEmpty;
+  }
+
+  /// True when the current platform uses the browser-based Desktop OAuth 2.0
+  /// PKCE loopback flow instead of the native `google_sign_in` plugin.
+  static bool get usesDesktopOAuth => DesktopGoogleOAuth.isSupportedPlatform;
 
   static Future<void> _ensureInitialized() {
     return _initFuture ??= GoogleSignIn.instance.initialize(
@@ -158,6 +167,24 @@ class GoogleDriveBackupService implements CloudBackupProvider {
       return _authHeadersOverride(interactive: interactive);
     }
     if (!isConfiguredOnPlatform) return null;
+
+    if (DesktopGoogleOAuth.isSupportedPlatform) {
+      var token = await DesktopGoogleOAuth.getValidAccessToken(httpClient: _http);
+      if (token != null && token.isNotEmpty) {
+        return {'Authorization': 'Bearer $token'};
+      }
+      if (!interactive) return null;
+      final email = await DesktopGoogleOAuth.signInInteractive(
+        scopes: const [driveScope],
+        httpClient: _http,
+      );
+      if (email == null) return null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefConnectedEmail, email);
+      token = await DesktopGoogleOAuth.getValidAccessToken(httpClient: _http);
+      return (token != null && token.isNotEmpty) ? {'Authorization': 'Bearer $token'} : null;
+    }
+
     await _ensureInitialized();
 
     final prefs = await SharedPreferences.getInstance();
@@ -197,6 +224,10 @@ class GoogleDriveBackupService implements CloudBackupProvider {
   }
 
   Future<void> _handleUnauthorized(Map<String, String> headers) async {
+    if (DesktopGoogleOAuth.isSupportedPlatform) {
+      await DesktopGoogleOAuth.clearAccessToken();
+      return;
+    }
     final auth = headers['Authorization'] ?? '';
     if (auth.startsWith('Bearer ')) {
       final token = auth.substring('Bearer '.length).trim();
@@ -258,6 +289,17 @@ class GoogleDriveBackupService implements CloudBackupProvider {
         'Google Drive is not configured in this build yet (missing OAuth Web Client ID). Local backup still works.',
       );
     }
+    if (DesktopGoogleOAuth.isSupportedPlatform) {
+      final email = await DesktopGoogleOAuth.signInInteractive(
+        scopes: const [driveScope],
+        httpClient: _http,
+      );
+      if (email != null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(prefConnectedEmail, email);
+      }
+      return email;
+    }
     try {
       await _ensureInitialized();
       final account = await GoogleSignIn.instance.authenticate(scopeHint: [driveScope]);
@@ -282,10 +324,14 @@ class GoogleDriveBackupService implements CloudBackupProvider {
   @override
   Future<void> signOut() async {
     _cachedAccount = null;
-    try {
-      await _ensureInitialized();
-      await GoogleSignIn.instance.signOut();
-    } catch (_) {}
+    if (DesktopGoogleOAuth.isSupportedPlatform) {
+      await DesktopGoogleOAuth.signOut();
+    } else {
+      try {
+        await _ensureInitialized();
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {}
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefConnectedEmail);
     await prefs.remove(prefConflictWarning);
@@ -437,12 +483,14 @@ class GoogleDriveBackupService implements CloudBackupProvider {
     var deleted = 0;
     for (var i = keep; i < entries.length; i++) {
       if (protectedFileId != null && entries[i].id == protectedFileId) continue;
-      final resp = await _http
-          .delete(
-            Uri.parse('$_driveFilesUrl/${Uri.encodeComponent(entries[i].id)}'),
-            headers: headers,
-          )
-          .timeout(_metaTimeout);
+      final fileId = Uri.encodeComponent(entries[i].id);
+      final resp = await _sendWithAuthRetry(
+        (h) => _http
+            .delete(Uri.parse('$_driveFilesUrl/$fileId'), headers: h)
+            .timeout(_metaTimeout),
+        headers: headers,
+        interactive: interactive,
+      );
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         deleted++;
       }
@@ -545,6 +593,9 @@ class GoogleDriveBackupService implements CloudBackupProvider {
     );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw Exception('Drive download failed (${resp.statusCode}).');
+    }
+    if (resp.bodyBytes.length > BackupService.maxBackupArchiveBytes) {
+      throw Exception('Backup exceeds maximum allowed size (${BackupService.maxBackupArchiveBytes ~/ (1024 * 1024)} MB).');
     }
     return resp.bodyBytes;
   }

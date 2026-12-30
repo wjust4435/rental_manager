@@ -9,6 +9,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../main.dart';
+import 'tax_report_formatter.dart';
 
 /// CPA-compliant A4 and 57mm thermal PDF document generator for A/R (Proformas
 /// & Final Invoices) and A/P (Purchase Orders, Vendor Bills & Hire-In Bills).
@@ -41,6 +42,14 @@ class PdfService {
       regAsset = 'assets/fonts/Roboto-Regular.ttf';
       boldAsset = 'assets/fonts/Roboto-Bold.ttf';
       italicAsset = 'assets/fonts/Roboto-Italic.ttf';
+    } else if (family == 'IBMPlexSans') {
+      regAsset = 'assets/fonts/IBMPlexSans-Regular.ttf';
+      boldAsset = 'assets/fonts/IBMPlexSans-Bold.ttf';
+      italicAsset = 'assets/fonts/IBMPlexSans-Italic.ttf';
+    } else if (family == 'Inter') {
+      regAsset = 'assets/fonts/Inter-Regular.ttf';
+      boldAsset = 'assets/fonts/Inter-Bold.ttf';
+      italicAsset = 'assets/fonts/Inter-Italic.ttf';
     }
 
     final regular = pw.Font.ttf(await rootBundle.load(regAsset));
@@ -453,8 +462,13 @@ class PdfService {
 
     final isSale = (order['orderType'] as String? ?? 'rental').toLowerCase() == 'sale';
     final List<List<String>> tableRows = [];
-    for (final r in rentals) {
-      final unitSuffix = isSale ? '' : (((r['billingUnit'] as String?) ?? 'day') == 'month' ? '/mo' : '/d');
+    final orderedRentals = [
+      ...rentals.where((r) => (r['itemType'] as String? ?? 'goods').toLowerCase() != 'service'),
+      ...rentals.where((r) => (r['itemType'] as String? ?? 'goods').toLowerCase() == 'service'),
+    ];
+    for (final r in orderedRentals) {
+      final isService = (r['itemType'] as String? ?? 'goods').toLowerCase() == 'service';
+      final unitSuffix = (isSale || isService) ? '' : (((r['billingUnit'] as String?) ?? 'day') == 'month' ? '/mo' : '/d');
       final tRate = r['taxRate'] != null ? (r['taxRate'] as num).toDouble() : orderTaxRate;
       final tRateStr = '${tRate == tRate.roundToDouble() ? tRate.toStringAsFixed(0) : tRate.toStringAsFixed(1)}%';
       final tCode = (r['taxCode'] as String? ?? '').trim();
@@ -481,6 +495,10 @@ class PdfService {
             isSale ? 'Sales Order #: $proformaNo' : 'Proforma #: $proformaNo',
             if ((order['customerRefNo'] as String? ?? '').trim().isNotEmpty)
               'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
+            if ((order['isReverseCharge'] as num? ?? 0).toInt() == 1)
+              'Reverse Charge: YES (Tax payable by recipient)',
+            if (((cust?['taxExempt'] as num? ?? 0).toInt() == 1) || (cust?['exemptionCertNo'] as String? ?? '').trim().isNotEmpty)
+              'Tax Exempt${(cust?['exemptionCertNo'] as String? ?? '').trim().isNotEmpty ? ' (Cert: ${(cust!['exemptionCertNo'] as String).trim()})' : ''}',
             'Date: ${DatabaseHelper.formatDateString(order['createdDate'] as String? ?? '')}',
           ],
           partyLabel: 'BILL TO',
@@ -660,8 +678,13 @@ class PdfService {
     final lineData = <List<String>>[];
     final List<pw.Widget> customLineItems57mm = [];
 
-    for (final r in group.items) {
+    final orderedItems = [
+      ...group.items.where((r) => (r['itemType'] as String? ?? 'goods').toLowerCase() != 'service'),
+      ...group.items.where((r) => (r['itemType'] as String? ?? 'goods').toLowerCase() == 'service'),
+    ];
+    for (final r in orderedItems) {
       if (!isCancelled && (r['isCancelled'] as int? ?? 0) == 1) continue;
+      final isService = (r['itemType'] as String? ?? 'goods').toLowerCase() == 'service';
       final unit = ((r['billingUnit'] as String?) ?? 'day') == 'month' ? 'month' : 'day';
       final dur = RentalUtils.calculateBillingDuration(
         r['checkoutDate'] as String?,
@@ -691,19 +714,19 @@ class PdfService {
       final itemTitle = '${tCode.isNotEmpty ? '${r['itemName']} ($tCode)' : '${r['itemName']}'}$rejSuffix';
       final outStr = DatabaseHelper.formatDateString(r['checkoutDate'] as String?);
       final retStr = DatabaseHelper.formatDateString(r['returnDate'] as String?);
-      final itemCellA4 = isSale
+      final itemCellA4 = (isSale || isService)
           ? itemTitle
           : (outStr.isNotEmpty || retStr.isNotEmpty
               ? '$itemTitle\n$outStr - ${retStr.isEmpty ? 'Active' : retStr}'
               : itemTitle);
-      final itemTitle57mm = isSale ? itemTitle : '$itemTitle | ${retStr.isEmpty ? 'Active' : 'Returned: $retStr'}';
+      final itemTitle57mm = (isSale || isService) ? itemTitle : '$itemTitle | ${retStr.isEmpty ? 'Active' : 'Returned: $retStr'}';
       final uomRaw = (r['unit'] as String? ?? '').trim();
       final qtyStr = uomRaw.isNotEmpty ? '${r['qty'] ?? 0} $uomRaw' : (r['qty'] ?? 0).toString();
       final unitPrice = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
-      final rateStr = isSale
+      final rateStr = (isSale || isService)
           ? formatMoney(unitPrice)
           : '${formatMoney(unitPrice)}${unit == 'month' ? '/mo' : '/d'}';
-      final durStr = dur.unitLabel;
+      final durStr = isService ? 'Flat' : dur.unitLabel;
       final tRate = (r['taxRate'] as num?)?.toDouble() ?? 0.0;
       final tRateStr = '${tRate == tRate.roundToDouble() ? tRate.toStringAsFixed(0) : tRate.toStringAsFixed(1)}%';
       final totalStr = formatMoney(lineTotal);
@@ -824,9 +847,17 @@ class PdfService {
     final List<pw.Widget> taxRows = [];
     if (!isCancelled && (totalTaxAmount > 0 || slabs.isNotEmpty)) {
       taxRows.add(finRow('Taxable Base:', formatMoney(taxableBase)));
-      final isInterState = effectiveBizRegNo.length >= 2 &&
-          custTaxRegNo.length >= 2 &&
-          effectiveBizRegNo.substring(0, 2) != custTaxRegNo.substring(0, 2);
+      final bizState = TaxReportFormatter.resolveStateCode(
+        explicitStateCode: (biz['stateCode'] as String? ?? ''),
+        taxRegNo: effectiveBizRegNo,
+        countryCode: countryCode,
+      );
+      final custState = TaxReportFormatter.resolveStateCode(
+        explicitStateCode: (cust?['stateCode'] as String? ?? ''),
+        taxRegNo: custTaxRegNo,
+        countryCode: countryCode,
+      );
+      final isInterState = bizState.isNotEmpty && custState.isNotEmpty && bizState != custState;
       if (slabs.isNotEmpty) {
         for (final sl in slabs) {
           final slType = (sl['type'] as String? ?? 'gst').toLowerCase();
@@ -912,6 +943,10 @@ class PdfService {
               '${isSale ? 'Ref Order' : 'Ref Proforma'}: ${order['proformaNumber']}',
             if ((order['customerRefNo'] as String? ?? '').trim().isNotEmpty)
               'Customer PO / Ref: ${(order['customerRefNo'] as String).trim()}',
+            if ((order['isReverseCharge'] as num? ?? 0).toInt() == 1)
+              'Reverse Charge: YES (Tax payable by recipient)',
+            if (((cust?['taxExempt'] as num? ?? 0).toInt() == 1) || (cust?['exemptionCertNo'] as String? ?? '').trim().isNotEmpty)
+              'Tax Exempt${(cust?['exemptionCertNo'] as String? ?? '').trim().isNotEmpty ? ' (Cert: ${(cust!['exemptionCertNo'] as String).trim()})' : ''}',
             if (isSale) ...[
               'Order Date: ${DatabaseHelper.formatDateString(order['createdDate'] as String? ?? '')}',
               'Delivery Date: ${finalRet == null ? 'Pending' : DatabaseHelper.formatDateFromDt(finalRet)}',
@@ -1128,7 +1163,12 @@ class PdfService {
       String totalStr,
     })> computedRows = [];
 
-    for (final item in poItems) {
+    final orderedPoItems = [
+      ...poItems.where((it) => (it['itemType'] as String? ?? 'goods').toLowerCase() != 'service'),
+      ...poItems.where((it) => (it['itemType'] as String? ?? 'goods').toLowerCase() == 'service'),
+    ];
+    for (final item in orderedPoItems) {
+      final isService = (item['itemType'] as String? ?? 'goods').toLowerCase() == 'service';
       final tCode = (item['taxCode'] as String? ?? '').trim();
       final baseName = tCode.isNotEmpty ? '${item['itemName']} ($tCode)' : (item['itemName'] ?? '').toString();
       final qty = item['qty'] as int? ?? 0;
@@ -1140,7 +1180,7 @@ class PdfService {
 
       double lineTotal = (item['lineTotal'] as num?)?.toDouble() ?? 0.0;
       double lineTax = (item['taxAmount'] as num?)?.toDouble() ?? 0.0;
-      String durStr = '';
+      String durStr = isService ? 'Flat' : '';
 
       if (isVendorRental) {
         final dur = RentalUtils.calculateBillingDuration(
@@ -1149,14 +1189,15 @@ class PdfService {
           isReceived ? 1 : 0,
           unit,
         );
-        durStr = (!isReceived && !isCancelled && eff.isDayZero) ? '0d' : dur.unitLabel;
+        durStr = isService ? 'Flat' : ((!isReceived && !isCancelled && eff.isDayZero) ? '0d' : dur.unitLabel);
         if (!isReceived && !isCancelled) {
-          lineTotal = eff.isDayZero
+          lineTotal = (eff.isDayZero && !isService)
               ? 0.0
               : RentalUtils.calculateLineRent({
                   'qty': qty,
                   'rentalRate': unitCost,
                   'billingUnit': unit,
+                  'itemType': isService ? 'service' : 'goods',
                   'checkoutDate': po['orderDate'],
                   'returnDate': null,
                   'returned': 0,
@@ -1181,8 +1222,8 @@ class PdfService {
         return (r + d) >= q && q > 0;
       });
       final isLineDone = !isVendorRental && (isReceived || (recQty + dmgQty) >= qty);
-      final statusNote = isVendorRental
-          ? ''
+      final statusNote = (isVendorRental || isService)
+          ? (isService && isLineDone ? 'Billed' : '')
           : (isLineDone
               ? [
                   if (hasPartialSplit && effRecDate.isNotEmpty) 'Received: ${DatabaseHelper.formatDateString(effRecDate)}' else if (hasPartialSplit) 'Received',
@@ -1193,7 +1234,7 @@ class PdfService {
       final title57mm = statusNote.isNotEmpty ? '$baseName [$statusNote]' : baseName;
       final uomRaw = (item['unit'] as String? ?? '').trim();
       final qtyStr = uomRaw.isNotEmpty ? '$qty $uomRaw' : qty.toString();
-      final costStr = isVendorRental
+      final costStr = (isVendorRental && !isService)
           ? '${formatMoney(unitCost)}${unit == 'month' ? '/mo' : '/d'}'
           : formatMoney(unitCost);
       final totalStr = formatMoney(lineTotal);
@@ -1279,8 +1320,17 @@ class PdfService {
     final double effTax = isCancelled ? 0.0 : (slabMap.values.fold(0.0, (s, v) => s + v) > 0.009 ? slabMap.values.fold(0.0, (s, v) => s + v) : taxAmount);
 
     if (!isCancelled && effTax > 0.009) {
-      final isInterState = bizTaxRegNo.length >= 2 && supplierTaxRegNo.length >= 2 &&
-          bizTaxRegNo.substring(0, 2) != supplierTaxRegNo.substring(0, 2);
+      final bizState = TaxReportFormatter.resolveStateCode(
+        explicitStateCode: (biz['stateCode'] as String? ?? ''),
+        taxRegNo: bizTaxRegNo,
+        countryCode: countryCode,
+      );
+      final supState = TaxReportFormatter.resolveStateCode(
+        explicitStateCode: (supplier['stateCode'] as String? ?? ''),
+        taxRegNo: supplierTaxRegNo,
+        countryCode: countryCode,
+      );
+      final isInterState = bizState.isNotEmpty && supState.isNotEmpty && bizState != supState;
       final sortedRates = slabMap.keys.toList()..sort();
       if (sortedRates.isNotEmpty) {
         for (final rate in sortedRates) {
@@ -1359,6 +1409,12 @@ class PdfService {
           metaLines: [
             '${isVendorRental ? 'Hire Ref #' : 'PO #'}: $poNum',
             if (billNum.isNotEmpty) 'Bill Ref: $billNum',
+            if ((po['vendorOrderRef'] as String? ?? '').trim().isNotEmpty)
+              'Supplier SO / Ref: ${(po['vendorOrderRef'] as String).trim()}',
+            if ((po['isReverseCharge'] as num? ?? 0).toInt() == 1)
+              'Reverse Charge: YES (Self-assessed RCM)',
+            if (((supplier['taxExempt'] as num? ?? 0).toInt() == 1) || (supplier['exemptionCertNo'] as String? ?? '').trim().isNotEmpty)
+              'Tax Exempt${(supplier['exemptionCertNo'] as String? ?? '').trim().isNotEmpty ? ' (Cert: ${(supplier['exemptionCertNo'] as String).trim()})' : ''}',
             '${isVendorRental ? 'Hire Start' : 'Order Date'}: ${DatabaseHelper.formatDateString(po['orderDate'] as String? ?? '')}',
             if (!isReceived && (po['expectedDeliveryDate'] as String? ?? '').isNotEmpty)
               '${isVendorRental ? 'Exp. Return' : 'Exp. Delivery'}: ${DatabaseHelper.formatDateString(po['expectedDeliveryDate'] as String?)}',
@@ -1573,12 +1629,17 @@ class PdfService {
 
     if (affectsTax && taxAmount > 0.009) {
       if (isGst && countryCode == 'IN') {
-        bool isInterState = false;
-        if (effectiveBizRegNo.length >= 2 && partyTaxRegNo.length >= 2) {
-          if (effectiveBizRegNo.substring(0, 2) != partyTaxRegNo.substring(0, 2)) {
-            isInterState = true;
-          }
-        }
+        final bizState = TaxReportFormatter.resolveStateCode(
+          explicitStateCode: (biz['stateCode'] as String? ?? ''),
+          taxRegNo: effectiveBizRegNo,
+          countryCode: countryCode,
+        );
+        final partyState = TaxReportFormatter.resolveStateCode(
+          explicitStateCode: (note['partyStateCode'] as String? ?? ''),
+          taxRegNo: partyTaxRegNo,
+          countryCode: countryCode,
+        );
+        final bool isInterState = bizState.isNotEmpty && partyState.isNotEmpty && bizState != partyState;
         if (isInterState) {
           taxRows.add(finRow('IGST (${_fmtPct(taxRate)}):', '+ ${formatMoney(_r2(taxAmount))}'));
         } else {
@@ -2091,6 +2152,928 @@ class PdfService {
         },
       ),
     );
+
+    return doc.save();
+  }
+
+  /// Universal currency-aware Amount in Words helper for receipts & challans.
+  static String _amountInWords(double amount, {String currencyCode = 'INR'}) {
+    final absVal = amount.abs();
+    final int whole = absVal.floor();
+    final int frac = ((absVal - whole) * 100).round();
+
+    const ones = [
+      '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+      'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
+      'Seventeen', 'Eighteen', 'Nineteen',
+    ];
+    const tens = [
+      '', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety',
+    ];
+
+    String below1000(int n) {
+      if (n == 0) return '';
+      if (n < 20) return ones[n];
+      if (n < 100) return '${tens[n ~/ 10]}${n % 10 != 0 ? ' ${ones[n % 10]}' : ''}';
+      return '${ones[n ~/ 100]} Hundred${n % 100 != 0 ? ' ${below1000(n % 100)}' : ''}';
+    }
+
+    String intToWords(int n, {required bool indian}) {
+      if (n == 0) return 'Zero';
+      final parts = <String>[];
+      if (indian) {
+        final crore = n ~/ 10000000;
+        var rem = n % 10000000;
+        final lakh = rem ~/ 100000;
+        rem %= 100000;
+        final thousand = rem ~/ 1000;
+        rem %= 1000;
+        if (crore > 0) parts.add('${intToWords(crore, indian: true)} Crore');
+        if (lakh > 0) parts.add('${below1000(lakh)} Lakh');
+        if (thousand > 0) parts.add('${below1000(thousand)} Thousand');
+        if (rem > 0) parts.add(below1000(rem));
+      } else {
+        final billion = n ~/ 1000000000;
+        var rem = n % 1000000000;
+        final million = rem ~/ 1000000;
+        rem %= 1000000;
+        final thousand = rem ~/ 1000;
+        rem %= 1000;
+        if (billion > 0) parts.add('${intToWords(billion, indian: false)} Billion');
+        if (million > 0) parts.add('${below1000(million)} Million');
+        if (thousand > 0) parts.add('${below1000(thousand)} Thousand');
+        if (rem > 0) parts.add(below1000(rem));
+      }
+      return parts.join(' ');
+    }
+
+    final code = currencyCode.trim().toUpperCase();
+    final bool isInr = code == 'INR';
+    final (String major, String minor) = switch (code) {
+      'INR' => ('Rupees', 'Paise'),
+      'USD' || 'CAD' || 'AUD' || 'SGD' || 'NZD' || 'HKD' => ('Dollars', 'Cents'),
+      'EUR' => ('Euros', 'Cents'),
+      'GBP' => ('Pounds', 'Pence'),
+      'AED' => ('Dirhams', 'Fils'),
+      'SAR' => ('Riyals', 'Halalas'),
+      _ => (code.isEmpty ? 'Units' : code, 'Cents'),
+    };
+    final wStr = intToWords(whole, indian: isInr);
+    if (frac > 0) {
+      return '$major $wStr and ${intToWords(frac, indian: isInr)} $minor Only';
+    }
+    return '$major $wStr Only';
+  }
+
+  /// CPA-compliant, print-safe mirrored Settlement Voucher PDF across A4 & 57mm thermal:
+  /// - A/R `CPAY-`: **PAYMENT RECEIPT** (Received from Customer)
+  /// - A/R `CREF-`: **REFUND VOUCHER** (Refunded to Customer)
+  /// - A/P `SPAY-`: **REMITTANCE ADVICE** (Paid to Supplier)
+  /// - A/P `SREF-`: **REFUND RECEIPT** (Received from Supplier)
+  /// Handles `₹0.00` non-cash CN/DN offset vouchers, settlement discounts, and round-off adjustments.
+  static Future<Uint8List> generatePdfPaymentVoucher({
+    required List<Map<String, dynamic>> rows,
+    required bool isVendor,
+    String pageSize = 'A4',
+  }) async {
+    if (rows.isEmpty) throw Exception('No payment rows found for voucher PDF.');
+
+    final biz = await DatabaseHelper.getBusinessInfo();
+    final countryCode = (biz['countryCode'] as String? ?? appSettingsNotifier.activeCountryCode).trim();
+    final Map<String, dynamic> tax = DatabaseHelper.buildTaxSettings(
+      (biz['taxType'] as String? ?? 'none'),
+      (biz['taxMode'] as String? ?? 'exclusive'),
+      (biz['taxRate'] as num?)?.toDouble() ?? 0.0,
+      (biz['taxRegNo'] as String? ?? ''),
+      countryCode: countryCode,
+    );
+    final bool is57mm = pageSize == '57mm';
+
+    final first = rows.first;
+    final String batchId = (first['batchId'] as String? ?? '').trim();
+    final String partyName = (isVendor
+            ? (first['supplierName'] ?? first['customerName'])
+            : (first['customerName'] ?? first['supplierName']))
+        ?.toString()
+        .trim() ?? '';
+    final String partyPhone = (first['partyPhone'] as String? ?? '').trim();
+    final String partyEmail = (first['partyEmail'] as String? ?? '').trim();
+    final String partyAddress = (first['partyAddress'] as String? ?? '').trim();
+    final String partyTaxRegNo = (first['partyTaxRegNo'] as String? ?? '').trim();
+    final String taxLabel = (tax['label'] as String? ?? 'Tax ID').trim();
+    final String paidAtRaw = (first['paidAt'] as String? ?? first['baseDate'] as String? ?? '').trim();
+    final String issueDate = paidAtRaw.isNotEmpty ? DatabaseHelper.formatDateString(paidAtRaw) : '-';
+
+    double sumCash = 0.0;
+    double sumCredits = 0.0;
+    double sumDisc = 0.0;
+    double sumRo = 0.0;
+    final realMethods = <String>{};
+    final refs = <String>{};
+    final accountNames = <String>{};
+    final voucherNotes = <String>{};
+
+    for (final r in rows) {
+      final m = (r['method'] as String? ?? '').trim();
+      final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
+      final d = (r['discount'] as num?)?.toDouble() ?? 0.0;
+      final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
+      final rf = (r['referenceNo'] as String? ?? '').trim();
+      final acct = (r['cashAccountName'] as String? ?? '').trim();
+      final nt = (r['notes'] as String? ?? '').trim();
+      final isNote = m == 'Credit Note' || m == 'Debit Note';
+      if (isNote) {
+        sumCredits += a.abs();
+      } else {
+        sumCash += a;
+        if (m.isNotEmpty) realMethods.add(m);
+        if (rf.isNotEmpty) refs.add(rf);
+        if (acct.isNotEmpty) accountNames.add(acct);
+      }
+      if (nt.isNotEmpty) voucherNotes.add(nt);
+      sumDisc += d;
+      sumRo += ro;
+    }
+
+    final bool isCreditOnly = sumCash.abs() <= 0.0001 && sumCredits > 0.0001;
+    final bool isRef = !isCreditOnly && sumCash < -0.0001;
+    final bool isDiscOnly = sumCash.abs() <= 0.0001 && sumCredits <= 0.0001 && sumDisc > 0.0001;
+
+    final String titleLabel = isVendor
+        ? (isRef ? 'REFUND RECEIPT' : 'REMITTANCE ADVICE')
+        : (isRef ? 'REFUND VOUCHER' : 'PAYMENT RECEIPT');
+    final String partyLabel = isVendor ? 'SUPPLIER' : 'RECEIVED FROM';
+    final double grossApplied = sumCash.abs() + sumCredits + sumDisc - sumRo;
+    final double netCash = isCreditOnly || isDiscOnly ? 0.0 : sumCash.abs();
+
+    final theme = await _preparePdfTheme(biz, tax, is57mm ? 7.5 : 10.0, is57mm, showTaxReg: false);
+    final ts = theme['ts'] as pw.TextStyle Function({double d, bool bold, bool italic, PdfColor color});
+    final finRow = theme['finRow'] as pw.Widget Function(String, String, {bool bold});
+    final build57mmItemBlock = theme['build57mmItemBlock'] as pw.Widget Function({
+      required String title,
+      required List<String> headers,
+      required List<String> values,
+      required Map<int, pw.Alignment> alignments,
+      Map<int, pw.TableColumnWidth>? columnWidths,
+    });
+    final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);
+    final buildDocHeader = theme['buildDocumentHeader'] as List<pw.Widget> Function({
+      required String docTitle,
+      required List<String> metaLines,
+      required String partyLabel,
+      required String partyName,
+      String partyTaxLabel,
+      String partyTaxRegNo,
+      String partyPhone,
+      String partyEmail,
+      String partyAddress,
+      bool isCancelled,
+    });
+
+    final doc = pw.Document();
+    final String voucherLabel = batchId.isNotEmpty ? batchId : '#${first['id'] ?? '-'}';
+    final String methodStr = isCreditOnly
+        ? (isVendor ? 'Debit Note Offset (Non-Cash)' : 'Credit Note Offset (Non-Cash)')
+        : (realMethods.isEmpty ? (isDiscOnly ? 'Settlement Discount' : '—') : realMethods.join(' + '));
+    final String refStr = refs.join(', ');
+
+    String rowDocLabel(Map<String, dynamic> r) {
+      final m = (r['method'] as String? ?? '').trim();
+      final rf = (r['referenceNo'] as String? ?? '').trim();
+      if (m == 'Credit Note' || m == 'Debit Note') {
+        return rf.isNotEmpty ? rf : (isVendor ? 'Debit Note' : 'Credit Note');
+      }
+      if (isVendor) {
+        final bill = (r['billNumber'] as String? ?? '').trim();
+        final po = (r['poNumber'] as String? ?? '').trim();
+        return bill.isNotEmpty ? bill : (po.isNotEmpty ? po : 'PO #${r['poId'] ?? ''}');
+      }
+      final inv = (r['invoiceNumber'] as String? ?? '').trim();
+      final pf = (r['proformaNumber'] as String? ?? '').trim();
+      return inv.isNotEmpty ? inv : (pf.isNotEmpty ? pf : 'Order #${r['orderId'] ?? r['fallbackRentalId'] ?? ''}');
+    }
+
+    String rowSoLabel(Map<String, dynamic> r) {
+      final m = (r['method'] as String? ?? '').trim();
+      if (m == 'Credit Note' || m == 'Debit Note') return '';
+      if (isVendor) return (r['vendorOrderRef'] as String? ?? '').trim();
+      return (r['proformaNumber'] as String? ?? '').trim();
+    }
+
+    String rowPoLabel(Map<String, dynamic> r) {
+      final m = (r['method'] as String? ?? '').trim();
+      if (m == 'Credit Note' || m == 'Debit Note') return '';
+      if (isVendor) return (r['poNumber'] as String? ?? '').trim();
+      return (r['customerRefNo'] as String? ?? '').trim();
+    }
+
+    String rowDocSubLabel(Map<String, dynamic> r) {
+      final m = (r['method'] as String? ?? '').trim();
+      if (m == 'Credit Note') return 'Credit Note • Non-Cash';
+      if (m == 'Debit Note') return 'Debit Note • Non-Cash';
+      final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
+      if (a < -0.0001) return isVendor ? 'Refund Received' : 'Refund Issued';
+      return '';
+    }
+
+    final tableWidgets = <pw.Widget>[];
+    if (!is57mm) {
+      tableWidgets.add(
+        pw.Table(
+          border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
+          columnWidths: const {
+            0: pw.FlexColumnWidth(2.1),
+            1: pw.FlexColumnWidth(1.5),
+            2: pw.FlexColumnWidth(1.5),
+            3: pw.FlexColumnWidth(1.3),
+            4: pw.FlexColumnWidth(1.1),
+            5: pw.FlexColumnWidth(1.1),
+            6: pw.FlexColumnWidth(1.5),
+          },
+          children: [
+            pw.TableRow(
+              repeat: true,
+              decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+              children: [
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text('Document #', style: ts(d: -0.6, bold: true))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(isVendor ? 'PO #' : 'SO #', style: ts(d: -0.6, bold: true))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(isVendor ? 'SO / Ref #' : 'PO #', style: ts(d: -0.6, bold: true))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('Date', style: ts(d: -0.6, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('Disc.', style: ts(d: -0.6, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('Round', style: ts(d: -0.6, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('Applied', style: ts(d: -0.6, bold: true)))),
+              ],
+            ),
+            for (final r in rows)
+              (() {
+                final m = (r['method'] as String? ?? '').trim();
+                final isNote = m == 'Credit Note' || m == 'Debit Note';
+                final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+                final disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
+                final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
+                final dtRaw = (r['paidAt'] as String? ?? r['baseDate'] as String? ?? '').trim();
+                final dt = dtRaw.isNotEmpty ? DatabaseHelper.formatDateString(dtRaw) : '-';
+                final amtTxt = isNote ? '-${formatMoney(amt.abs())}' : formatMoney(amt.abs());
+                final soVal = rowSoLabel(r);
+                final poVal = rowPoLabel(r);
+                final sub = rowDocSubLabel(r);
+                final col1 = isVendor ? (poVal.isEmpty ? '—' : poVal) : (soVal.isEmpty ? '—' : soVal);
+                final col2 = isVendor ? (soVal.isEmpty ? '—' : soVal) : (poVal.isEmpty ? '—' : poVal);
+                return pw.TableRow(
+                  children: [
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.all(5),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(rowDocLabel(r), style: ts(d: -0.6, bold: true)),
+                          if (sub.isNotEmpty)
+                            pw.Text(sub, style: ts(d: -1.8, italic: true, color: PdfColors.grey700)),
+                        ],
+                      ),
+                    ),
+                    pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(col1, style: ts(d: -0.8))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(col2, style: ts(d: -0.8))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text(dt, style: ts(d: -0.9)))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(disc > 0.005 ? '-${formatMoney(disc)}' : '—', style: ts(d: -0.8)))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(ro.abs() > 0.005 ? '${ro > 0 ? '+' : '-'}${formatMoney(ro.abs())}' : '—', style: ts(d: -0.8)))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(amtTxt, style: ts(d: -0.6, bold: true)))),
+                  ],
+                );
+              }()),
+            pw.TableRow(
+              decoration: const pw.BoxDecoration(color: PdfColors.grey100),
+              children: [
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(isCreditOnly ? 'TOTAL OFFSET' : (sumCredits > 0.005 ? 'NET CASH' : 'TOTAL'), style: ts(d: -0.6, bold: true))),
+                pw.SizedBox(),
+                pw.SizedBox(),
+                pw.SizedBox(),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(sumDisc > 0.005 ? '-${formatMoney(sumDisc)}' : '—', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(sumRo.abs() > 0.005 ? '${sumRo > 0 ? '+' : '-'}${formatMoney(sumRo.abs())}' : '—', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(isCreditOnly ? '-${formatMoney(sumCredits)}' : formatMoney(netCash), style: ts(d: -0.5, bold: true)))),
+              ],
+            ),
+          ],
+        ),
+      );
+    } else {
+      for (final r in rows) {
+        final m = (r['method'] as String? ?? '').trim();
+        final isNote = m == 'Credit Note' || m == 'Debit Note';
+        final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+        final disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
+        final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
+        final amtTxt = isNote ? '-${formatMoney(amt.abs())}' : formatMoney(amt.abs());
+        final soVal = rowSoLabel(r);
+        final poVal = rowPoLabel(r);
+        final sub = rowDocSubLabel(r);
+        final refLine = [
+          if (soVal.isNotEmpty) 'SO: $soVal',
+          if (poVal.isNotEmpty) 'PO: $poVal',
+          if (sub.isNotEmpty) sub,
+        ].join(' | ');
+        tableWidgets.add(
+          build57mmItemBlock(
+            title: refLine.isNotEmpty ? '${rowDocLabel(r)}\n$refLine' : rowDocLabel(r),
+            headers: const ['Disc', 'Round', 'Applied'],
+            values: [
+              disc > 0.005 ? '-${formatMoney(disc)}' : '-',
+              ro.abs() > 0.005 ? '${ro > 0 ? '+' : '-'}${formatMoney(ro.abs())}' : '-',
+              amtTxt,
+            ],
+            alignments: const {
+              0: pw.Alignment.centerRight,
+              1: pw.Alignment.centerRight,
+              2: pw.Alignment.centerRight,
+            },
+          ),
+        );
+      }
+    }
+
+    final netLabel = isCreditOnly
+        ? 'NET CASH (NON-CASH OFFSET)'
+        : (isVendor
+            ? (isRef ? 'NET CASH RECEIVED' : 'NET CASH PAID')
+            : (isRef ? 'NET CASH REFUNDED' : 'NET CASH RECEIVED'));
+
+    final List<pw.Widget> totalsList = [
+      finRow('Gross Documents Allocated', formatMoney(grossApplied)),
+      if (sumCredits > 0.005)
+        finRow(isVendor ? 'Less: Debit Notes (Non-Cash)' : 'Less: Credit Notes (Non-Cash)', '-${formatMoney(sumCredits)}'),
+      if (sumDisc > 0.005)
+        finRow('Less: Settlement Discounts', '-${formatMoney(sumDisc)}'),
+      if (sumRo.abs() > 0.005)
+        finRow('Payment Round-Off / Tolerance', '${sumRo > 0 ? '+' : '-'}${formatMoney(sumRo.abs())}'),
+      pw.SizedBox(height: 3),
+      pw.Container(
+        padding: pw.EdgeInsets.symmetric(vertical: is57mm ? 3 : 5, horizontal: is57mm ? 3 : 6),
+        decoration: pw.BoxDecoration(
+          color: is57mm ? null : PdfColors.grey100,
+          border: const pw.Border(
+            top: pw.BorderSide(color: PdfColors.black, width: 1.0),
+            bottom: pw.BorderSide(color: PdfColors.black, width: 1.0),
+          ),
+        ),
+        child: finRow(netLabel, formatMoney(netCash), bold: true),
+      ),
+      if (isCreditOnly)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 4),
+          child: pw.Text(
+            'Note: Settled strictly via Credit/Debit Note offset. Zero cash/bank movement.',
+            style: ts(d: -1.5, italic: true, color: PdfColors.grey700),
+          ),
+        ),
+      pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 5),
+        child: pw.Text(
+          'Amount in Words: ${_amountInWords(netCash, currencyCode: ((biz['currencyCode'] as String?) ?? '').trim().isNotEmpty ? (biz['currencyCode'] as String) : ((biz['currencySymbol'] as String? ?? appSettingsNotifier.currencySymbol) == '₹' ? 'INR' : (biz['currencySymbol'] as String? ?? appSettingsNotifier.currencySymbol)))}',
+          style: ts(d: is57mm ? -0.8 : -1.2, italic: true, bold: !is57mm),
+        ),
+      ),
+      if (voucherNotes.isNotEmpty)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 4),
+          child: pw.Text(
+            'Remarks: ${voucherNotes.join(' | ')}',
+            style: ts(d: is57mm ? -0.8 : -1.2, color: PdfColors.grey700),
+          ),
+        ),
+    ];
+
+    addDocPages(doc, false, [
+      ...buildDocHeader(
+        docTitle: titleLabel,
+        isCancelled: false,
+        metaLines: [
+          'Voucher #: $voucherLabel',
+          'Date: $issueDate',
+          'Method: $methodStr',
+          if (appSettingsNotifier.enableMultiAccounts && accountNames.isNotEmpty)
+            'Account: ${accountNames.join(', ')}',
+          if (refStr.isNotEmpty) 'Ref / UTR #: $refStr',
+        ],
+        partyLabel: partyLabel,
+        partyName: partyName.isEmpty ? (isVendor ? 'Supplier' : 'Customer') : partyName,
+        partyTaxLabel: taxLabel,
+        partyTaxRegNo: partyTaxRegNo,
+        partyPhone: partyPhone,
+        partyEmail: partyEmail,
+        partyAddress: partyAddress,
+      ),
+      pw.SizedBox(height: is57mm ? 6 : 10),
+      ...tableWidgets,
+      pw.SizedBox(height: is57mm ? 6 : 10),
+      pw.Column(
+        mainAxisSize: pw.MainAxisSize.min,
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        children: [
+          ...totalsList,
+          pw.SizedBox(height: is57mm ? 8 : 16),
+          pw.Center(
+            child: pw.Text(
+              '*** ${isCreditOnly ? 'NON-CASH OFFSET RECORDED' : 'SETTLEMENT RECORDED'} ***',
+              style: ts(d: is57mm ? -0.5 : -1.0, bold: true),
+            ),
+          ),
+          if (!is57mm && appSettingsNotifier.showInvoiceSignatures) ...[
+            pw.SizedBox(height: 28),
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Column(children: [
+                  pw.Container(width: 120, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+                  pw.SizedBox(height: 3),
+                  pw.Text(isVendor ? 'Prepared / Authorised By' : 'Received By', style: ts(d: -1.5)),
+                ]),
+                pw.Column(children: [
+                  pw.Container(width: 120, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+                  pw.SizedBox(height: 3),
+                  pw.Text(isVendor ? 'Supplier Acknowledgement' : 'Customer Signature', style: ts(d: -1.5)),
+                ]),
+              ],
+            ),
+          ],
+          pw.SizedBox(height: 8),
+          pw.Center(
+            child: pw.Text(
+              'Computer-generated ${titleLabel.toLowerCase()} • Rental ERP',
+              style: ts(d: -2.0, italic: true, color: PdfColors.grey700),
+            ),
+          ),
+        ],
+      ),
+    ]);
+
+    return doc.save();
+  }
+
+  /// Mirrored Delivery Challan (A/R — Rule 55 CGST Rules compliant) & Goods Receipt Note / GRN (A/P).
+  /// Auto-fills all business/party tax IDs, HSN/SAC, UOM, assigned serial #s, and transit value,
+  /// with print-ready write-in logistics fields (Transport Mode, Vehicle #, E-Way Bill #, Driver).
+  static Future<Uint8List> generatePdfDispatchOrReceiptNote({
+    required int docId,
+    required bool isVendor,
+    String pageSize = 'A4',
+  }) async {
+    final biz = await DatabaseHelper.getBusinessInfo();
+    final db = await DatabaseHelper.getDatabase();
+    final bool is57mm = pageSize == '57mm';
+    final rawCurrCode = ((biz['currencyCode'] as String?) ?? '').trim();
+    final rawCurrSym = (biz['currencySymbol'] as String? ?? appSettingsNotifier.currencySymbol).trim();
+    final currencyCode = rawCurrCode.isNotEmpty ? rawCurrCode : (rawCurrSym == '₹' ? 'INR' : rawCurrSym);
+    final bizTaxType = (biz['taxType'] as String? ?? 'none').toLowerCase();
+    final isGst = bizTaxType == 'gst';
+    final bizStateCode = (biz['stateCode'] as String? ?? '').trim();
+
+    final String titleLabel = isVendor ? 'GOODS RECEIPT NOTE (GRN)' : 'DELIVERY CHALLAN';
+    final String copyBanner = isVendor
+        ? 'ORIGINAL FOR SUPPLIER  |  DUPLICATE FOR STORES'
+        : 'ORIGINAL FOR CONSIGNEE  |  DUPLICATE FOR TRANSPORTER  |  TRIPLICATE FOR CONSIGNOR';
+    final String partyLabel = isVendor ? 'RECEIVED FROM SUPPLIER' : 'CONSIGNEE / SITE';
+    String docNo = '#$docId';
+    String refNo = '';
+    String extOrderRef = '';
+    String docDate = '-';
+    String returnOrDueDate = '';
+    String partyName = isVendor ? 'Supplier' : 'Customer';
+    String partyAddress = '';
+    String partyPhone = '';
+    String partyEmail = '';
+    String partyTaxRegNo = '';
+    String partyStateCode = '';
+    String notes = '';
+    String reasonForMovement = isVendor
+        ? 'Goods received against Purchase Order'
+        : 'Equipment rental / temporary site use — NOT FOR SALE';
+    bool isRentalMovement = true;
+    bool isCancelled = false;
+    final items = <({
+      String name,
+      String serials,
+      String hsn,
+      String unit,
+      int qty,
+      int secondQty,
+      double declaredValue,
+      String status,
+    })>[];
+
+    if (isVendor) {
+      final po = await db.purchaseOrdersDao.getPurchaseOrderById(docId);
+      if (po == null) throw Exception('Purchase order not found.');
+      docNo = ((po['poNumber'] as String?) ?? '').trim().isNotEmpty
+          ? (po['poNumber'] as String).trim()
+          : 'PO-$docId';
+      refNo = ((po['billNumber'] as String?) ?? '').trim();
+      extOrderRef = ((po['vendorOrderRef'] as String?) ?? '').trim();
+      final orderType = ((po['orderType'] as String?) ?? 'purchase').toLowerCase();
+      isRentalMovement = orderType == 'rental';
+      reasonForMovement = isRentalMovement
+          ? 'Hire-in equipment received for temporary use — NOT FOR SALE'
+          : 'Goods received against Purchase Order';
+      final rawDate = ((po['receivedDate'] as String?) ?? '').trim().isNotEmpty
+          ? (po['receivedDate'] as String).trim()
+          : ((po['orderDate'] as String?) ?? '').trim();
+      docDate = rawDate.isNotEmpty ? DatabaseHelper.formatDateString(rawDate) : '-';
+      final expRaw = ((po['expectedDeliveryDate'] as String?) ?? '').trim();
+      if (expRaw.isNotEmpty) returnOrDueDate = DatabaseHelper.formatDateString(expRaw);
+      final supId = po['supplierId'] as int?;
+      final supplier = (supId != null ? await db.partiesDao.getPartyById(supId) : null) ?? <String, dynamic>{};
+      partyName = ((supplier['name'] as String?) ?? (po['supplierName'] as String?) ?? 'Supplier').trim();
+      partyAddress = ((supplier['address'] as String?) ?? (po['supplierAddress'] as String?) ?? '').trim();
+      partyPhone = ((supplier['phone'] as String?) ?? (po['supplierPhone'] as String?) ?? '').trim();
+      partyEmail = ((supplier['email'] as String?) ?? '').trim();
+      partyTaxRegNo = ((supplier['taxRegNo'] as String?) ?? '').trim();
+      partyStateCode = ((supplier['stateCode'] as String?) ?? '').trim();
+      notes = ((po['notes'] as String?) ?? '').trim();
+      isCancelled = (po['isCancelled'] as int? ?? 0) == 1;
+      final poItems = await db.purchaseOrdersDao.getPurchaseOrderItemsWithName(docId);
+      for (final r in poItems) {
+        if ((r['itemType'] as String? ?? 'goods').toLowerCase() == 'service') continue;
+        final q = (r['qty'] as num?)?.toInt() ?? 0;
+        final rec = (r['receivedQty'] as num?)?.toInt() ?? 0;
+        final dmg = (r['damagedQty'] as num?)?.toInt() ?? 0;
+        final effRec = (rec == 0 && dmg == 0 && (po['isReceived'] as int? ?? 1) == 1) ? q : rec;
+        final unitCost = (r['unitCost'] as num?)?.toDouble() ?? 0.0;
+        final rawLt = (r['lineTotal'] as num?)?.toDouble() ?? 0.0;
+        final val = rawLt > 0 ? rawLt : (q * unitCost);
+        items.add((
+          name: (r['itemName'] as String? ?? 'Item').trim(),
+          serials: '',
+          hsn: (r['taxCode'] as String? ?? '').trim(),
+          unit: (r['billingUnit'] as String? ?? 'nos').trim(),
+          qty: q,
+          secondQty: effRec,
+          declaredValue: val,
+          status: dmg > 0 ? 'Dmg: $dmg' : (effRec >= q ? 'Received' : 'Pending'),
+        ));
+      }
+    } else {
+      final rows = await DatabaseHelper.getRentalsByOrder(docId);
+      if (rows.isEmpty) throw Exception('Order not found.');
+      final grp = RentalGroup(orderId: docId, items: rows);
+      isRentalMovement = !grp.isSale;
+      reasonForMovement = grp.isSale
+          ? 'Goods dispatched for direct sale / delivery'
+          : 'Equipment sent strictly for temporary rental / site use — NOT FOR SALE';
+      docNo = grp.proformaNumber.trim().isNotEmpty
+          ? grp.proformaNumber.trim()
+          : (grp.invoiceNumber.trim().isNotEmpty ? grp.invoiceNumber.trim() : 'ORD-$docId');
+      refNo = grp.invoiceNumber.trim() != docNo ? grp.invoiceNumber.trim() : '';
+      extOrderRef = grp.customerRefNo.trim();
+      docDate = grp.checkoutDate.isNotEmpty ? DatabaseHelper.formatDateString(grp.checkoutDate) : '-';
+      final expRaw = (rows.first['expectedReturnDate'] as String? ?? '').trim();
+      if (expRaw.isNotEmpty) returnOrDueDate = DatabaseHelper.formatDateString(expRaw);
+      final custId = (rows.first['customerId'] as int?);
+      final party = (custId != null ? await db.partiesDao.getPartyById(custId) : null) ?? <String, dynamic>{};
+      partyName = grp.contractor.trim().isNotEmpty ? grp.contractor.trim() : 'Customer';
+      partyAddress = grp.address.trim().isNotEmpty ? grp.address.trim() : ((party['address'] as String?) ?? '').trim();
+      partyPhone = grp.phone.trim().isNotEmpty ? grp.phone.trim() : ((party['phone'] as String?) ?? '').trim();
+      partyEmail = ((party['email'] as String?) ?? '').trim();
+      partyTaxRegNo = ((party['taxRegNo'] as String?) ?? (rows.first['taxRegNo'] as String?) ?? '').trim();
+      partyStateCode = ((party['stateCode'] as String?) ?? '').trim();
+      notes = grp.notes.trim();
+      isCancelled = grp.isCancelled;
+
+      // Map assigned serialized asset numbers per itemId when present
+      final serialByItem = <int, List<String>>{};
+      try {
+        final unitRows = await db.rawQuery(
+          'SELECT itemId, serialNo FROM asset_units WHERE currentOrderId = ?',
+          [docId],
+        );
+        for (final u in unitRows) {
+          final iId = u['itemId'] as int?;
+          final sNo = (u['serialNo'] as String? ?? '').trim();
+          if (iId != null && sNo.isNotEmpty) {
+            (serialByItem[iId] ??= []).add(sNo);
+          }
+        }
+      } catch (_) {}
+
+      for (final r in rows) {
+        if ((r['itemType'] as String? ?? 'goods').toLowerCase() == 'service') continue;
+        final q = (r['qty'] as num?)?.toInt() ?? 0;
+        final itemId = r['itemId'] as int?;
+        final ret = (r['returned'] as int? ?? 0) == 1;
+        final dmg = (r['damagedQty'] as num?)?.toInt() ?? 0;
+        final unitRate = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
+        final costBasis = (r['costBasis'] as num?)?.toDouble() ?? 0.0;
+        final transitVal = grp.isSale ? (q * unitRate) : (costBasis > 0 ? (q * costBasis) : (q * unitRate));
+        final serialList = itemId != null ? (serialByItem[itemId] ?? const <String>[]) : const <String>[];
+        final rawUnit = (r['unit'] as String? ?? '').trim();
+        final billingUnit = (r['billingUnit'] as String? ?? '').trim();
+        items.add((
+          name: (r['itemName'] as String? ?? 'Item').trim(),
+          serials: serialList.join(', '),
+          hsn: (r['taxCode'] as String? ?? '').trim(),
+          unit: rawUnit.isNotEmpty ? rawUnit : (billingUnit.isNotEmpty ? billingUnit : 'nos'),
+          qty: q,
+          secondQty: ret ? q : 0,
+          declaredValue: transitVal,
+          status: (r['isCancelled'] as int? ?? 0) == 1
+              ? 'Cancelled'
+              : (dmg > 0 ? 'Dmg: $dmg' : (ret ? 'Returned' : 'Dispatched')),
+        ));
+      }
+    }
+
+    final countryCode = (biz['countryCode'] as String? ?? appSettingsNotifier.activeCountryCode).trim();
+    final tax = DatabaseHelper.buildTaxSettings(
+      (biz['taxType'] as String? ?? 'none'),
+      (biz['taxMode'] as String? ?? 'exclusive'),
+      (biz['taxRate'] as num?)?.toDouble() ?? 0.0,
+      (biz['taxRegNo'] as String? ?? ''),
+      countryCode: countryCode,
+    );
+    final taxLabel = (tax['label'] as String? ?? 'Tax ID').trim();
+    final doc = pw.Document();
+    final theme = await _preparePdfTheme(biz, tax, is57mm ? 7.5 : 9.5, is57mm, showTaxReg: true);
+    final ts = theme['ts'] as pw.TextStyle Function({double d, bool bold, bool italic, PdfColor color});
+    final addDocPages = theme['addDocPages'] as void Function(pw.Document, bool, List<pw.Widget>);
+    final buildDocHeader = theme['buildDocumentHeader'] as List<pw.Widget> Function({
+      required String docTitle,
+      required List<String> metaLines,
+      required String partyLabel,
+      required String partyName,
+      String partyTaxLabel,
+      String partyTaxRegNo,
+      String partyPhone,
+      String partyEmail,
+      String partyAddress,
+      required bool isCancelled,
+    });
+    final totalUnits = items.fold<int>(0, (s, e) => s + e.qty);
+    final totalSecond = items.fold<int>(0, (s, e) => s + e.secondQty);
+    final totalDeclaredValue = items.fold<double>(0.0, (s, e) => s + e.declaredValue);
+    final hasAnyValue = totalDeclaredValue > 0.005;
+
+    final resolvedPartyState = TaxReportFormatter.resolveStateCode(
+      explicitStateCode: partyStateCode,
+      taxRegNo: partyTaxRegNo,
+      countryCode: countryCode,
+    );
+    final resolvedBizState = TaxReportFormatter.resolveStateCode(
+      explicitStateCode: bizStateCode,
+      taxRegNo: (biz['taxRegNo'] as String? ?? ''),
+      countryCode: countryCode,
+    );
+    final effectivePos = resolvedPartyState.isNotEmpty ? resolvedPartyState : resolvedBizState;
+    final formattedPos = TaxReportFormatter.formatPlaceOfSupply(effectivePos, countryCode: countryCode);
+    final placeOfSupply = formattedPos.isNotEmpty ? 'Place of Supply: $formattedPos' : '';
+
+    addDocPages(doc, isCancelled, [
+      if (!is57mm)
+        pw.Container(
+          width: double.infinity,
+          padding: const pw.EdgeInsets.symmetric(vertical: 2, horizontal: 6),
+          margin: const pw.EdgeInsets.only(bottom: 4),
+          decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            border: pw.Border.all(color: PdfColors.grey400, width: 0.4),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text(
+                (!isVendor && isGst) ? 'RULE 55 CGST RULES, 2017' : (isVendor ? 'GOODS RECEIPT RECORD' : 'DELIVERY / DISPATCH CHALLAN'),
+                style: ts(d: -2.0, bold: true, color: PdfColors.grey800),
+              ),
+              pw.Text(copyBanner, style: ts(d: -2.2, color: PdfColors.grey700)),
+            ],
+          ),
+        ),
+      ...buildDocHeader(
+        docTitle: titleLabel,
+        isCancelled: isCancelled,
+        metaLines: [
+          '${isVendor ? 'GRN' : 'Challan'} #: $docNo',
+          if (refNo.isNotEmpty) '${isVendor ? 'Bill' : 'Invoice'} #: $refNo',
+          if (extOrderRef.isNotEmpty) '${isVendor ? 'Vendor SO' : 'PO'} #: $extOrderRef',
+          'Date: $docDate',
+          if (returnOrDueDate.isNotEmpty) '${isVendor ? 'Expected' : 'Return Due'}: $returnOrDueDate',
+          if (placeOfSupply.isNotEmpty) placeOfSupply,
+        ],
+        partyLabel: partyLabel,
+        partyName: partyName,
+        partyTaxLabel: taxLabel,
+        partyTaxRegNo: partyTaxRegNo,
+        partyPhone: partyPhone,
+        partyEmail: partyEmail,
+        partyAddress: partyAddress,
+      ),
+      if (!is57mm)
+        pw.Container(
+          width: double.infinity,
+          margin: const pw.EdgeInsets.only(bottom: 6),
+          padding: const pw.EdgeInsets.all(5),
+          decoration: pw.BoxDecoration(
+            border: pw.Border.all(color: PdfColors.grey400, width: 0.4),
+          ),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text('Reason for Movement: $reasonForMovement', style: ts(d: -1.0, bold: true)),
+              pw.SizedBox(height: 5),
+              pw.Row(
+                children: [
+                  pw.Expanded(child: pw.Text('Mode: Road / ____________', style: ts(d: -1.3, color: PdfColors.grey800))),
+                  pw.Expanded(child: pw.Text('Vehicle #: _______________', style: ts(d: -1.3, color: PdfColors.grey800))),
+                  pw.Expanded(child: pw.Text('E-Way Bill #: _____________', style: ts(d: -1.3, color: PdfColors.grey800))),
+                  pw.Expanded(child: pw.Text('Driver / LR: ______________', style: ts(d: -1.3, color: PdfColors.grey800))),
+                ],
+              ),
+            ],
+          ),
+        )
+      else ...[
+        pw.Text('Reason: $reasonForMovement', style: ts(d: -0.8, bold: true)),
+        pw.Text('Veh #: ____________  EWB: ____________', style: ts(d: -0.8, color: PdfColors.grey700)),
+        pw.SizedBox(height: 3),
+      ],
+      if (is57mm) ...[
+        pw.Divider(height: 4, borderStyle: pw.BorderStyle.dashed),
+        for (final it in items) ...[
+          pw.Text(
+            '${it.name}${it.hsn.isNotEmpty ? ' (${it.hsn})' : ''}',
+            style: ts(d: 0, bold: true),
+          ),
+          if (it.serials.isNotEmpty)
+            pw.Text('S/N: ${it.serials}', style: ts(d: -1.0, italic: true, color: PdfColors.grey700)),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('${it.qty} ${it.unit}', style: ts(d: -0.5)),
+              pw.Text('${isVendor ? 'Rec' : 'Ret'}: ${it.secondQty}', style: ts(d: -0.5)),
+              pw.Text(it.status, style: ts(d: -0.5, bold: true)),
+            ],
+          ),
+          pw.Divider(height: 4, thickness: 0.3, borderStyle: pw.BorderStyle.dashed),
+        ],
+      ] else
+        pw.Table(
+          border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
+          columnWidths: {
+            0: const pw.FixedColumnWidth(22),
+            1: const pw.FlexColumnWidth(3.4),
+            2: const pw.FlexColumnWidth(1.2),
+            3: const pw.FixedColumnWidth(38),
+            4: const pw.FixedColumnWidth(34),
+            5: const pw.FixedColumnWidth(38),
+            if (hasAnyValue) 6: const pw.FlexColumnWidth(1.4),
+            hasAnyValue ? 7 : 6: const pw.FlexColumnWidth(1.2),
+          },
+          children: [
+            pw.TableRow(
+              repeat: true,
+              decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+              children: [
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('#', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Text('Item Description / Serial #', style: ts(d: -0.8, bold: true))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('HSN/SAC', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('UOM', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('Qty', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text(isVendor ? 'Rec\'d' : 'Ret\'d', style: ts(d: -0.8, bold: true)))),
+                if (hasAnyValue)
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(isRentalMovement ? 'Est. Value' : 'Value', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('Status', style: ts(d: -0.8, bold: true)))),
+              ],
+            ),
+            for (int i = 0; i < items.length; i++)
+              pw.TableRow(
+                children: [
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('${i + 1}', style: ts(d: -0.9)))),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.all(4),
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(items[i].name, style: ts(d: -0.7, bold: true)),
+                        if (items[i].serials.isNotEmpty)
+                          pw.Text('S/N: ${items[i].serials}', style: ts(d: -1.8, italic: true, color: PdfColors.grey700)),
+                      ],
+                    ),
+                  ),
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text(items[i].hsn.isEmpty ? '—' : items[i].hsn, style: ts(d: -0.9)))),
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text(items[i].unit, style: ts(d: -0.9)))),
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('${items[i].qty}', style: ts(d: -0.8, bold: true)))),
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('${items[i].secondQty}', style: ts(d: -0.9)))),
+                  if (hasAnyValue)
+                    pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(items[i].declaredValue > 0 ? formatMoney(items[i].declaredValue) : '—', style: ts(d: -0.9)))),
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text(items[i].status, style: ts(d: -0.9)))),
+                ],
+              ),
+            pw.TableRow(
+              decoration: const pw.BoxDecoration(color: PdfColors.grey100),
+              children: [
+                pw.SizedBox(),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Text('TOTAL', style: ts(d: -0.8, bold: true))),
+                pw.SizedBox(),
+                pw.SizedBox(),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('$totalUnits', style: ts(d: -0.8, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('$totalSecond', style: ts(d: -0.8, bold: true)))),
+                if (hasAnyValue)
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(formatMoney(totalDeclaredValue), style: ts(d: -0.8, bold: true)))),
+                pw.SizedBox(),
+              ],
+            ),
+          ],
+        ),
+      pw.SizedBox(height: is57mm ? 5 : 8),
+      if (hasAnyValue && !is57mm)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 4),
+          child: pw.Text(
+            'Declared Value in Words: ${_amountInWords(totalDeclaredValue, currencyCode: currencyCode)}',
+            style: ts(d: -1.3, italic: true),
+          ),
+        ),
+      if (is57mm)
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 3),
+          decoration: const pw.BoxDecoration(
+            border: pw.Border(
+              top: pw.BorderSide(color: PdfColors.black, width: 0.9),
+              bottom: pw.BorderSide(color: PdfColors.black, width: 0.9),
+            ),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('Total Units: $totalUnits', style: ts(d: 0, bold: true)),
+              pw.Text('${isVendor ? 'Rec\'d' : 'Ret\'d'}: $totalSecond', style: ts(d: 0, bold: true)),
+            ],
+          ),
+        ),
+      if (notes.isNotEmpty) ...[
+        pw.SizedBox(height: 5),
+        pw.Text('Notes: $notes', style: ts(d: -1.2, italic: true, color: PdfColors.grey700)),
+      ],
+      pw.SizedBox(height: 6),
+      pw.Container(
+        width: double.infinity,
+        padding: pw.EdgeInsets.all(is57mm ? 3 : 5),
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: PdfColors.grey400, width: 0.4),
+        ),
+        child: pw.Text(
+          isVendor
+              ? 'Declaration: Goods received above are subject to physical inspection & verification against Purchase Order terms. Discrepancies/damages are noted under Status.'
+              : (isRentalMovement
+                  ? 'Declaration: 1. Goods above are moving strictly for temporary rental/site use and do not involve transfer of ownership. 2. Tax invoice for rental charges will be raised separately as per agreed terms.'
+                  : 'Declaration: Certified that particulars above are true and goods were dispatched in good working condition.'),
+          style: ts(d: is57mm ? -1.2 : -1.8, color: PdfColors.grey700),
+        ),
+      ),
+      pw.SizedBox(height: is57mm ? 14 : 28),
+      if (is57mm)
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Container(width: 75, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+            pw.Text(isVendor ? 'Received & Checked By' : 'Dispatched By', style: ts(d: -1.0)),
+            pw.SizedBox(height: 16),
+            pw.Container(width: 75, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+            pw.Text('Transporter / Driver', style: ts(d: -1.0)),
+            pw.SizedBox(height: 16),
+            pw.Container(width: 75, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+            pw.Text(isVendor ? 'Supplier Signature' : 'Received in Good Condition', style: ts(d: -1.0)),
+          ],
+        )
+      else
+        pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Column(children: [
+              pw.Container(width: 130, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+              pw.SizedBox(height: 3),
+              pw.Text(isVendor ? 'Received & Inspected By' : 'Prepared / Dispatched By', style: ts(d: -1.2, bold: true)),
+              pw.Text('Name / Sign / Date', style: ts(d: -2.0, color: PdfColors.grey700)),
+            ]),
+            pw.Column(children: [
+              pw.Container(width: 130, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+              pw.SizedBox(height: 3),
+              pw.Text('Transporter / Driver', style: ts(d: -1.2, bold: true)),
+              pw.Text('Name / Vehicle / Sign', style: ts(d: -2.0, color: PdfColors.grey700)),
+            ]),
+            pw.Column(children: [
+              pw.Container(width: 135, decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColors.black, width: 0.6)))),
+              pw.SizedBox(height: 3),
+              pw.Text(isVendor ? 'Supplier Representative' : 'Receiver (Good Condition)', style: ts(d: -1.2, bold: true)),
+              pw.Text('Name / Stamp / Date / Sign', style: ts(d: -2.0, color: PdfColors.grey700)),
+            ]),
+          ],
+        ),
+      pw.SizedBox(height: 8),
+      pw.Center(
+        child: pw.Text(
+          'Computer-generated ${isVendor ? 'goods receipt note' : 'delivery challan'} • Rental ERP',
+          style: ts(d: -2.0, italic: true, color: PdfColors.grey700),
+        ),
+      ),
+    ]);
 
     return doc.save();
   }

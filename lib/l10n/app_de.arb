@@ -740,5 +740,16 @@
     "cndnItemDetailsUnavailable":  "Artikeldetails nicht verfügbar.",
     "biDefaultTaxRateLabel":  "Standard-{taxType} %",
     "biDefaultTaxRateHelper":  "Falls Artikel-Steuersatz leer ist",
-    "invTaxPercentHelper":  "0 für steuerfrei • Leer lassen für Unternehmens-Steuersatz"
+    "invTaxPercentHelper":  "0 für steuerfrei • Leer lassen für Unternehmens-Steuersatz",
+    "modeCustomerOrderTitle":  "Neuer Kundenauftrag",
+    "modeSupplierOrderTitle":  "Neue Lieferantenbestellung",
+    "modeArSubtitle":  "Forderungen (A/R)",
+    "modeApSubtitle":  "Verbindlichkeiten (A/P)",
+    "modeRentalOrderTitle":  "Mietauftrag",
+    "modeRentalOrderSubtitle":  "Artikel vermieten (täglich/monatlich, mit Rückgabe)",
+    "modePurchaseOrderTitle":  "Bestellung (Kauf)",
+    "modePurchaseOrderSubtitle":  "Bestand dauerhaft kaufen (erhöht Lager)",
+    "tabTrialBalance":  "Summen- & Saldenliste",
+    "tabBalanceSheet":  "Bilanz",
+    "expRevTitle":  "Ausgaben & Einnahmen"
 }

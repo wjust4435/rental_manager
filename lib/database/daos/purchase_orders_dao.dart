@@ -29,7 +29,7 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase>
   PurchaseOrdersDao(super.attachedDatabase);
 
   static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, ''), '^') 
+               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, '') || '|' || COALESCE(i.itemType, 'goods'), '^') 
                 FROM purchase_order_items poi 
                 LEFT JOIN items i ON poi.itemId = i.id 
                 WHERE poi.poId = po.id) as itemsSummary''';
@@ -43,7 +43,8 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase>
   Future<List<Map<String, dynamic>>> getPurchaseOrderItemsWithName(int poId) async {
     final rows = await customSelect(
       '''
-      SELECT poi.*, COALESCE(i.name, 'Item #' || poi.itemId) as itemName, COALESCE(i.unit, '') as unit
+      SELECT poi.*, COALESCE(i.name, 'Item #' || poi.itemId) as itemName, COALESCE(i.unit, '') as unit,
+             COALESCE(i.itemType, 'goods') as itemType
       FROM purchase_order_items poi
       LEFT JOIN items i ON poi.itemId = i.id
       WHERE poi.poId = ?
@@ -69,6 +70,7 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase>
                COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), 'Unknown Supplier') as supplierName, 
                COALESCE(c.phone, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone, 
                COALESCE(c.phone2, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone2,
+               COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount,
 $_poItemsSummarySql
         FROM purchase_orders po 
         LEFT JOIN customers c ON po.supplierId = c.id 
@@ -178,6 +180,7 @@ $_poItemsSummarySql
           supplierId: Value(poData['supplierId'] as int?),
           poNumber: Value(finalPoNumber),
           billNumber: Value((poData['billNumber'] as String?) ?? ''),
+          vendorOrderRef: Value((poData['vendorOrderRef'] as String?) ?? ''),
           orderDate: Value(orderDateStr),
           receivedDate: Value(recDateStr),
           expectedDeliveryDate: Value((poData['expectedDeliveryDate'] as String?) ?? ''),
@@ -196,6 +199,7 @@ $_poItemsSummarySql
           paymentTermDays: Value(paymentTermDays),
           dueDate: Value(dueDate),
           orderType: Value(isVendorRental ? 'rental' : 'purchase'),
+          isReverseCharge: Value(((poData['isReverseCharge'] as num?)?.toInt() ?? 0) == 1 ? 1 : 0),
         ),
       );
 
@@ -214,6 +218,8 @@ $_poItemsSummarySql
             method: paymentMethod,
             paidAt: orderDateStr,
             batchId: Value(voucherId),
+            cashAccountId: Value(poData['cashAccountId'] as int?),
+            kind: Value(amtPaid < -0.0001 ? 'refund' : (isVendorRental ? 'deposit' : 'payment')),
           ),
         );
       }
@@ -245,7 +251,7 @@ $_poItemsSummarySql
         if (isReceived && !isVendorRental) {
           final existingItem = await (select(items)..where((i) => i.id.equals(itemId)))
               .getSingleOrNull();
-          if (existingItem != null) {
+          if (existingItem != null && (existingItem.itemType ?? 'goods').toLowerCase() != 'service') {
             final oldQty = (existingItem.total - (existingItem.lostQty ?? 0)).clamp(0, existingItem.total);
             final oldPrice = existingItem.purchasePrice ?? 0.0;
             final newQtyTotal = oldQty + qty;
@@ -402,7 +408,7 @@ $_poItemsSummarySql
         if (acceptedQty > 0) {
           final existingItem = await (select(items)..where((i) => i.id.equals(itemId)))
               .getSingleOrNull();
-          if (existingItem != null) {
+          if (existingItem != null && (existingItem.itemType ?? 'goods').toLowerCase() != 'service') {
             final oldQty = (existingItem.total - (existingItem.lostQty ?? 0)).clamp(0, existingItem.total);
             final oldPrice = existingItem.purchasePrice ?? 0.0;
             final unitCost = (item['unitCost'] as num?)?.toDouble() ?? (row.unitCost ?? 0.0);
@@ -507,6 +513,13 @@ $_poItemsSummarySql
       final poItems = await (select(purchaseOrderItems)
             ..where((p) => p.poId.equals(poId)))
           .get();
+      final itemIds = poItems.map((p) => p.itemId).whereType<int>().toSet();
+      final itemRows = itemIds.isEmpty
+          ? const <Item>[]
+          : await (select(items)..where((it) => it.id.isIn(itemIds))).get();
+      final itemTypeById = {
+        for (final it in itemRows) it.id: (it.itemType ?? 'goods').toLowerCase(),
+      };
 
       double sumBase = 0.0;
       double sumTax = 0.0;
@@ -517,10 +530,12 @@ $_poItemsSummarySql
         final rate = poi.unitCost ?? 0.0;
         final unit = (poi.billingUnit ?? 'day') == 'month' ? 'month' : 'day';
         final taxRate = poi.taxRate ?? 0.0;
+        final itemType = itemTypeById[poi.itemId] ?? 'goods';
         final lineRaw = calcLineRentFn({
           'qty': qty,
           'rentalRate': rate,
           'billingUnit': unit,
+          'itemType': itemType,
           'checkoutDate': orderDateStr,
           'returnDate': returnDate,
           'returned': 1,
@@ -624,6 +639,7 @@ $_poItemsSummarySql
     required bool isReceivedBill,
     required bool allowFinalInvoiceEditing,
     required String billNumber,
+    String? vendorOrderRef,
     required String orderDateIso,
     required String expectedDeliveryIso,
     required String notes,
@@ -679,6 +695,7 @@ $_poItemsSummarySql
       await (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
         PurchaseOrdersCompanion(
           billNumber: Value(billNumber.trim()),
+          vendorOrderRef: vendorOrderRef != null ? Value(vendorOrderRef.trim()) : const Value.absent(),
           orderDate: Value(orderDateIso),
           expectedDeliveryDate: Value(expectedDeliveryIso),
           notes: Value(notes.trim()),
@@ -745,11 +762,12 @@ $_poItemsSummarySql
             if (effectiveReceived > 0) {
               final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
                   .getSingleOrNull();
-              if (itemRow != null) {
+              if (itemRow != null && (itemRow.itemType ?? 'goods').toLowerCase() != 'service') {
                 final total = itemRow.total;
                 final rented = itemRow.rented ?? 0;
                 final lostQty = itemRow.lostQty ?? 0;
-                if (total - effectiveReceived < rented + lostQty) {
+                final repairQty = itemRow.underRepairQty ?? 0;
+                if (total - effectiveReceived < rented + lostQty + repairQty) {
                   throw Exception(
                     'Cannot cancel PO: reversing $effectiveReceived unit(s) of "${itemRow.name}" would drop serviceable stock below $rented currently rented unit(s).',
                   );

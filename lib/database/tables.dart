@@ -39,6 +39,14 @@ class Items extends Table {
       real().named('defaultRentalRate').nullable()();
   RealColumn get defaultSalePrice =>
       real().named('defaultSalePrice').nullable()();
+  IntColumn get underRepairQty =>
+      integer().named('underRepairQty').nullable().withDefault(const Constant(0))();
+  IntColumn get trackSerials =>
+      integer().named('trackSerials').nullable().withDefault(const Constant(0))();
+  TextColumn get itemType =>
+      text().named('itemType').nullable().withDefault(const Constant('goods'))();
+  TextColumn get rentalTaxCode =>
+      text().named('rentalTaxCode').nullable().withDefault(const Constant(''))();
 }
 
 /// Customer rental & direct sale order line items.
@@ -99,6 +107,8 @@ class Rentals extends Table {
       text().named('expectedReturnDate').nullable().withDefault(const Constant(''))();
   TextColumn get orderType =>
       text().named('orderType').nullable().withDefault(const Constant('rental'))();
+  RealColumn get costBasis =>
+      real().named('costBasis').nullable().withDefault(const Constant(0.0))();
 }
 
 /// Unified Customers & Suppliers directory.
@@ -143,6 +153,10 @@ class Customers extends Table {
       text().named('paymentLink').nullable().withDefault(const Constant(''))();
   IntColumn get paymentTermDays =>
       integer().named('paymentTermDays').nullable()();
+  IntColumn get taxExempt =>
+      integer().named('taxExempt').nullable().withDefault(const Constant(0))();
+  TextColumn get exemptionCertNo =>
+      text().named('exemptionCertNo').nullable().withDefault(const Constant(''))();
 }
 
 /// Customer order headers (Proforma / Final Invoice & frozen tax snapshot).
@@ -176,6 +190,10 @@ class Orders extends Table {
       text().named('dueDate').nullable().withDefault(const Constant(''))();
   TextColumn get orderType =>
       text().named('orderType').nullable().withDefault(const Constant('rental'))();
+  IntColumn get isReverseCharge =>
+      integer().named('isReverseCharge').nullable().withDefault(const Constant(0))();
+  TextColumn get vendorOrderRef =>
+      text().named('vendorOrderRef').nullable().withDefault(const Constant(''))();
 }
 
 /// Customer (A/R) payment & bad-debt recovery logs.
@@ -203,6 +221,10 @@ class PaymentLogs extends Table {
       real().named('roundOff').nullable().withDefault(const Constant(0.0))();
   IntColumn get isRecovery =>
       integer().named('isRecovery').nullable().withDefault(const Constant(0))();
+  TextColumn get kind =>
+      text().named('kind').nullable().withDefault(const Constant('payment'))();
+  IntColumn get cashAccountId => integer().named('cashAccountId').nullable()();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
 }
 
 /// Vendor (A/P) payment logs linked to purchase_orders.
@@ -223,6 +245,12 @@ class VendorPaymentLogs extends Table {
       real().nullable().withDefault(const Constant(0.0))();
   RealColumn get roundOff =>
       real().named('roundOff').nullable().withDefault(const Constant(0.0))();
+  TextColumn get kind =>
+      text().named('kind').nullable().withDefault(const Constant('payment'))();
+  IntColumn get isCleared =>
+      integer().named('isCleared').nullable().withDefault(const Constant(0))();
+  IntColumn get cashAccountId => integer().named('cashAccountId').nullable()();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
 }
 
 /// Company profile, tax config, currency & payment details (singleton id = 1).
@@ -281,6 +309,10 @@ class BusinessInfos extends Table {
       real().named('openingBankBalance').nullable().withDefault(const Constant(0.0))();
   TextColumn get openingBalanceDate =>
       text().named('openingBalanceDate').nullable().withDefault(const Constant(''))();
+  IntColumn get enableRcm =>
+      integer().named('enableRcm').nullable().withDefault(const Constant(0))();
+  RealColumn get b2clThreshold =>
+      real().named('b2clThreshold').nullable().withDefault(const Constant(100000.0))();
 }
 
 /// Auto-increment document numbering sequences (INV, PRO, PO, BILL, CUST, VEND).
@@ -320,6 +352,8 @@ class Expenses extends Table {
       integer().named('isReimbursement').nullable().withDefault(const Constant(0))();
   TextColumn get voucherNo =>
       text().named('voucherNo').nullable().withDefault(const Constant(''))();
+  IntColumn get cashAccountId => integer().named('cashAccountId').nullable()();
+  IntColumn get toCashAccountId => integer().named('toCashAccountId').nullable()();
 }
 
 /// Legacy suppliers table (kept for migration compatibility).
@@ -383,6 +417,10 @@ class PurchaseOrders extends Table {
       text().named('dueDate').nullable().withDefault(const Constant(''))();
   TextColumn get orderType =>
       text().named('orderType').nullable().withDefault(const Constant('purchase'))();
+  IntColumn get isReverseCharge =>
+      integer().named('isReverseCharge').nullable().withDefault(const Constant(0))();
+  TextColumn get vendorOrderRef =>
+      text().named('vendorOrderRef').nullable().withDefault(const Constant(''))();
 }
 
 /// Line items belonging to purchase_orders.
@@ -535,4 +573,103 @@ class ExpenseCategories extends Table {
       integer().named('isSystem').withDefault(const Constant(0))();
   IntColumn get sortOrder =>
       integer().named('sortOrder').withDefault(const Constant(0))();
+}
+
+/// Optional serialized individual units linked to items where trackSerials = 1.
+class AssetUnits extends Table {
+  @override
+  String get tableName => 'asset_units';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get itemId => integer()
+      .named('itemId')
+      .references(Items, #id, onDelete: KeyAction.cascade)();
+  TextColumn get serialNo => text().named('serialNo')();
+  TextColumn get status =>
+      text().withDefault(const Constant('available'))(); // available|rented|repair|lost|sold
+  TextColumn get purchaseDate =>
+      text().named('purchaseDate').nullable().withDefault(const Constant(''))();
+  RealColumn get purchaseCost =>
+      real().named('purchaseCost').nullable().withDefault(const Constant(0.0))();
+  IntColumn get currentOrderId => integer().named('currentOrderId').nullable()();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
+}
+
+/// User-defined Cash/Bank/Wallet sub-accounts (opt-in beyond default Cash & Bank).
+class CashAccounts extends Table {
+  @override
+  String get tableName => 'cash_accounts';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get name => text()();
+  TextColumn get baseType =>
+      text().named('baseType').withDefault(const Constant('bank'))(); // cash|bank
+  RealColumn get openingBalance =>
+      real().named('openingBalance').nullable().withDefault(const Constant(0.0))();
+  IntColumn get isActive =>
+      integer().named('isActive').nullable().withDefault(const Constant(1))();
+  TextColumn get notes => text().nullable().withDefault(const Constant(''))();
+}
+
+/// Append-only audit trail capturing create/edit/void/delete events silently.
+class AuditLogs extends Table {
+  @override
+  String get tableName => 'audit_logs';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get entityType => text().named('entityType')();
+  IntColumn get entityId => integer().named('entityId').nullable()();
+  TextColumn get action => text()();
+  TextColumn get summary => text().nullable().withDefault(const Constant(''))();
+  TextColumn get beforeJson =>
+      text().named('beforeJson').nullable().withDefault(const Constant(''))();
+  TextColumn get afterJson =>
+      text().named('afterJson').nullable().withDefault(const Constant(''))();
+  TextColumn get createdAt => text().named('createdAt')();
+}
+
+/// Standard double-entry Chart of Accounts (used by opt-in GL & Trial Balance / Balance Sheet).
+class ChartOfAccounts extends Table {
+  @override
+  String get tableName => 'chart_of_accounts';
+
+  @override
+  Set<Column> get primaryKey => {code};
+
+  TextColumn get code => text()();
+  TextColumn get name => text()();
+  TextColumn get type => text()(); // asset|liability|equity|income|expense
+  IntColumn get isSystem =>
+      integer().named('isSystem').nullable().withDefault(const Constant(1))();
+}
+
+/// Balanced double-entry journal headers.
+class JournalEntries extends Table {
+  @override
+  String get tableName => 'journal_entries';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get entryNo =>
+      text().named('entryNo').nullable().withDefault(const Constant(''))();
+  TextColumn get entryDate => text().named('entryDate')();
+  TextColumn get sourceType =>
+      text().named('sourceType').nullable().withDefault(const Constant(''))();
+  IntColumn get sourceId => integer().named('sourceId').nullable()();
+  TextColumn get memo => text().nullable().withDefault(const Constant(''))();
+  TextColumn get createdAt => text().named('createdAt')();
+}
+
+/// Double-entry debit/credit posting lines (SUM(debit) == SUM(credit)).
+class JournalLines extends Table {
+  @override
+  String get tableName => 'journal_lines';
+
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get journalEntryId => integer()
+      .named('journalEntryId')
+      .references(JournalEntries, #id, onDelete: KeyAction.cascade)();
+  TextColumn get accountCode => text().named('accountCode')();
+  RealColumn get debit => real().withDefault(const Constant(0.0))();
+  RealColumn get credit => real().withDefault(const Constant(0.0))();
+  TextColumn get memo => text().nullable().withDefault(const Constant(''))();
 }

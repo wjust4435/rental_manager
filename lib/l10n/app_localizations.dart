@@ -4552,6 +4552,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter 0 for no tax • Leave blank to use business tax rate'**
   String get invTaxPercentHelper;
+
+  /// No description provided for @modeCustomerOrderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'New Customer Order'**
+  String get modeCustomerOrderTitle;
+
+  /// No description provided for @modeSupplierOrderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'New Supplier Order'**
+  String get modeSupplierOrderTitle;
+
+  /// No description provided for @modeArSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts Receivable (A/R)'**
+  String get modeArSubtitle;
+
+  /// No description provided for @modeApSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts Payable (A/P)'**
+  String get modeApSubtitle;
+
+  /// No description provided for @modeRentalOrderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rental Order'**
+  String get modeRentalOrderTitle;
+
+  /// No description provided for @modeRentalOrderSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rent items out (daily/monthly, tracks return)'**
+  String get modeRentalOrderSubtitle;
+
+  /// No description provided for @modePurchaseOrderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Purchase Order (Buy)'**
+  String get modePurchaseOrderTitle;
+
+  /// No description provided for @modePurchaseOrderSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Buy stock permanently (adds to inventory)'**
+  String get modePurchaseOrderSubtitle;
+
+  /// No description provided for @tabTrialBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'Trial Balance'**
+  String get tabTrialBalance;
+
+  /// No description provided for @tabBalanceSheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance Sheet'**
+  String get tabBalanceSheet;
+
+  /// No description provided for @expRevTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Expense & Revenue'**
+  String get expRevTitle;
 }
 
 class _AppLocalizationsDelegate

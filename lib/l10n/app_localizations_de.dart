@@ -2405,4 +2405,39 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get invTaxPercentHelper =>
       '0 für steuerfrei • Leer lassen für Unternehmens-Steuersatz';
+
+  @override
+  String get modeCustomerOrderTitle => 'Neuer Kundenauftrag';
+
+  @override
+  String get modeSupplierOrderTitle => 'Neue Lieferantenbestellung';
+
+  @override
+  String get modeArSubtitle => 'Forderungen (A/R)';
+
+  @override
+  String get modeApSubtitle => 'Verbindlichkeiten (A/P)';
+
+  @override
+  String get modeRentalOrderTitle => 'Mietauftrag';
+
+  @override
+  String get modeRentalOrderSubtitle =>
+      'Artikel vermieten (täglich/monatlich, mit Rückgabe)';
+
+  @override
+  String get modePurchaseOrderTitle => 'Bestellung (Kauf)';
+
+  @override
+  String get modePurchaseOrderSubtitle =>
+      'Bestand dauerhaft kaufen (erhöht Lager)';
+
+  @override
+  String get tabTrialBalance => 'Summen- & Saldenliste';
+
+  @override
+  String get tabBalanceSheet => 'Bilanz';
+
+  @override
+  String get expRevTitle => 'Ausgaben & Einnahmen';
 }

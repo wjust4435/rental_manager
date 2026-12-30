@@ -15,6 +15,7 @@ import 'package:crypto/crypto.dart' hide Hmac;
 import 'package:cryptography/cryptography.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -93,6 +94,9 @@ class BackupService {
   static const String _prefDeviceId = 'backup_device_id';
   static const String _prefDeviceName = 'backup_device_name';
   static const String prefPassword = 'backup_encryption_password';
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(),
+  );
   static const String prefLastLocalBackupAt = 'backup_last_local_at';
   static const String prefLastLocalBackupSize = 'backup_last_local_size';
   static const String prefCustomFolderUri = 'backup_custom_folder_uri';
@@ -177,18 +181,47 @@ class BackupService {
     await prefs.setString(_prefDeviceName, name.trim());
   }
 
+  /// Reads the backup encryption password from OS keychain (`flutter_secure_storage`:
+  /// Android Keystore / Windows DPAPI). Performs a transparent one-time migration
+  /// from legacy `SharedPreferences` and falls back safely in unit tests where
+  /// platform channels are unavailable.
   static Future<String?> getSavedEncryptionPassword() async {
-    final prefs = await SharedPreferences.getInstance();
-    final p = prefs.getString(prefPassword);
-    return (p == null || p.isEmpty) ? null : p;
+    try {
+      final secureVal = await _secureStorage.read(key: prefPassword);
+      if (secureVal != null && secureVal.isNotEmpty) return secureVal;
+      final prefs = await SharedPreferences.getInstance();
+      final legacyVal = prefs.getString(prefPassword);
+      if (legacyVal != null && legacyVal.isNotEmpty) {
+        await _secureStorage.write(key: prefPassword, value: legacyVal);
+        await prefs.remove(prefPassword);
+        return legacyVal;
+      }
+      return null;
+    } on MissingPluginException {
+      final prefs = await SharedPreferences.getInstance();
+      final p = prefs.getString(prefPassword);
+      return (p == null || p.isEmpty) ? null : p;
+    }
   }
 
+  /// Writes or clears the backup encryption password in OS keychain, purging any
+  /// legacy plaintext copy from `SharedPreferences`.
   static Future<void> setSavedEncryptionPassword(String? password) async {
     final prefs = await SharedPreferences.getInstance();
-    if (password == null || password.isEmpty) {
+    final isClear = password == null || password.isEmpty;
+    try {
+      if (isClear) {
+        await _secureStorage.delete(key: prefPassword);
+      } else {
+        await _secureStorage.write(key: prefPassword, value: password);
+      }
       await prefs.remove(prefPassword);
-    } else {
-      await prefs.setString(prefPassword, password);
+    } on MissingPluginException {
+      if (isClear) {
+        await prefs.remove(prefPassword);
+      } else {
+        await prefs.setString(prefPassword, password);
+      }
     }
   }
 
@@ -355,26 +388,51 @@ class BackupService {
     return (uri: uri, name: name.isNotEmpty ? name : 'Selected Folder');
   }
 
-  /// Opens the Android folder picker (SAF `ACTION_OPEN_DOCUMENT_TREE`) with
-  /// persistent read+write permissions so backups survive app uninstalls and
-  /// remain visible in the Files app.
+  /// True when [uri] is an Android SAF `content://` tree/document URI rather
+  /// than a standard filesystem directory path (used on Windows/macOS/Linux).
+  static bool isSafUri(String uri) => uri.startsWith('content://');
+
+  /// Opens the platform folder picker:
+  /// - Android: SAF `ACTION_OPEN_DOCUMENT_TREE` with persistent permissions.
+  /// - Desktop (Windows/macOS/Linux): native `FilePicker.platform.getDirectoryPath()`.
   static Future<({String uri, String name})?> pickCustomLocalFolder() async {
-    if (!Platform.isAndroid) return null;
-    final res = await _safChannel.invokeMapMethod<String, dynamic>('pickFolder');
-    if (res == null) return null;
-    final uri = (res['uri'] as String? ?? '').trim();
-    final name = (res['displayName'] as String? ?? 'Selected Folder').trim();
-    if (uri.isEmpty) return null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(prefCustomFolderUri, uri);
-    await prefs.setString(prefCustomFolderName, name);
-    return (uri: uri, name: name);
+    if (Platform.isAndroid) {
+      final res = await _safChannel.invokeMapMethod<String, dynamic>('pickFolder');
+      if (res == null) return null;
+      final uri = (res['uri'] as String? ?? '').trim();
+      final name = (res['displayName'] as String? ?? 'Selected Folder').trim();
+      if (uri.isEmpty) return null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefCustomFolderUri, uri);
+      await prefs.setString(prefCustomFolderName, name);
+      return (uri: uri, name: name);
+    }
+
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      final pickedPath = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Choose Local Backup Folder',
+      );
+      final cleanPath = (pickedPath ?? '').trim();
+      if (cleanPath.isEmpty) return null;
+      final dir = Directory(cleanPath);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final parts = cleanPath.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+      final displayName = parts.isNotEmpty ? (parts.length >= 2 ? '${parts[parts.length - 2]}/${parts.last}' : parts.last) : cleanPath;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefCustomFolderUri, cleanPath);
+      await prefs.setString(prefCustomFolderName, displayName);
+      return (uri: cleanPath, name: displayName);
+    }
+
+    return null;
   }
 
   static Future<void> clearCustomLocalFolder() async {
     final prefs = await SharedPreferences.getInstance();
     final oldUri = (prefs.getString(prefCustomFolderUri) ?? '').trim();
-    if (Platform.isAndroid && oldUri.isNotEmpty) {
+    if (Platform.isAndroid && isSafUri(oldUri)) {
       try {
         await _safChannel.invokeMethod<bool>('releaseUri', {'treeUri': oldUri});
       } catch (_) {}
@@ -584,7 +642,7 @@ class BackupService {
 
     var savedLocation = '';
     final customFolder = await getCustomLocalFolder();
-    if (Platform.isAndroid && customFolder != null) {
+    if (Platform.isAndroid && customFolder != null && isSafUri(customFolder.uri)) {
       try {
         final mime = bundle.isEncrypted ? 'application/octet-stream' : 'application/zip';
         final writeRes = await _safChannel.invokeMapMethod<String, dynamic>('writeFile', {
@@ -608,6 +666,34 @@ class BackupService {
         savedLocation = '';
       } catch (_) {
         // Folder permission revoked/unmounted: fall back internally rather than losing backup
+        savedLocation = '';
+      }
+    } else if (customFolder != null && !isSafUri(customFolder.uri)) {
+      // Desktop / direct filesystem custom folder (works with Google Drive for Desktop too!)
+      try {
+        final customDir = Directory(customFolder.uri);
+        if (!await customDir.exists()) {
+          await customDir.create(recursive: true);
+        }
+        final safeName = sanitizeFileName(name);
+        final sep = Platform.pathSeparator;
+        final target = File('${customDir.path}$sep$safeName');
+        final tmp = File('${target.path}.tmp');
+        await tmp.writeAsBytes(bundle.bytes, flush: true);
+        if (await tmp.length() == 0) {
+          throw Exception('Written auto-backup file is empty.');
+        }
+        await tmp.rename(target.path);
+        savedLocation = customFolder.name;
+        try {
+          await pruneLocalBackups(
+            maxBackups: maxBackups,
+            dirOverride: customDir,
+            protectedFileName: safeName,
+          );
+        } catch (_) {}
+      } catch (_) {
+        // Unmounted drive or permission error: fall back safely to internal folder
         savedLocation = '';
       }
     }
@@ -701,9 +787,10 @@ class BackupService {
   static Future<List<LocalBackupEntry>> listLocalBackups() async {
     final entries = <LocalBackupEntry>[];
 
-    // 1. User-selected visible SAF folder backups (Android)
+    // 1. User-selected visible folder backups (Android SAF or Desktop path)
     final customFolder = await getCustomLocalFolder();
-    if (Platform.isAndroid && customFolder != null) {
+    final seenPaths = <String>{};
+    if (Platform.isAndroid && customFolder != null && isSafUri(customFolder.uri)) {
       try {
         final raw = await _safChannel.invokeListMethod<dynamic>('listFiles', {'treeUri': customFolder.uri}) ?? const [];
         for (final r in raw) {
@@ -724,6 +811,44 @@ class BackupService {
           ));
         }
       } catch (_) {}
+    } else if (customFolder != null && !isSafUri(customFolder.uri)) {
+      try {
+        final customDir = Directory(customFolder.uri);
+        if (await customDir.exists()) {
+          await for (final entity in customDir.list()) {
+            if (entity is! File) continue;
+            final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
+            if (!(name.endsWith('.zip') || name.endsWith('.zip.enc'))) continue;
+            final stat = await entity.stat();
+            final isEnc = name.endsWith('.zip.enc');
+            final isSafety = name.startsWith('PreRestore_Safety_');
+            Map<String, dynamic>? manifest;
+            if (!isEnc) {
+              try {
+                manifest = peekManifestFromBytes(await entity.readAsBytes());
+              } catch (_) {}
+            }
+            final counts = <String, int>{};
+            if (manifest != null && manifest['recordCounts'] is Map) {
+              for (final e in (manifest['recordCounts'] as Map).entries) {
+                counts[e.key.toString()] = (e.value as num?)?.toInt() ?? 0;
+              }
+            }
+            seenPaths.add(entity.path.toLowerCase());
+            entries.add(LocalBackupEntry(
+              file: entity,
+              fileName: name,
+              modifiedAt: stat.modified,
+              byteSize: stat.size,
+              isEncrypted: isEnc,
+              isSafetySnapshot: isSafety,
+              deviceName: (manifest?['deviceName'] as String? ?? customFolder.name).trim(),
+              deviceId: (manifest?['deviceId'] as String? ?? '').trim(),
+              recordCounts: counts,
+            ));
+          }
+        }
+      } catch (_) {}
     }
 
     // 2. Internal app folder backups & pre-restore safety snapshots
@@ -731,6 +856,7 @@ class BackupService {
     if (await dir.exists()) {
       await for (final entity in dir.list()) {
         if (entity is! File) continue;
+        if (seenPaths.contains(entity.path.toLowerCase())) continue;
         final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
         if (!(name.endsWith('.zip') || name.endsWith('.zip.enc'))) continue;
         final stat = await entity.stat();
@@ -903,7 +1029,51 @@ class BackupService {
   /// legacy `.db`). Verifies SHA-256 checksums, schema compatibility, SQLite
   /// `PRAGMA integrity_check`, sanitizes paths, and swaps atomically with
   /// rollback + pre-restore safety snapshot.
+  static const int maxBackupArchiveBytes = 100 * 1024 * 1024; // 100 MB compressed/raw cap
+  static const int maxBackupUncompressedBytes = 500 * 1024 * 1024; // 500 MB ZIP-bomb cap
+  static const int maxBackupEntryCount = 5000;
+
+  static Future<File?> _acquireBackupLock() async {
+    if (!Platform.isAndroid && !Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) {
+      return null;
+    }
+    final dir = await getLocalBackupsDir();
+    final candidate = File('${dir.path}/.autobackup.lock');
+    if (await candidate.exists()) {
+      final age = DateTime.now().difference((await candidate.stat()).modified);
+      if (age < const Duration(minutes: 10)) {
+        throw Exception('A background backup is currently running. Please wait a moment and try restoring again.');
+      }
+      try { await candidate.delete(); } catch (_) {}
+    }
+    await candidate.writeAsString(DateTime.now().toUtc().toIso8601String(), flush: true);
+    return candidate;
+  }
+
   static Future<String> restoreFromBytes(
+    Uint8List inputBytes, {
+    String? password,
+    bool createSafetySnapshot = true,
+  }) async {
+    if (inputBytes.length > maxBackupArchiveBytes) {
+      throw Exception('Backup file exceeds maximum allowed size (${maxBackupArchiveBytes ~/ (1024 * 1024)} MB).');
+    }
+    File? lockFile;
+    try {
+      lockFile = await _acquireBackupLock();
+      return await _restoreFromBytesLocked(
+        inputBytes,
+        password: password,
+        createSafetySnapshot: createSafetySnapshot,
+      );
+    } finally {
+      if (lockFile != null) {
+        try { await lockFile.delete(); } catch (_) {}
+      }
+    }
+  }
+
+  static Future<String> _restoreFromBytesLocked(
     Uint8List inputBytes, {
     String? password,
     bool createSafetySnapshot = true,
@@ -951,6 +1121,18 @@ class BackupService {
     }
 
     final archive = ZipDecoder().decodeBytes(rawBytes);
+    if (archive.length > maxBackupEntryCount) {
+      throw Exception('Backup archive contains too many entries (${archive.length} > $maxBackupEntryCount).');
+    }
+    int totalUncompressed = 0;
+    for (final e in archive) {
+      if (e.isFile) {
+        totalUncompressed += e.size;
+        if (totalUncompressed > maxBackupUncompressedBytes) {
+          throw Exception('Backup archive exceeds safe uncompressed size limit (${maxBackupUncompressedBytes ~/ (1024 * 1024)} MB).');
+        }
+      }
+    }
     final dbEntry = archive.findFile('database.db');
     if (dbEntry == null) {
       throw Exception('Backup archive is missing database.db.');
@@ -959,6 +1141,10 @@ class BackupService {
     if (dbBytes == null || !_hasSqliteHeader(dbBytes)) {
       throw Exception('database.db inside backup is corrupted.');
     }
+    int actualDecodedBytes = dbBytes.length;
+    if (actualDecodedBytes > maxBackupUncompressedBytes) {
+      throw Exception('Backup archive exceeds safe uncompressed size limit (${maxBackupUncompressedBytes ~/ (1024 * 1024)} MB).');
+    }
 
     // Verify manifest checksums & schema compatibility if present (v1 & v2)
     final manifestEntry = archive.findFile('manifest.json');
@@ -966,6 +1152,10 @@ class BackupService {
     if (manifestEntry != null) {
       final mBytes = manifestEntry.readBytes();
       if (mBytes != null) {
+        actualDecodedBytes += mBytes.length;
+        if (actualDecodedBytes > maxBackupUncompressedBytes) {
+          throw Exception('Backup archive exceeds safe uncompressed size limit (${maxBackupUncompressedBytes ~/ (1024 * 1024)} MB).');
+        }
         final mJson = jsonDecode(utf8.decode(mBytes)) as Map<String, dynamic>;
         final backupDbVer = (mJson['dbVersion'] as num?)?.toInt() ?? 0;
         if (backupDbVer > DatabaseHelper.dbVersion) {
@@ -995,6 +1185,7 @@ class BackupService {
     await stagingDir.create(recursive: true);
 
     var restoredMedia = 0;
+    final seenMediaNames = <String>{};
     try {
       await stagedDb.writeAsBytes(dbBytes, flush: true);
       _verifySqliteIntegrity(stagedDb.path);
@@ -1009,8 +1200,15 @@ class BackupService {
             .last
             .replaceAll(RegExp(r'[\x00-\x1F\x7F-\x9F]'), '');
         if (relName.isEmpty || relName == '.' || relName == '..') continue;
+        if (!seenMediaNames.add(relName)) {
+          throw Exception('Duplicate attachment filename detected inside backup: $relName');
+        }
         final fBytes = entry.readBytes();
         if (fBytes == null) continue;
+        actualDecodedBytes += fBytes.length;
+        if (actualDecodedBytes > maxBackupUncompressedBytes) {
+          throw Exception('Backup archive exceeds safe uncompressed size limit (${maxBackupUncompressedBytes ~/ (1024 * 1024)} MB).');
+        }
         final expectedHash = expectedHashes[relName];
         if (expectedHash != null && sha256.convert(fBytes).toString() != expectedHash) {
           throw Exception('Checksum mismatch for attachment $relName');

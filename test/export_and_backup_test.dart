@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rental_manager/database/app_database.dart';
 import 'package:rental_manager/database/database_helper.dart';
@@ -14,7 +15,9 @@ import 'package:rental_manager/main.dart' show AppProvider, AppSettingsNotifier;
 import 'package:rental_manager/services/auto_backup_scheduler.dart';
 import 'package:rental_manager/services/backup_service.dart';
 import 'package:rental_manager/services/cloud_backup_service.dart';
+import 'package:rental_manager/services/erp_ledger_service.dart';
 import 'package:rental_manager/services/export_service.dart';
+import 'package:rental_manager/services/pdf_service.dart';
 import 'package:rental_manager/services/tax_report_formatter.dart';
 import 'package:rental_manager/services/xlsx_writer.dart';
 import 'package:rental_manager/widgets/backup_restore_section.dart';
@@ -384,8 +387,8 @@ void main() {
           taxRate: 18.0,
           taxAmount: 54.0,
           lineItems: [
-            {'itemName': 'Item A', 'qty': 1.0, 'unitRate': 100.0, 'lineTotal': 100.0, 'taxRate': 18.0, 'taxAmount': 18.0, 'taxCode': '7308'},
-            {'itemName': 'Item B', 'qty': 2.0, 'unitRate': 100.0, 'lineTotal': 200.0, 'taxRate': 18.0, 'taxAmount': 36.0, 'taxCode': '4403'},
+            {'itemName': 'Item A', 'qty': 1.0, 'unitRate': 100.0, 'lineTotal': 118.0, 'taxRate': 18.0, 'taxAmount': 18.0, 'taxCode': '7308'},
+            {'itemName': 'Item B', 'qty': 2.0, 'unitRate': 100.0, 'lineTotal': 236.0, 'taxRate': 18.0, 'taxAmount': 36.0, 'taxCode': '4403'},
           ],
         );
         await db.financeDao.updateCreditDebitNote(
@@ -396,10 +399,11 @@ void main() {
           grandTotal: 177.0,
         );
         final items = await db.financeDao.getCreditDebitNoteItems(noteId);
-        final sumBase = items.fold<double>(0.0, (s, i) => s + ((i['lineTotal'] as num).toDouble()));
+        final sumGross = items.fold<double>(0.0, (s, i) => s + ((i['lineTotal'] as num).toDouble()));
         final sumTax = items.fold<double>(0.0, (s, i) => s + ((i['taxAmount'] as num).toDouble()));
-        expect(sumBase, closeTo(150.0, 0.001));
+        expect(sumGross, closeTo(177.0, 0.001));
         expect(sumTax, closeTo(27.0, 0.001));
+        expect(sumGross - sumTax, closeTo(150.0, 0.001));
       } finally {
         await DatabaseHelper.closeDatabase();
       }
@@ -636,6 +640,7 @@ void main() {
     });
 
     testWidgets('BackupRestoreScreen hides Google Drive on F-Droid and shows Local Backup Folder', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferences.setMockInitialValues({
         AutoBackupScheduler.prefDestination: 'both',
         AutoBackupScheduler.prefEnabled: true,
@@ -655,6 +660,7 @@ void main() {
     });
 
     testWidgets('BackupRestoreScreen shows Drive, conflict banner, and password eye toggle with inline validation', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferences.setMockInitialValues({
         AutoBackupScheduler.prefDestination: 'both',
         AutoBackupScheduler.prefEnabled: true,
@@ -672,6 +678,8 @@ void main() {
       expect(find.text('Back Up Anyway'), findsOneWidget);
 
       await tester.scrollUntilVisible(find.text('Backup Password'), 200);
+      await tester.ensureVisible(find.text('Backup Password'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Backup Password'));
       await tester.pumpAndSettle();
 
@@ -951,6 +959,604 @@ void main() {
             );
           }
         }
+      } finally {
+        await DatabaseHelper.closeDatabase();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      }
+    });
+  });
+
+  group('v59 Batch 4 CPA upgrades (COGS, Deposits kind, US Sales Tax, undated cutoff)', () {
+    test('Direct sale snapshots costBasis for P&L COGS, tags deposits vs payments (A/R & A/P), and guards US tax + undated rows', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('rm_v59_cpa_');
+      final db = AppDatabase.openSyncFile(File('${tmpDir.path}/v59_cpa.db'));
+      await DatabaseHelper.setTestDatabase(db);
+      try {
+        // India GST special territory codes exist
+        expect(TaxReportFormatter.indiaGstStates['97'], 'Other Territory');
+        expect(TaxReportFormatter.indiaGstStates['99'], 'Centre Jurisdiction');
+
+        // Configure US business with openingBalanceDate cutoff
+        await (db.update(db.businessInfos)..where((b) => b.id.equals(1))).write(
+          const BusinessInfosCompanion(
+            countryCode: Value('US'),
+            taxType: Value('sales'),
+            taxMode: Value('exclusive'),
+            openingCashBalance: Value(1000.0),
+            openingBankBalance: Value(0.0),
+            openingBalanceDate: Value('2026-12-01'),
+          ),
+        );
+        DatabaseHelper.clearBizInfoCache();
+
+        final itemId = await db.into(db.items).insert(
+              ItemsCompanion.insert(
+                name: 'Concrete Vibrator',
+                total: const Value(10),
+                purchasePrice: const Value(400.0),
+              ),
+            );
+        final custId = await db.into(db.customers).insert(
+              CustomersCompanion.insert(name: const Value('US Buyer')),
+            );
+        final supId = await db.into(db.customers).insert(
+              CustomersCompanion.insert(
+                name: const Value('US Supplier'),
+                partyType: const Value('Supplier'),
+              ),
+            );
+
+        // Undated legacy cash entry must NOT leak into Cash/Bank balances past openingBalanceDate
+        await db.into(db.paymentLogs).insert(
+              PaymentLogsCompanion.insert(
+                amount: 999.0,
+                method: const Value('Cash'),
+                paidAt: const Value(''),
+              ),
+            );
+        final balances = await db.financeDao.getCashBankBalances();
+        expect(balances['cash'], closeTo(1000.0, 0.01));
+
+        // 1. Rental order with advance -> tagged 'deposit'
+        final rOrdId = await db.ordersDao.createOrder(
+          custId,
+          'US Buyer',
+          '2026-12-05T10:00:00',
+          orderType: 'rental',
+        );
+        await db.ordersDao.createOrderRentals(
+          rOrdId,
+          [
+            {
+              'itemId': itemId,
+              'qty': 1,
+              'rate': 50.0,
+              'advanceDeposit': 200.0,
+              'paymentMethod': 'Cash',
+              'checkoutDate': '2026-12-05T10:00:00',
+              'contractor': 'US Buyer',
+              'customerId': custId,
+            }
+          ],
+          orderType: 'rental',
+        );
+        expect(await DatabaseHelper.getSecurityDepositsHeld(), closeTo(200.0, 0.01));
+
+        // 2. Hire-in supplier PO with advance -> mirrored 'deposit'
+        await db.purchaseOrdersDao.createPurchaseOrder(
+          {
+            'supplierId': supId,
+            'orderDate': '2026-12-05T10:00:00',
+            'orderType': 'rental',
+            'subtotal': 300.0,
+            'taxAmount': 30.0,
+            'grandTotal': 330.0,
+            'amountPaid': 150.0,
+            'paymentMethod': 'Bank',
+            'taxType': 'sales',
+            'taxMode': 'exclusive',
+          },
+          [
+            {'itemId': itemId, 'qty': 1, 'unitCost': 300.0, 'taxRate': 10.0, 'taxType': 'sales', 'taxMode': 'exclusive'}
+          ],
+        );
+        expect(await DatabaseHelper.getSupplierDepositsPaid(), closeTo(150.0, 0.01));
+
+        // 3. Direct sale snapshots costBasis (2 * 400 = 800) and records 'payment' (not 'deposit')
+        final sOrdId = await db.ordersDao.createOrder(
+          custId,
+          'US Buyer',
+          '2026-12-06T10:00:00',
+          taxModeOverride: 'exclusive',
+          orderType: 'sale',
+        );
+        await db.ordersDao.createOrderRentals(
+          sOrdId,
+          [
+            {
+              'itemId': itemId,
+              'qty': 2,
+              'rate': 1000.0,
+              'advanceDeposit': 500.0,
+              'paymentMethod': 'Cash',
+              'checkoutDate': '2026-12-06T10:00:00',
+              'contractor': 'US Buyer',
+              'customerId': custId,
+              'taxType': 'sales',
+              'taxRate': 10.0,
+              'taxMode': 'exclusive',
+            }
+          ],
+          orderType: 'sale',
+        );
+        // Deposit liability must stay 200 (direct sale payment is NOT a deposit)
+        expect(await DatabaseHelper.getSecurityDepositsHeld(), closeTo(200.0, 0.01));
+
+        // Mark direct sale delivered so it accrues into P&L and Tax Liability
+        final saleRow = (await (db.select(db.rentals)..where((r) => r.orderId.equals(sOrdId))).get()).single;
+        expect(saleRow.costBasis, closeTo(400.0, 0.01));
+        await (db.update(db.rentals)..where((r) => r.id.equals(saleRow.id))).write(
+          const RentalsCompanion(returned: Value(1), returnDate: Value('2026-12-06T11:00:00')),
+        );
+
+        final pl = await DatabaseHelper.getProfitAndLoss('All Time');
+        expect(pl['salesRevenue'], closeTo(2000.0, 0.01));
+        expect(pl['cogs'], closeTo(800.0, 0.01));
+        final rentalRev = (pl['rentalRevenue'] as num).toDouble();
+        expect(rentalRev, greaterThan(0.0)); // active rental accrues days from Dec 5 to today
+        expect(pl['grossProfit'], closeTo(2000.0 + rentalRev - 800.0, 0.01));
+        expect(pl['net'], closeTo((pl['grossProfit'] as num).toDouble() - (pl['vendorRentals'] as num).toDouble(), 0.01));
+
+        // US retail sales tax must NOT subtract vendor input tax paid (30.0)
+        final tax = await DatabaseHelper.getTaxLiability('All Time');
+        expect(tax['collected'], closeTo(200.0, 0.01));
+        expect(tax['netPayable'], closeTo(200.0, 0.01));
+      } finally {
+        await DatabaseHelper.closeDatabase();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      }
+    });
+
+    test('Phase 1: Year (FY) chart buckets, immutable A/P po.grandTotal, and Payment Voucher PDFs (A4 & 57mm)', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('rm_phase1_test_');
+      final db = AppDatabase.openSyncFile(File('${tmpDir.path}/phase1.db'));
+      await DatabaseHelper.setTestDatabase(db);
+      try {
+
+        // 1. FY Year chart (fyStartMonth = 4 -> Apr..Mar)
+        final analytics = DatabaseHelper.computeDashboardAnalytics(
+          rentalRows: const [],
+          receivedActivePOs: const [],
+          vendorRentalRows: const [],
+          nonPoExpenses: const [
+            {'type': 'Revenue', 'amount': 1200.0, 'date': '2026-04-15'},
+            {'type': 'Expense', 'amount': 200.0, 'date': '2026-12-10'},
+            {'type': 'Revenue', 'amount': 500.0, 'date': '2025-05-10'}, // prev FY
+          ],
+          issuedNotes: const [],
+          fyStartMonth: 4,
+          now: DateTime(2026, 12, 28),
+        );
+        final yearPeriod = (analytics['periods'] as Map)['year'] as Map<String, dynamic>;
+        final yearBuckets = yearPeriod['buckets'] as List;
+        expect(yearBuckets.length, equals(12));
+        expect((yearBuckets.first as Map)['label'], equals('Apr'));
+        expect((yearBuckets.last as Map)['label'], equals('Mar'));
+        expect(yearPeriod['netProfit'], closeTo(1000.0, 0.01));
+        expect(yearPeriod['prevNetProfit'], closeTo(500.0, 0.01));
+        expect(yearPeriod['deltaPercent'], closeTo(100.0, 0.01));
+
+        // 2. A/P settlement discount keeps po.grandTotal immutable
+        final supId = await db.partiesDao.insertCustomer('Atlas', '9000000001', '', '', '', partyType: 'Supplier');
+        final poId = await db.purchaseOrdersDao.createPurchaseOrder(
+          {
+            'supplierId': supId,
+            'orderDate': '2026-12-01T10:00:00',
+            'isReceived': true,
+            'subtotal': 1000.0,
+            'taxAmount': 0.0,
+            'grandTotal': 1000.0,
+            'amountPaid': 0.0,
+          },
+          const [],
+        );
+        final logId = await db.financeDao.recordPOPayment(
+          poId,
+          900.0,
+          'Bank',
+          '2026-12-15T10:00:00',
+          discountAmount: 100.0,
+        );
+        expect(logId, isNotNull);
+        final poAfterPay = (await DatabaseHelper.getPurchaseOrders()).firstWhere((p) => p['id'] == poId);
+        expect((poAfterPay['grandTotal'] as num).toDouble(), closeTo(1000.0, 0.01)); // immutable!
+        expect((poAfterPay['settlementDiscount'] as num).toDouble(), closeTo(100.0, 0.01));
+        expect(DatabaseHelper.poBalance(poAfterPay), closeTo(0.0, 0.01));
+
+        await db.financeDao.deleteVendorPaymentLog(logId!);
+        final poAfterDel = (await DatabaseHelper.getPurchaseOrders()).firstWhere((p) => p['id'] == poId);
+        expect((poAfterDel['grandTotal'] as num).toDouble(), closeTo(1000.0, 0.01));
+        expect(DatabaseHelper.poBalance(poAfterDel), closeTo(1000.0, 0.01));
+
+        // 3. Mirrored Payment Voucher PDFs (A/P Remittance Advice A4 + 57mm, A/R Receipt, non-cash CN offset)
+        final apPdfA4 = await DatabaseHelper.generatePdfPaymentVoucher(
+          rows: [
+            {'id': 1, 'batchId': 'SPAY-2026-1', 'customerName': 'Atlas Supply', 'paidAt': '2026-12-15T10:00:00', 'method': 'Bank', 'amount': 900.0, 'discount': 100.0, 'roundOff': -2.0, 'billNumber': 'BILL-1', 'referenceNo': 'UTR123'},
+            {'id': 2, 'batchId': 'SPAY-2026-1', 'customerName': 'Atlas Supply', 'paidAt': '2026-12-15T10:00:00', 'method': 'Debit Note', 'amount': -200.0, 'discount': 0.0, 'roundOff': 0.0, 'referenceNo': 'DN-2026-1'},
+          ],
+          isVendor: true,
+          pageSize: 'A4',
+        );
+        final apPdf57 = await DatabaseHelper.generatePdfPaymentVoucher(
+          rows: [
+            {'id': 1, 'batchId': 'SPAY-2026-1', 'customerName': 'Atlas Supply', 'paidAt': '2026-12-15T10:00:00', 'method': 'Bank', 'amount': 900.0, 'discount': 100.0, 'roundOff': 0.0, 'billNumber': 'BILL-1'},
+          ],
+          isVendor: true,
+          pageSize: '57mm',
+        );
+        final arZeroCashPdf = await DatabaseHelper.generatePdfPaymentVoucher(
+          rows: [
+            {'id': 3, 'batchId': 'CPAY-2026-9', 'customerName': 'Alpha Builders', 'paidAt': '2026-12-16T10:00:00', 'method': 'Credit Note', 'amount': -500.0, 'discount': 0.0, 'roundOff': 0.0, 'referenceNo': 'CN-2026-2'},
+          ],
+          isVendor: false,
+          pageSize: 'A4',
+        );
+        for (final pdf in [apPdfA4, apPdf57, arZeroCashPdf]) {
+          expect(pdf.length, greaterThan(500));
+          expect(String.fromCharCodes(pdf.sublist(0, 4)), equals('%PDF'));
+        }
+      } finally {
+        await DatabaseHelper.closeDatabase();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      }
+    });
+  });
+
+  group('Phase 2 & 3 Progressive Complexity (v60)', () {
+    test('defaults keep all advanced ERP toggles hidden; under-repair, serial units, Challan/GRN PDFs, multi-account, reconciliation, GL & audit work cleanly', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      final settings = AppSettingsNotifier();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(settings.enableUnderRepairTracking, isFalse);
+      expect(settings.enableSerializedAssets, isFalse);
+      expect(settings.enableMultiAccounts, isFalse);
+      expect(settings.enableRcmTaxOptions, isFalse);
+      expect(settings.enableAdvancedGL, isFalse);
+
+      final tmpDir = await Directory.systemTemp.createTemp('rm_v60_erp_');
+      final db = AppDatabase.openSyncFile(File('${tmpDir.path}/v60_erp.db'));
+      await DatabaseHelper.setTestDatabase(db);
+      try {
+        // Seed business info
+        await DatabaseHelper.saveBusinessInfo(
+          'Test ERP Shop',
+          '9999999999',
+          '',
+          'test@example.com',
+          'Delhi',
+          '',
+          '',
+          taxProfile: 'India GST',
+          taxType: 'gst',
+          taxRate: 18.0,
+          taxMode: 'exclusive',
+          taxRegNo: '07AAAAA0000A1Z5',
+          stateCode: '07',
+          countryCode: 'IN',
+          enableRcm: 1,
+          b2clThreshold: 50000.0,
+        );
+        final biz = await DatabaseHelper.getBusinessInfo();
+        expect((biz['enableRcm'] as num?)?.toInt(), 1);
+        expect((biz['b2clThreshold'] as num?)?.toDouble(), 50000.0);
+
+        // 1. Under-Repair stock reduces rentable availability
+        final itemId = await db.itemsDao.insertItem(
+          'Plate Compactor',
+          5,
+          'Machinery',
+          '',
+          purchasePrice: 12000.0,
+          defaultRentalRate: 500.0,
+          trackSerials: 1,
+        );
+        await db.itemsDao.logMaintenance(
+          itemId,
+          'Plate Compactor',
+          'Clutch replacement',
+          1500.0,
+          '2026-12-20',
+          outOfServiceQty: 2,
+        );
+        var itemRows = await db.itemsDao.getItems();
+        expect(itemRows.first['underRepairQty'], 2);
+
+        final custId = await db.into(db.customers).insert(
+          CustomersCompanion.insert(name: const Value('Metro Build'), stateCode: const Value('07')),
+        );
+        final supId = await db.into(db.customers).insert(
+          CustomersCompanion.insert(name: const Value('Atlas Tools'), partyType: const Value('Supplier')),
+        );
+
+        // Attempting to rent 4 when only 3 are rentable (5 total - 2 under repair) must fail
+        final orderId = await db.ordersDao.createOrder(
+          custId,
+          'Metro Build',
+          '2026-12-21',
+        );
+        await expectLater(
+          () => db.ordersDao.createOrderRentals(
+            orderId,
+            [
+              {
+                'itemId': itemId,
+                'customerId': custId,
+                'contractor': 'Metro Build',
+                'qty': 4,
+                'rate': 500.0,
+                'checkoutDate': '2026-12-21',
+              }
+            ],
+          ),
+          throwsA(isA<Exception>()),
+        );
+
+        // Renting 2 succeeds, then resolving 1 repair brings underRepairQty to 1
+        await db.ordersDao.createOrderRentals(
+          orderId,
+          [
+            {
+              'itemId': itemId,
+              'customerId': custId,
+              'contractor': 'Metro Build',
+              'qty': 2,
+              'rate': 500.0,
+              'checkoutDate': '2026-12-21',
+            }
+          ],
+        );
+        final restored = await db.itemsDao.resolveUnderRepair(itemId, 1);
+        expect(restored, 1);
+        itemRows = await db.itemsDao.getItems();
+        expect(itemRows.first['underRepairQty'], 1);
+
+        // 2. Optional Serialized Assets CRUD
+        final unitId = await DatabaseHelper.addAssetUnit(
+          itemId: itemId,
+          serialNo: 'PC-2026-001',
+          purchaseCost: 12000.0,
+        );
+        var units = await DatabaseHelper.getAssetUnits(itemId);
+        expect(units.length, 1);
+        expect(units.first['serialNo'], 'PC-2026-001');
+        await DatabaseHelper.updateAssetUnitStatus(unitId, 'rented', currentOrderId: orderId);
+        units = await DatabaseHelper.getAssetUnits(itemId);
+        expect(units.first['status'], 'rented');
+        await DatabaseHelper.deleteAssetUnit(unitId);
+        expect(await DatabaseHelper.getAssetUnits(itemId), isEmpty);
+
+        // 3. Delivery Challan (A/R) & GRN (A/P) PDFs (A4 & 57mm)
+        final poId = await db.purchaseOrdersDao.createPurchaseOrder(
+          {
+            'supplierId': supId,
+            'billNumber': 'BILL-1',
+            'orderDate': '2026-12-18',
+            'subtotal': 12000.0,
+            'taxAmount': 2160.0,
+            'grandTotal': 14160.0,
+            'amountPaid': 5000.0,
+            'paymentMethod': 'Bank',
+            'isReceived': true,
+          },
+          [
+            {'itemId': itemId, 'qty': 1, 'unitCost': 12000.0, 'lineTotal': 12000.0, 'taxRate': 18.0, 'taxAmount': 2160.0},
+          ],
+        );
+        for (final size in ['A4', '57mm']) {
+          final challan = await DatabaseHelper.generatePdfDispatchOrReceiptNote(
+            docId: orderId,
+            isVendor: false,
+            pageSize: size,
+          );
+          final grn = await DatabaseHelper.generatePdfDispatchOrReceiptNote(
+            docId: poId,
+            isVendor: true,
+            pageSize: size,
+          );
+          expect(String.fromCharCodes(challan.sublist(0, 4)), equals('%PDF'));
+          expect(String.fromCharCodes(grn.sublist(0, 4)), equals('%PDF'));
+        }
+
+        // 4. Multi-Account Cash/Bank & Audit Log
+        final acctId = await DatabaseHelper.insertCashAccount(
+          name: 'HDFC Current',
+          baseType: 'bank',
+          openingBalance: 25000.0,
+        );
+        final balMap = await DatabaseHelper.getCashBankBalances();
+        final accounts = List<Map<String, dynamic>>.from(balMap['accounts'] as List);
+        expect(accounts.length, 1);
+        expect(accounts.first['id'], acctId);
+        expect((accounts.first['balance'] as num).toDouble(), 25000.0);
+
+        final auditLogs = await ErpLedgerService.getAuditLogs();
+        expect(auditLogs.any((a) => a['entityType'] == 'account' && a['action'] == 'create'), isTrue);
+
+        // 5. Double-Entry General Ledger (Trial Balance & Balance Sheet always balance!)
+        final tb = await ErpLedgerService.rebuildGeneralLedger();
+        expect(tb.rows, isNotEmpty);
+        expect(tb.isBalanced, isTrue, reason: 'Trial balance DR=${tb.totalDebits} vs CR=${tb.totalCredits}');
+        final bs = await ErpLedgerService.getBalanceSheet();
+        expect(bs.isBalanced, isTrue, reason: 'Balance sheet A=${bs.totalAssets} vs L+E=${bs.totalLiabilities + bs.totalEquity}');
+
+        // 6. Tax filing export runs cleanly with configurable B2CL threshold & CN split deduction
+        final taxExport = await ExportService.generateReport(
+          reportType: ExportReportType.taxFiling,
+          format: ExportFormat.xlsx,
+          period: 'All Time',
+        );
+        expect(taxExport.bytes, isNotEmpty);
+
+        // 7. Secure storage transparent one-time migration purges legacy SharedPreferences plaintext
+        FlutterSecureStorage.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({BackupService.prefPassword: 'legacy-secret-pw'});
+        final migrated = await BackupService.getSavedEncryptionPassword();
+        expect(migrated, 'legacy-secret-pw');
+        final prefsAfter = await SharedPreferences.getInstance();
+        expect(prefsAfter.getString(BackupService.prefPassword), isNull);
+        await BackupService.setSavedEncryptionPassword(null);
+        expect(await BackupService.getSavedEncryptionPassword(), isNull);
+
+        // 8. taxExempt/exemptionCertNo & isReverseCharge persist on A/R and A/P mirrors
+        final exemptCustId = await DatabaseHelper.insertCustomer(
+          'Exempt Hospital',
+          '8888888888',
+          '',
+          '',
+          'Delhi',
+          partyType: 'Customer',
+          taxExempt: 1,
+          exemptionCertNo: 'EX-2026-99',
+        );
+        final exemptParty = await db.partiesDao.getPartyById(exemptCustId);
+        expect(exemptParty?['taxExempt'], 1);
+        expect(exemptParty?['exemptionCertNo'], 'EX-2026-99');
+
+        final rcmOrderId = await DatabaseHelper.createOrder(
+          exemptCustId,
+          'Exempt Hospital',
+          '2026-12-22',
+          isReverseCharge: true,
+        );
+        final rcmOrder = await db.ordersDao.getOrderById(rcmOrderId);
+        expect(rcmOrder?['isReverseCharge'], 1);
+
+        final rcmPoId = await db.purchaseOrdersDao.createPurchaseOrder(
+          {
+            'supplierId': supId,
+            'billNumber': 'RCM-1',
+            'orderDate': '2026-12-22',
+            'subtotal': 1000.0,
+            'taxAmount': 0.0,
+            'grandTotal': 1000.0,
+            'amountPaid': 0.0,
+            'isReceived': true,
+            'isReverseCharge': 1,
+          },
+          [
+            {'itemId': itemId, 'qty': 1, 'unitCost': 1000.0, 'lineTotal': 1000.0, 'taxRate': 0.0, 'taxAmount': 0.0},
+          ],
+        );
+        final rcmPo = await db.purchaseOrdersDao.getPurchaseOrderById(rcmPoId);
+        expect(rcmPo?['isReverseCharge'], 1);
+
+        // 9. v61: vendorOrderRef create/edit, advance cashAccountId, payment notes, RCM tax separation & PDF smoke
+        final refPoId = await db.purchaseOrdersDao.createPurchaseOrder(
+          {
+            'supplierId': supId,
+            'billNumber': '',
+            'vendorOrderRef': 'VSO-100',
+            'orderDate': '2026-12-23',
+            'subtotal': 500.0,
+            'taxAmount': 0.0,
+            'grandTotal': 500.0,
+            'amountPaid': 200.0,
+            'paymentMethod': 'Bank',
+            'cashAccountId': acctId,
+            'isReceived': false,
+          },
+          [
+            {'itemId': itemId, 'qty': 1, 'unitCost': 500.0, 'lineTotal': 500.0, 'taxRate': 0.0, 'taxAmount': 0.0},
+          ],
+        );
+        expect((await db.purchaseOrdersDao.getPurchaseOrderById(refPoId))?['vendorOrderRef'], 'VSO-100');
+        await DatabaseHelper.updatePurchaseOrder(
+          poId: refPoId,
+          isVendorRental: false,
+          isReceivedBill: false,
+          allowFinalInvoiceEditing: true,
+          billNumber: 'BILL-VSO-1',
+          vendorOrderRef: 'VSO-101',
+          orderDateIso: '2026-12-23',
+          expectedDeliveryIso: '',
+          notes: '',
+          newAmountPaid: 200.0,
+          paymentMethod: 'Bank',
+          fallbackReceivedDate: '',
+          formatMoneyFn: (v) => v.toStringAsFixed(2),
+        );
+        expect((await db.purchaseOrdersDao.getPurchaseOrderById(refPoId))?['vendorOrderRef'], 'VSO-101');
+        final apHist = await DatabaseHelper.getVendorPaymentHistory(poId: refPoId);
+        expect(apHist, isNotEmpty);
+        expect(apHist.first['cashAccountId'], acctId);
+        expect(apHist.first['cashAccountName'], 'HDFC Current');
+        expect(apHist.first['vendorOrderRef'], 'VSO-101');
+
+        final apPayId = await DatabaseHelper.recordPOPayment(
+          refPoId,
+          100.0,
+          'Bank',
+          '2026-12-24',
+          '',
+          '',
+          notes: 'Cheque handed over',
+          cashAccountId: acctId,
+        );
+        final apHist2 = await DatabaseHelper.getVendorPaymentHistory(poId: refPoId);
+        final apRow = apHist2.firstWhere((r) => r['id'] == apPayId);
+        expect(apRow['notes'], 'Cheque handed over');
+
+        // A/R initial advance cashAccountId + payment notes
+        final arAdvOrderId = await DatabaseHelper.createOrder(
+          exemptCustId,
+          'Exempt Hospital',
+          '2026-12-23',
+          isReverseCharge: true,
+          taxModeOverride: 'exclusive',
+        );
+        await DatabaseHelper.createOrderRentals(
+          arAdvOrderId,
+          [
+            {
+              'itemId': itemId,
+              'customerId': exemptCustId,
+              'contractor': 'Exempt Hospital',
+              'qty': 1,
+              'rate': 1000.0,
+              'advanceDeposit': 300.0,
+              'paymentMethod': 'Bank',
+              'cashAccountId': acctId,
+              'taxRate': 18.0,
+              'taxType': 'gst',
+              'checkoutDate': '2026-12-23',
+            },
+          ],
+        );
+        final arAdvHist = await DatabaseHelper.getPaymentHistory(orderId: arAdvOrderId);
+        expect(arAdvHist, isNotEmpty);
+        expect(arAdvHist.first['cashAccountId'], acctId);
+        expect(arAdvHist.first['cashAccountName'], 'HDFC Current');
+
+        final arRcmTax = await DatabaseHelper.getTaxLiability('All Time');
+        expect((arRcmTax['rcmOutputTax'] as num).toDouble(), greaterThan(0.0));
+        expect((arRcmTax['rcmInputBase'] as num).toDouble(), greaterThanOrEqualTo(1000.0));
+
+        // GSTIN state prefix helper
+        expect(TaxReportFormatter.extractIndiaGstStateCode('07DEMO0000A1Z0'), '07');
+        expect(TaxReportFormatter.extractIndiaGstStateCode('09ABCDE1234F1Z5'), '09');
+        expect(TaxReportFormatter.extractIndiaGstStateCode('99'), '99');
+        expect(TaxReportFormatter.extractIndiaGstStateCode('00ABCDE'), isNull);
+        expect(TaxReportFormatter.extractIndiaGstStateCode('98ABCDE'), isNull);
+        expect(TaxReportFormatter.extractIndiaGstStateCode('0'), isNull);
+
+        // PDF smoke checks (A4 & 57mm)
+        expect((await PdfService.generatePdfPaymentVoucher(rows: apHist2, isVendor: true, pageSize: 'A4')).isNotEmpty, isTrue);
+        expect((await PdfService.generatePdfPaymentVoucher(rows: apHist2, isVendor: true, pageSize: '57mm')).isNotEmpty, isTrue);
+        expect((await PdfService.generatePdfPaymentVoucher(rows: arAdvHist, isVendor: false, pageSize: 'A4')).isNotEmpty, isTrue);
+        expect((await PdfService.generatePdfPurchaseOrder(refPoId, pageSize: 'A4')).isNotEmpty, isTrue);
+        expect((await PdfService.generatePdfDispatchOrReceiptNote(docId: arAdvOrderId, isVendor: false, pageSize: 'A4')).isNotEmpty, isTrue);
+        expect((await PdfService.generatePdfDispatchOrReceiptNote(docId: refPoId, isVendor: true, pageSize: '57mm')).isNotEmpty, isTrue);
       } finally {
         await DatabaseHelper.closeDatabase();
         if (await tmpDir.exists()) await tmpDir.delete(recursive: true);

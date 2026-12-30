@@ -740,5 +740,16 @@
     "cndnItemDetailsUnavailable":  "Detail barang tidak tersedia.",
     "biDefaultTaxRateLabel":  "{taxType} default %",
     "biDefaultTaxRateHelper":  "Dipakai jika % pajak barang kosong",
-    "invTaxPercentHelper":  "Isi 0 tanpa pajak • Kosongkan untuk tarif pajak bisnis"
+    "invTaxPercentHelper":  "Isi 0 tanpa pajak • Kosongkan untuk tarif pajak bisnis",
+    "modeCustomerOrderTitle":  "Pesanan Pelanggan Baru",
+    "modeSupplierOrderTitle":  "Pesanan Pemasok Baru",
+    "modeArSubtitle":  "Piutang Usaha (A/R)",
+    "modeApSubtitle":  "Utang Usaha (A/P)",
+    "modeRentalOrderTitle":  "Pesanan Sewa",
+    "modeRentalOrderSubtitle":  "Sewakan barang (harian/bulanan, lacak pengembalian)",
+    "modePurchaseOrderTitle":  "Pesanan Pembelian (Beli)",
+    "modePurchaseOrderSubtitle":  "Beli stok permanen (menambah inventaris)",
+    "tabTrialBalance":  "Neraca Saldo",
+    "tabBalanceSheet":  "Neraca",
+    "expRevTitle":  "Biaya & Pendapatan"
 }

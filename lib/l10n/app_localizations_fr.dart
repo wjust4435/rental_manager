@@ -2407,4 +2407,39 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get invTaxPercentHelper =>
       'Entrez 0 sans taxe • Laissez vide pour le taux par défaut';
+
+  @override
+  String get modeCustomerOrderTitle => 'Nouvelle commande client';
+
+  @override
+  String get modeSupplierOrderTitle => 'Nouvelle commande fournisseur';
+
+  @override
+  String get modeArSubtitle => 'Comptes clients (A/R)';
+
+  @override
+  String get modeApSubtitle => 'Comptes fournisseurs (A/P)';
+
+  @override
+  String get modeRentalOrderTitle => 'Commande de location';
+
+  @override
+  String get modeRentalOrderSubtitle =>
+      'Louer des articles (jour/mois, suit le retour)';
+
+  @override
+  String get modePurchaseOrderTitle => 'Bon de commande (Achat)';
+
+  @override
+  String get modePurchaseOrderSubtitle =>
+      'Acheter du stock définitivement (ajoute au stock)';
+
+  @override
+  String get tabTrialBalance => 'Balance générale';
+
+  @override
+  String get tabBalanceSheet => 'Bilan';
+
+  @override
+  String get expRevTitle => 'Dépenses et revenus';
 }

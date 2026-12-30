@@ -15,6 +15,8 @@ import '../main.dart' show AppProvider, AppUI, DatabaseHelper, MainShell, format
 import '../services/auto_backup_scheduler.dart';
 import '../services/backup_service.dart';
 import '../services/cloud_backup_service.dart';
+import '../services/desktop_google_oauth.dart';
+import 'adaptive_layout.dart';
 
 String _formatBytesCompact(int bytes) {
   if (bytes <= 0) return '';
@@ -193,6 +195,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
   bool _conflictWarning = false;
   String _conflictDevice = '';
   String _conflictTime = '';
+  bool _hasDesktopOAuthConfig = false;
   bool _busy = false;
   bool _loaded = false;
 
@@ -210,10 +213,12 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     } catch (_) {}
     final pwd = await BackupService.getSavedEncryptionPassword();
     final folder = await BackupService.getCustomLocalFolder();
+    final desktopConfigured = DesktopGoogleOAuth.isSupportedPlatform && await DesktopGoogleOAuth.hasClientConfig();
     if (!mounted) return;
     setState(() {
       _config = cfg;
       _customFolderName = folder?.name;
+      _hasDesktopOAuthConfig = desktopConfigured;
       _connectedEmail = _isFdroid ? null : (prefs.getString(GoogleDriveBackupService.prefConnectedEmail) ?? '').trim();
       if (_connectedEmail != null && _connectedEmail!.isEmpty) _connectedEmail = null;
       _lastLocalAt = prefs.getString(BackupService.prefLastLocalBackupAt);
@@ -453,14 +458,94 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     await _loadState();
   }
 
+  Future<bool> _promptDesktopOAuthConfig() async {
+    final idCtrl = TextEditingController(text: await DesktopGoogleOAuth.getClientId());
+    final secCtrl = TextEditingController(text: await DesktopGoogleOAuth.getClientSecret());
+    var obscure = true;
+    String? errorMsg;
+    if (!mounted) {
+      idCtrl.dispose();
+      secCtrl.dispose();
+      return false;
+    }
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Windows Google Drive Setup'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Enter your Google Cloud "Desktop app" OAuth Client ID (and Client Secret if shown). '
+                    'Tip: You can also skip this and choose your Google Drive for Desktop folder under Local Backup Folder.',
+                    style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: idCtrl,
+                    decoration: AppUI.inputDecoration('Desktop OAuth Client ID'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: secCtrl,
+                    obscureText: obscure,
+                    decoration: AppUI.inputDecoration('Client Secret (optional)').copyWith(
+                      suffixIcon: IconButton(
+                        tooltip: obscure ? 'Show secret' : 'Hide secret',
+                        icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                        onPressed: () => setDlg(() => obscure = !obscure),
+                      ),
+                    ),
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 8),
+                    Text(errorMsg!, style: const TextStyle(fontSize: 12, color: Colors.redAccent)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                if (idCtrl.text.trim().isEmpty) {
+                  setDlg(() => errorMsg = 'Client ID is required.');
+                  return;
+                }
+                await DesktopGoogleOAuth.saveClientConfig(
+                  clientId: idCtrl.text,
+                  clientSecret: secCtrl.text,
+                );
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text('Save & Connect'),
+            ),
+          ],
+        ),
+      ),
+    );
+    AppUI.disposeAfterDialog([idCtrl, secCtrl]);
+    return saved == true;
+  }
+
   Future<void> _connectGoogleDrive() async {
     if (_busy || _isFdroid) return;
-    setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
+    if (DesktopGoogleOAuth.isSupportedPlatform && !await DesktopGoogleOAuth.hasClientConfig()) {
+      final ok = await _promptDesktopOAuthConfig();
+      if (!ok || !mounted) return;
+    }
+    setState(() => _busy = true);
     try {
       final drive = GoogleDriveBackupService();
       final email = await drive.signIn();
-      if (email != null) {
+      if (email != null && mounted) {
         messenger.showSnackBar(SnackBar(content: Text('Connected Google Drive: $email')));
       }
     } catch (e) {
@@ -705,6 +790,21 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
           pwd = await _promptPasswordForRestore();
           if (pwd == null) return;
         }
+      } else if (_hasPassword && mounted) {
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Unencrypted Backup'),
+            content: const Text(
+              'Backup encryption is currently enabled, but the selected backup file is unencrypted. Restore it anyway?',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restore')),
+            ],
+          ),
+        );
+        if (proceed != true || !mounted) return;
       }
       final msg = await BackupService.restoreFromBytes(bytes, password: pwd);
       if (clearConflict) {
@@ -756,7 +856,17 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     if (!mounted) return;
     final path = result?.files.single.path;
     if (path == null) return;
-    await _restoreBytesWithPrompt(() => File(path).readAsBytes());
+    final file = File(path);
+    final size = await file.length();
+    if (size > BackupService.maxBackupArchiveBytes) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Backup file exceeds ${BackupService.maxBackupArchiveBytes ~/ (1024 * 1024)} MB limit.')),
+        );
+      }
+      return;
+    }
+    await _restoreBytesWithPrompt(() => file.readAsBytes());
   }
 
   Future<void> _performCloudRestore(CloudBackupEntry entry) =>
@@ -800,10 +910,14 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
         : '${_formatBackupTimestamp(_lastCloudAt)}${_lastCloudSize > 0 ? ' (${_formatBytesCompact(_lastCloudSize)})' : ''}${_lastCloudDevice.isNotEmpty ? ' • $_lastCloudDevice' : ''}';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Backup & Restore')),
+      appBar: AppUI.shouldHideShellChrome(context)
+          ? null
+          : AppBar(title: const Text('Backup & Restore')),
       body: !_loaded
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
+          : AdaptivePageFrame(
+              maxWidth: 880,
+              child: ListView(
               padding: EdgeInsets.only(bottom: 24 + MediaQuery.of(context).padding.bottom),
               children: [
                 // Top action & status card
@@ -835,7 +949,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                                           child: CircularProgressIndicator(strokeWidth: 2, color: cs.onPrimary),
                                         )
                                       : const Icon(Icons.save_outlined, size: 18),
-                                  label: Text(_busy ? 'Working...' : 'Back Up Now'),
+                                  label: Text(_busy ? 'Working...' : 'Back Up Now', maxLines: 1, overflow: TextOverflow.ellipsis),
                                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
                                 ),
                               ),
@@ -844,7 +958,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                                 child: OutlinedButton.icon(
                                   onPressed: _busy ? null : _restoreFromSheet,
                                   icon: const Icon(Icons.restore, size: 18),
-                                  label: const Text('Restore'),
+                                  label: const Text('Restore', maxLines: 1, overflow: TextOverflow.ellipsis),
                                   style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
                                 ),
                               ),
@@ -944,12 +1058,30 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                     icon: Icons.account_circle_outlined,
                     title: _connectedEmail == null ? 'Connect Google Drive' : 'Google Drive Connected',
                     subtitle: _connectedEmail ??
-                        (GoogleDriveBackupService.isConfiguredOnPlatform
-                            ? 'Uses visible "Rental Manager Backups/" folder'
-                            : 'OAuth Web Client ID not configured in this build'),
+                        (DesktopGoogleOAuth.isSupportedPlatform
+                            ? (_hasDesktopOAuthConfig
+                                ? 'Browser sign-in ready (Desktop OAuth PKCE)'
+                                : 'Tap to configure Desktop OAuth (or use Google Drive for Desktop via Local Folder)')
+                            : (GoogleDriveBackupService.isConfiguredOnPlatform
+                                ? 'Uses visible "Rental Manager Backups/" folder'
+                                : 'OAuth Web Client ID not configured in this build')),
                     onTap: _busy ? null : (_connectedEmail == null ? _connectGoogleDrive : _disconnectGoogleDrive),
                     trailing: _connectedEmail == null
-                        ? const Icon(Icons.chevron_right)
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (DesktopGoogleOAuth.isSupportedPlatform)
+                                IconButton(
+                                  tooltip: 'Configure Desktop OAuth',
+                                  icon: const Icon(Icons.tune, size: 19),
+                                  onPressed: _busy ? null : () async {
+                                    await _promptDesktopOAuthConfig();
+                                    await _loadState();
+                                  },
+                                ),
+                              const Icon(Icons.chevron_right),
+                            ],
+                          )
                         : const Icon(Icons.logout, size: 18),
                   ),
 
@@ -1026,6 +1158,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                   onTap: _busy ? null : _managePassword,
                 ),
               ],
+            ),
             ),
     );
   }

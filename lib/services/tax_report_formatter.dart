@@ -164,7 +164,18 @@ class TaxReportFormatter {
     '36': 'Telangana',
     '37': 'Andhra Pradesh',
     '38': 'Ladakh',
+    '97': 'Other Territory',
+    '99': 'Centre Jurisdiction',
   };
+
+  /// Extracts the 2-digit Indian GST state code prefix if valid
+  /// (works live while typing and supports 14-char sandbox/demo IDs as well as 15-char GSTINs).
+  static String? extractIndiaGstStateCode(String taxRegNo) {
+    final reg = taxRegNo.trim().toUpperCase();
+    if (reg.length < 2) return null;
+    final prefix = reg.substring(0, 2);
+    return indiaGstStates.containsKey(prefix) ? prefix : null;
+  }
 
   /// Resolves a party or business State / Province / Place of Supply code.
   /// For India (`IN`), automatically derives the 2-digit GST state code from
@@ -183,7 +194,7 @@ class TaxReportFormatter {
     }
     if (countryCode.trim().toUpperCase() == 'IN') {
       final reg = taxRegNo.trim().toUpperCase();
-      final m = RegExp(r'^(0[1-9]|[12][0-9]|3[0-8])[A-Z0-9]{10,14}$').firstMatch(reg);
+      final m = RegExp(r'^(0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z0-9]{10,14}$').firstMatch(reg);
       if (m != null) return m.group(1)!;
     }
     return '';
@@ -364,24 +375,24 @@ class TaxReportFormatter {
         final unclVal = roundMoney(exactUnclassifiedOut ?? 0.0);
         summaryRows = [
           TaxReportRow(label: 'Gross Output Supplies (GST)', taxableBase: grossOutputBase, taxAmount: grossOutputTax),
-          if (rawTaxType.toLowerCase() == 'cgst_sgst' || rawTaxType.toLowerCase() == 'gst') ...[
-            if (hasExactSplit) ...[
-              TaxReportRow(label: '  • Intra-State CGST', taxableBase: 0.0, taxAmount: cgstVal, note: 'Same Place of Supply state'),
-              TaxReportRow(label: '  • Intra-State SGST', taxableBase: 0.0, taxAmount: sgstVal, note: 'Same Place of Supply state'),
-              TaxReportRow(label: '  • Inter-State IGST', taxableBase: 0.0, taxAmount: igstVal, note: 'Different Place of Supply state'),
-              if (unclVal.abs() > 0.005)
-                TaxReportRow(label: '  • Unclassified State GST', taxableBase: 0.0, taxAmount: unclVal, note: 'Add State Code on party/biz'),
-            ] else ...[
-              TaxReportRow(label: '  • Est. CGST Component (50%)', taxableBase: grossOutputBase, taxAmount: cgstVal, note: 'Verify intra-state vs inter-state split'),
-              TaxReportRow(label: '  • Est. SGST Component (50%)', taxableBase: grossOutputBase, taxAmount: sgstVal),
-            ],
-          ],
           if (b2bInvoiceCount > 0 || b2cInvoiceCount > 0) ...[
             TaxReportRow(label: '  • B2B Invoices ($b2bInvoiceCount)', taxableBase: roundMoney(b2bSalesBase), taxAmount: 0.0, note: 'Recipient GSTIN present'),
             TaxReportRow(label: '  • B2C Invoices ($b2cInvoiceCount)', taxableBase: roundMoney(b2cSalesBase), taxAmount: 0.0, note: 'No recipient GSTIN'),
           ],
           TaxReportRow(label: 'Less: Output Credit Notes (CN)', taxableBase: -outputCnBase, taxAmount: -outputCnTax),
           TaxReportRow(label: 'Net Output GST', taxableBase: netOutputBase, taxAmount: netOutputTax, isTotal: true),
+          if (rawTaxType.toLowerCase() == 'cgst_sgst' || rawTaxType.toLowerCase() == 'gst') ...[
+            if (hasExactSplit) ...[
+              TaxReportRow(label: '  • Net Intra-State CGST', taxableBase: 0.0, taxAmount: cgstVal, note: 'Net of issued CNs'),
+              TaxReportRow(label: '  • Net Intra-State SGST', taxableBase: 0.0, taxAmount: sgstVal, note: 'Net of issued CNs'),
+              TaxReportRow(label: '  • Net Inter-State IGST', taxableBase: 0.0, taxAmount: igstVal, note: 'Net of issued CNs'),
+              if (unclVal.abs() > 0.005)
+                TaxReportRow(label: '  • Unclassified State GST', taxableBase: 0.0, taxAmount: unclVal, note: 'Add State Code on party/biz'),
+            ] else ...[
+              TaxReportRow(label: '  • Est. CGST Component (50%)', taxableBase: netOutputBase, taxAmount: roundMoney(netOutputTax / 2.0), note: 'Verify intra-state vs inter-state split'),
+              TaxReportRow(label: '  • Est. SGST Component (50%)', taxableBase: netOutputBase, taxAmount: roundMoney(netOutputTax - roundMoney(netOutputTax / 2.0))),
+            ],
+          ],
           TaxReportRow(label: 'Gross Input Tax Credit (ITC)', taxableBase: grossInputBase, taxAmount: grossInputTax),
           TaxReportRow(label: 'Less: Input Debit Notes (DN)', taxableBase: -inputDnBase, taxAmount: -inputDnTax),
           TaxReportRow(label: 'Net Eligible ITC', taxableBase: netInputBase, taxAmount: netInputTax, isTotal: true),

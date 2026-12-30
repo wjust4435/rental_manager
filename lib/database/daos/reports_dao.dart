@@ -18,7 +18,7 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
   ReportsDao(super.attachedDatabase);
 
   static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, ''), '^') 
+               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, '') || '|' || COALESCE(i.itemType, 'goods'), '^') 
                 FROM purchase_order_items poi 
                 LEFT JOIN items i ON poi.itemId = i.id 
                 WHERE poi.poId = po.id) as itemsSummary''';
@@ -44,7 +44,9 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
       "COALESCE(orders.proformaNumber, '') as orderProformaNumber, "
       "COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "$dueCols"
-      "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
+      "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
+      "COALESCE(orders.isReverseCharge, 0) as orderIsReverseCharge, "
+      "COALESCE((SELECT itemType FROM items WHERE items.id = rentals.itemId), 'goods') as itemType "
       "FROM rentals $itemJoin"
       "LEFT JOIN orders ON orders.id=rentals.orderId "
       "WHERE COALESCE(rentals.isCancelled, 0) = 0",
@@ -54,11 +56,17 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
   }
 
   Future<List<Map<String, dynamic>>> getReceivedActivePurchaseOrders() async {
-    final rows = await (select(purchaseOrders)
-          ..where((p) => p.isCancelled.equals(0) | p.isCancelled.isNull())
-          ..where((p) => p.isReceived.equals(1) | p.isReceived.isNull()))
-        .get();
-    return rows.map((r) => r.toJson()).toList();
+    final rows = await customSelect(
+      '''
+      SELECT po.*,
+             COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount
+      FROM purchase_orders po
+      WHERE COALESCE(po.isCancelled, 0) = 0
+        AND COALESCE(po.isReceived, 1) = 1
+      ''',
+      readsFrom: {purchaseOrders},
+    ).get();
+    return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
 
   Future<List<Map<String, dynamic>>> getVendorRentalAccrualRows() async {
@@ -107,16 +115,20 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
           SELECT vpl.id, vpl.poId as docId, vpl.amount, vpl.method, vpl.paidAt,
                  COALESCE(vpl.batchId, '') as batchId,
                  COALESCE(vpl.referenceNo, '') as referenceNo,
+                 COALESCE(vpl.notes, '') as notes,
                  COALESCE(vpl.discount, 0) as discount,
                  COALESCE(vpl.roundOff, 0) as roundOff,
+                 COALESCE(ca.name, '') as cashAccountName,
                  0 as isRecovery,
                  COALESCE(po.billNumber, '') as billNumber,
                  COALESCE(po.poNumber, '') as poNumber,
+                 COALESCE(po.vendorOrderRef, '') as extRef,
                  COALESCE(c.customerNumber, '') as partyNumber,
                  COALESCE(c.name, 'Supplier') as partyName
           FROM vendor_payment_logs vpl
           LEFT JOIN purchase_orders po ON po.id = vpl.poId
           LEFT JOIN customers c ON c.id = po.supplierId
+          LEFT JOIN cash_accounts ca ON ca.id = vpl.cashAccountId
           ORDER BY vpl.paidAt DESC, vpl.id DESC
           '''
         : '''
@@ -125,16 +137,20 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
                  COALESCE(pl.paidAt, '') as paidAt,
                  COALESCE(pl.batchId, '') as batchId,
                  COALESCE(pl.referenceNo, '') as referenceNo,
+                 COALESCE(pl.notes, '') as notes,
                  COALESCE(pl.discount, 0) as discount,
                  COALESCE(pl.roundOff, 0) as roundOff,
+                 COALESCE(ca.name, '') as cashAccountName,
                  COALESCE(pl.isRecovery, 0) as isRecovery,
                  COALESCE(o.invoiceNumber, '') as invoiceNumber,
                  COALESCE(o.proformaNumber, '') as proformaNumber,
+                 COALESCE(o.customerRefNo, '') as extRef,
                  COALESCE(c.customerNumber, '') as partyNumber,
                  COALESCE(o.customerName, '') as partyName
           FROM payment_logs pl
           LEFT JOIN orders o ON o.id = pl.orderId
           LEFT JOIN customers c ON c.id = o.customerId
+          LEFT JOIN cash_accounts ca ON ca.id = pl.cashAccountId
           ORDER BY pl.paidAt DESC, pl.id DESC
           ''';
     final rows = await customSelect(sql).get();
@@ -148,6 +164,7 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
       SELECT po.*, COALESCE(c.name, '') as supplierName,
              COALESCE(c.customerNumber, '') as supplierNumber,
              COALESCE(c.taxRegNo, '') as supplierTaxRegNo,
+             COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount,
              $_poItemsSummarySql
       FROM purchase_orders po
       LEFT JOIN customers c ON c.id = po.supplierId

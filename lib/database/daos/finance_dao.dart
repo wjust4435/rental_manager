@@ -31,6 +31,8 @@ part 'finance_dao.g.dart';
     NoteAllocations,
     CreditDebitNoteItems,
     Items,
+    CashAccounts,
+    AuditLogs,
   ],
 )
 class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
@@ -401,6 +403,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String accountType = '',
     String toAccountType = '',
     int isReimbursement = 0,
+    int? cashAccountId,
+    int? toCashAccountId,
   }) async {
     final normType = type == 'Revenue'
         ? 'Revenue'
@@ -435,6 +439,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         toAccountType: Value(normToAcct),
         isReimbursement: Value(normType == 'Expense' ? isReimbursement : 0),
         voucherNo: Value(voucherNo),
+        cashAccountId: Value(cashAccountId),
+        toCashAccountId: Value(normType == 'Transfer' ? toCashAccountId : null),
       ),
     );
   }
@@ -452,6 +458,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String accountType = '',
     String toAccountType = '',
     int isReimbursement = 0,
+    int? cashAccountId,
+    int? toCashAccountId,
   }) async {
     final normType = type == 'Revenue'
         ? 'Revenue'
@@ -480,6 +488,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         accountType: Value(normAcct),
         toAccountType: Value(normToAcct),
         isReimbursement: Value(normType == 'Expense' ? isReimbursement : 0),
+        cashAccountId: Value(cashAccountId),
+        toCashAccountId: Value(normType == 'Transfer' ? toCashAccountId : null),
       ),
     );
   }
@@ -497,7 +507,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     bool isOnOrAfterOpening(String? iso) {
       if (openingDate.isEmpty) return true;
       final d = (iso ?? '').trim();
-      if (d.isEmpty) return true;
+      if (d.isEmpty) return false;
       final day = d.length >= 10 ? d.substring(0, 10) : d;
       return day.compareTo(openingDate) >= 0;
     }
@@ -571,6 +581,63 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       }
     }
 
+    final customAcctRows = await (select(cashAccounts)
+          ..where((a) => a.isActive.equals(1))
+          ..orderBy([(a) => OrderingTerm.asc(a.id)]))
+        .get();
+    final customBalances = <int, double>{
+      for (final a in customAcctRows) a.id: a.openingBalance ?? 0.0,
+    };
+    for (final a in customAcctRows) {
+      if (a.baseType == 'cash') {
+        cash += a.openingBalance ?? 0.0;
+      } else {
+        bank += a.openingBalance ?? 0.0;
+      }
+    }
+    for (final p in arLogs) {
+      if (!isOnOrAfterOpening(p.paidAt)) continue;
+      final methodStr = (p.method ?? '').trim();
+      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
+      final acctId = p.cashAccountId;
+      if (acctId != null && customBalances.containsKey(acctId)) {
+        customBalances[acctId] = (customBalances[acctId] ?? 0.0) + p.amount;
+      }
+    }
+    for (final v in apLogs) {
+      if (!isOnOrAfterOpening(v.paidAt)) continue;
+      final methodStr = v.method.trim();
+      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
+      final acctId = v.cashAccountId;
+      if (acctId != null && customBalances.containsKey(acctId)) {
+        customBalances[acctId] = (customBalances[acctId] ?? 0.0) - v.amount;
+      }
+    }
+    for (final e in expRows) {
+      if (e.category == 'Asset Procurement (PO)') continue;
+      if (!isOnOrAfterOpening(e.date)) continue;
+      final t = (e.type ?? 'Expense').trim();
+      final fromId = e.cashAccountId;
+      final toId = e.toCashAccountId;
+      if (t == 'Transfer') {
+        if (fromId != null && customBalances.containsKey(fromId)) {
+          customBalances[fromId] = (customBalances[fromId] ?? 0.0) - e.amount;
+        }
+        if (toId != null && customBalances.containsKey(toId)) {
+          customBalances[toId] = (customBalances[toId] ?? 0.0) + e.amount;
+        }
+      } else if (t == 'Revenue') {
+        if (fromId != null && customBalances.containsKey(fromId)) {
+          customBalances[fromId] = (customBalances[fromId] ?? 0.0) + e.amount;
+        }
+      } else {
+        final signed = (e.isReimbursement ?? 0) == 1 ? e.amount : -e.amount;
+        if (fromId != null && customBalances.containsKey(fromId)) {
+          customBalances[fromId] = (customBalances[fromId] ?? 0.0) + signed;
+        }
+      }
+    }
+
     return {
       'openingCash': openingCash,
       'openingBank': openingBank,
@@ -578,7 +645,108 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       'cash': cash,
       'bank': bank,
       'total': cash + bank,
+      'accounts': customAcctRows
+          .map((a) => {
+                ...a.toJson(),
+                'balance': double.parse((customBalances[a.id] ?? 0.0).toStringAsFixed(2)),
+              })
+          .toList(),
     };
+  }
+
+  // ---- Opt-In Multi-Account Cash/Bank ----
+
+  Future<List<Map<String, dynamic>>> getCashAccounts({bool activeOnly = true}) async {
+    final q = select(cashAccounts);
+    if (activeOnly) q.where((a) => a.isActive.equals(1));
+    q.orderBy([(a) => OrderingTerm.asc(a.id)]);
+    final rows = await q.get();
+    return rows.map((r) => r.toJson()).toList();
+  }
+
+  Future<int> insertCashAccount({
+    required String name,
+    required String baseType,
+    double openingBalance = 0.0,
+    String notes = '',
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) throw Exception('Account name is required');
+    final normType = baseType.trim().toLowerCase() == 'cash' ? 'cash' : 'bank';
+    final id = await into(cashAccounts).insert(
+      CashAccountsCompanion.insert(
+        name: cleanName,
+        baseType: Value(normType),
+        openingBalance: Value(openingBalance),
+        isActive: const Value(1),
+        notes: Value(notes.trim()),
+      ),
+    );
+    await into(auditLogs).insert(AuditLogsCompanion.insert(
+      entityType: 'account',
+      entityId: Value(id),
+      action: 'create',
+      summary: Value('Created $normType account "$cleanName"'),
+      createdAt: DateTime.now().toIso8601String(),
+    ));
+    return id;
+  }
+
+  Future<void> updateCashAccount({
+    required int id,
+    required String name,
+    required String baseType,
+    required double openingBalance,
+    bool isActive = true,
+    String notes = '',
+  }) async {
+    final normType = baseType.trim().toLowerCase() == 'cash' ? 'cash' : 'bank';
+    await (update(cashAccounts)..where((a) => a.id.equals(id))).write(
+      CashAccountsCompanion(
+        name: Value(name.trim()),
+        baseType: Value(normType),
+        openingBalance: Value(openingBalance),
+        isActive: Value(isActive ? 1 : 0),
+        notes: Value(notes.trim()),
+      ),
+    );
+  }
+
+  Future<void> deleteCashAccount(int id) async {
+    await (delete(cashAccounts)..where((a) => a.id.equals(id))).go();
+  }
+
+  /// Current Liability (A/R): net refundable customer security deposits held
+  /// (`kind == 'deposit'` minus `'deposit_applied'`).
+  Future<double> getSecurityDepositsHeld() async {
+    final rows = await select(paymentLogs).get();
+    double held = 0.0;
+    for (final p in rows) {
+      final k = (p.kind ?? 'payment').trim().toLowerCase();
+      if (k == 'deposit') {
+        held += p.amount;
+      } else if (k == 'deposit_applied') {
+        held -= p.amount.abs();
+      }
+    }
+    return held < 0.0 ? 0.0 : held;
+  }
+
+  /// Current Asset (A/P mirror): net refundable security deposits paid to
+  /// suppliers for hire-in rentals (`kind == 'deposit'` minus `'deposit_applied'`).
+  Future<double> getSupplierDepositsPaid() async {
+    await attachedDatabase.ensureVendorPaymentLogsTableExists();
+    final rows = await select(vendorPaymentLogs).get();
+    double paid = 0.0;
+    for (final v in rows) {
+      final k = (v.kind ?? 'payment').trim().toLowerCase();
+      if (k == 'deposit') {
+        paid += v.amount;
+      } else if (k == 'deposit_applied') {
+        paid -= v.amount.abs();
+      }
+    }
+    return paid < 0.0 ? 0.0 : paid;
   }
 
   Future<({int deletedCount, List<String> attachmentPaths})> deleteExpense(int id) {
@@ -694,12 +862,15 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           "OR COALESCE(p.method, '') LIKE ? "
           "OR COALESCE(p.batchId, '') LIKE ? "
           "OR COALESCE(p.referenceNo, '') LIKE ? "
+          "OR COALESCE(p.notes, '') LIKE ? "
+          "OR COALESCE(ca.name, '') LIKE ? "
           "OR CAST(COALESCE(p.orderId, p.fallbackRentalId) AS TEXT) LIKE ?)";
       const siblingMatchSql =
           "(COALESCE(p.batchId, '') != '' AND p.batchId IN ("
           "SELECT DISTINCT p3.batchId FROM payment_logs p3 "
           "LEFT JOIN orders o3 ON p3.orderId = o3.id "
           "LEFT JOIN rentals r3 ON p3.fallbackRentalId = r3.id "
+          "LEFT JOIN cash_accounts ca3 ON p3.cashAccountId = ca3.id "
           "WHERE COALESCE(p3.batchId, '') != '' AND ("
           "COALESCE(o3.customerName, r3.contractor, '') LIKE ? "
           "OR COALESCE(o3.proformaNumber, '') LIKE ? "
@@ -708,16 +879,21 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           "OR COALESCE(p3.method, '') LIKE ? "
           "OR COALESCE(p3.batchId, '') LIKE ? "
           "OR COALESCE(p3.referenceNo, '') LIKE ? "
+          "OR COALESCE(p3.notes, '') LIKE ? "
+          "OR COALESCE(ca3.name, '') LIKE ? "
           "OR CAST(COALESCE(p3.orderId, p3.fallbackRentalId) AS TEXT) LIKE ?)))";
       where.add('($matchSql OR $siblingMatchSql)');
-      vars.addAll(List.filled(16, Variable.withString('%$s%')));
+      vars.addAll(List.filled(20, Variable.withString('%$s%')));
     }
 
     final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
     final rows = await customSelect(
       "SELECT p.id, p.orderId, p.fallbackRentalId, p.amount, COALESCE(p.discount, 0) AS discount, COALESCE(p.roundOff, 0) AS roundOff, p.method, p.paidAt, "
-      "COALESCE(p.batchId, '') AS batchId, COALESCE(p.referenceNo, '') AS referenceNo, "
+      "COALESCE(p.batchId, '') AS batchId, COALESCE(p.referenceNo, '') AS referenceNo, COALESCE(p.notes, '') AS notes, "
+      "p.cashAccountId, COALESCE(ca.name, '') AS cashAccountName, "
       "COALESCE(o.customerName, r.contractor, '') AS customerName, "
+      "COALESCE(c.phone, '') AS partyPhone, COALESCE(c.email, '') AS partyEmail, "
+      "COALESCE(c.address, '') AS partyAddress, COALESCE(c.taxRegNo, '') AS partyTaxRegNo, "
       "COALESCE(o.proformaNumber, '') AS proformaNumber, COALESCE(o.invoiceNumber, '') AS invoiceNumber, COALESCE(o.customerRefNo, '') AS customerRefNo, "
       "COALESCE(o.createdDate, r.checkoutDate, '') AS baseDate, "
       "COALESCE(r.isCancelled, (SELECT MAX(isCancelled) FROM rentals WHERE orderId = p.orderId), 0) AS isCancelled, "
@@ -725,10 +901,12 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       "FROM payment_logs p "
       "LEFT JOIN orders o ON p.orderId = o.id "
       "LEFT JOIN rentals r ON p.fallbackRentalId = r.id "
+      "LEFT JOIN customers c ON COALESCE(o.customerId, r.customerId) = c.id "
+      "LEFT JOIN cash_accounts ca ON p.cashAccountId = ca.id "
       "$whereSql "
       "ORDER BY p.paidAt DESC, p.id DESC",
       variables: vars,
-      readsFrom: {paymentLogs, orders, rentals},
+      readsFrom: {paymentLogs, orders, rentals, customers, cashAccounts},
     ).get();
     return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
@@ -744,6 +922,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String? paidAt,
     String batchId = '',
     String referenceNo = '',
+    String notes = '',
+    int? cashAccountId,
     required bool Function(List<Map<String, dynamic>> lines, int? orderId, int? rentalId) isSettledFn,
   }) {
     return attachedDatabase.transaction(() async {
@@ -769,6 +949,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
             paidAt: Value(effectivePaidAt),
             batchId: Value(resolvedBatchId),
             referenceNo: Value(referenceNo),
+            notes: Value(notes.trim()),
+            cashAccountId: Value(cashAccountId),
             discount: Value(discountAmount > 0.0001 ? discountAmount : 0.0),
             roundOff: Value(roundOff.abs() > 0.0001 ? roundOff : 0.0),
           ),
@@ -800,6 +982,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     required String paymentMethod,
     required String paidAt,
     String referenceNo = '',
+    String notes = '',
+    int? cashAccountId,
     String customBatchId = '',
     required bool Function(List<Map<String, dynamic>> lines, int? orderId, int? rentalId) isSettledFn,
   }) {
@@ -834,6 +1018,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
               paidAt: Value(paidAt),
               batchId: Value(batchId),
               referenceNo: Value(referenceNo),
+              notes: Value(notes.trim()),
+              cashAccountId: Value(cashAccountId),
               discount: Value(disc > 0.0001 ? disc : 0.0),
               roundOff: Value(ro.abs() > 0.0001 ? ro : 0.0),
             ),
@@ -1215,18 +1401,22 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
 
     final rows = await customSelect(
       '''
-      SELECT v.*, po.poNumber, COALESCE(po.billNumber, '') as billNumber, po.isCancelled,
+      SELECT v.*, COALESCE(v.notes, '') as notes, COALESCE(ca.name, '') as cashAccountName,
+             po.poNumber, COALESCE(po.billNumber, '') as billNumber, COALESCE(po.vendorOrderRef, '') as vendorOrderRef, po.isCancelled,
              COALESCE(po.isReceived, 1) as isReceived, COALESCE(po.orderType, 'purchase') as orderType,
              c.name as supplierName,
+             COALESCE(c.phone, '') as partyPhone, COALESCE(c.email, '') as partyEmail,
+             COALESCE(c.address, '') as partyAddress, COALESCE(c.taxRegNo, '') as partyTaxRegNo,
              (SELECT MIN(id) FROM vendor_payment_logs v2 WHERE v2.poId = v.poId) AS firstLogId
       FROM vendor_payment_logs v
       JOIN purchase_orders po ON v.poId = po.id
       LEFT JOIN customers c ON po.supplierId = c.id
+      LEFT JOIN cash_accounts ca ON v.cashAccountId = ca.id
       $where
       ORDER BY v.paidAt DESC, v.id DESC
       ''',
       variables: vars,
-      readsFrom: {vendorPaymentLogs, purchaseOrders, customers},
+      readsFrom: {vendorPaymentLogs, purchaseOrders, customers, cashAccounts},
     ).get();
     return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
@@ -1240,6 +1430,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     double roundOff = 0.0,
     String batchId = '',
     String referenceNo = '',
+    String notes = '',
+    int? cashAccountId,
   }) {
     return attachedDatabase.transaction(() async {
       int? insertedLogId;
@@ -1261,6 +1453,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
             paidAt: date,
             batchId: Value(resolvedBatchId),
             referenceNo: Value(referenceNo),
+            notes: Value(notes.trim()),
+            cashAccountId: Value(cashAccountId),
             discount: Value(discountAmount > 0.0001 ? discountAmount : 0.0),
             roundOff: Value(roundOff.abs() > 0.0001 ? roundOff : 0.0),
           ),
@@ -1268,16 +1462,12 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       }
 
       if (po != null) {
+        // Keep po.grandTotal & pre-bill po.discount strictly immutable after receipt;
+        // post-bill settlement discounts live exclusively in vendor_payment_logs.discount.
         await (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
           PurchaseOrdersCompanion(
             amountPaid: amount.abs() > 0.0001
                 ? Value((po.amountPaid ?? 0.0) + amount)
-                : const Value.absent(),
-            discount: discountAmount > 0.0001
-                ? Value((po.discount ?? 0.0) + discountAmount)
-                : const Value.absent(),
-            grandTotal: discountAmount > 0.0001
-                ? Value(((po.grandTotal ?? 0.0) - discountAmount).clamp(0.0, double.infinity))
                 : const Value.absent(),
             roundOff: roundOff.abs() > 0.0001
                 ? Value((po.roundOff ?? 0.0) + roundOff)
@@ -1294,6 +1484,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     required String method,
     required String paidAt,
     String referenceNo = '',
+    String notes = '',
+    int? cashAccountId,
     String customBatchId = '',
   }) {
     return attachedDatabase.transaction(() async {
@@ -1320,6 +1512,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
             paidAt: paidAt,
             batchId: Value(batchId),
             referenceNo: Value(referenceNo),
+            notes: Value(notes.trim()),
+            cashAccountId: Value(cashAccountId),
             discount: Value(disc > 0.0001 ? disc : 0.0),
             roundOff: Value(ro.abs() > 0.0001 ? ro : 0.0),
           ),
@@ -1329,16 +1523,12 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         final po = await (select(purchaseOrders)..where((p) => p.id.equals(poId)))
             .getSingleOrNull();
         if (po != null) {
+          // Keep po.grandTotal & pre-bill po.discount strictly immutable after receipt;
+          // post-bill settlement discounts live exclusively in vendor_payment_logs.discount.
           await (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
             PurchaseOrdersCompanion(
               amountPaid: amount.abs() > 0.0001
                   ? Value((po.amountPaid ?? 0.0) + amount)
-                  : const Value.absent(),
-              discount: disc > 0.0001
-                  ? Value((po.discount ?? 0.0) + disc)
-                  : const Value.absent(),
-              grandTotal: disc > 0.0001
-                  ? Value(((po.grandTotal ?? 0.0) - disc).clamp(0.0, double.infinity))
                   : const Value.absent(),
               roundOff: ro.abs() > 0.0001
                   ? Value((po.roundOff ?? 0.0) + ro)
@@ -1447,8 +1637,6 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           await (update(purchaseOrders)..where((p) => p.id.equals(e.key))).write(
             PurchaseOrdersCompanion(
               amountPaid: Value((po.amountPaid ?? 0.0) - e.value.amt),
-              discount: Value(((po.discount ?? 0.0) - e.value.disc).clamp(0.0, double.infinity)),
-              grandTotal: Value((po.grandTotal ?? 0.0) + e.value.disc),
               roundOff: Value((po.roundOff ?? 0.0) - e.value.ro),
             ),
           );
@@ -1798,16 +1986,20 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           final targetSub = subtotal ?? row.subtotal;
           final targetTax = taxAmount ?? (row.taxAmount ?? 0.0);
           final affectsTax = row.affectsTax == 1;
-          final oldSubSum = noteItems.fold<double>(0.0, (s, i) => s + i.lineTotal);
+          final oldBaseSum = noteItems.fold<double>(
+            0.0,
+            (s, i) => s + (i.lineTotal - (affectsTax ? (i.taxAmount ?? 0.0) : 0.0)).clamp(0.0, double.infinity),
+          );
           double runningSub = 0.0;
           double runningTax = 0.0;
           for (var idx = 0; idx < noteItems.length; idx++) {
             final item = noteItems[idx];
             final isLast = idx == noteItems.length - 1;
-            final weight = oldSubSum > 0.0001
-                ? (item.lineTotal / oldSubSum)
+            final itemOldBase = (item.lineTotal - (affectsTax ? (item.taxAmount ?? 0.0) : 0.0)).clamp(0.0, double.infinity);
+            final weight = oldBaseSum > 0.0001
+                ? (itemOldBase / oldBaseSum)
                 : (1.0 / noteItems.length);
-            final newLineTotal = isLast
+            final newLineBase = isLast
                 ? double.parse((targetSub - runningSub).toStringAsFixed(2))
                 : double.parse((targetSub * weight).toStringAsFixed(2));
             final newLineTax = !affectsTax
@@ -1815,12 +2007,14 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
                 : (isLast
                     ? double.parse((targetTax - runningTax).toStringAsFixed(2))
                     : double.parse((targetTax * weight).toStringAsFixed(2)));
-            runningSub += newLineTotal;
+            runningSub += newLineBase;
             runningTax += newLineTax;
             final qty = item.qty;
             final newUnitRate = qty.abs() > 0.0001
-                ? double.parse((newLineTotal / qty).toStringAsFixed(2))
-                : newLineTotal;
+                ? double.parse((newLineBase / qty).toStringAsFixed(2))
+                : newLineBase;
+            // Maintain tax-inclusive lineTotal contract expected by getTaxLiability & ExportService.
+            final newLineTotal = double.parse((newLineBase + newLineTax).toStringAsFixed(2));
             await (update(creditDebitNoteItems)..where((i) => i.id.equals(item.id))).write(
               CreditDebitNoteItemsCompanion(
                 unitRate: Value(newUnitRate),
@@ -2035,6 +2229,35 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
 
+  /// Batched loader avoiding N+1 queries when aggregating CN/DN line items.
+  Future<Map<int, List<Map<String, dynamic>>>> getCreditDebitNoteItemsByNoteIds(
+    Set<int> noteIds,
+  ) async {
+    final result = <int, List<Map<String, dynamic>>>{};
+    if (noteIds.isEmpty) return result;
+    final ids = noteIds.toList();
+    final placeholders = List.filled(ids.length, '?').join(', ');
+    final rows = await customSelect(
+      '''
+      SELECT cdni.*, COALESCE(i.unit, '') as unit
+      FROM credit_debit_note_items cdni
+      LEFT JOIN items i ON cdni.itemId = i.id
+      WHERE cdni.noteId IN ($placeholders)
+      ORDER BY cdni.noteId ASC, cdni.id ASC
+      ''',
+      variables: ids.map(Variable.withInt).toList(),
+      readsFrom: {creditDebitNoteItems, items},
+    ).get();
+    for (final r in rows) {
+      final m = Map<String, dynamic>.from(r.data);
+      final nId = m['noteId'] as int?;
+      if (nId != null) {
+        result.putIfAbsent(nId, () => []).add(m);
+      }
+    }
+    return result;
+  }
+
   /// Atomically applies one or more open Credit/Debit Note amounts to target Invoices/Bills.
   /// Works even with zero Cash/Bank payment during Bulk Settle.
   Future<int> applyCreditsInBulk(
@@ -2195,6 +2418,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       '''
       SELECT n.*,
              COALESCE(c.taxRegNo, '') AS partyTaxRegNo,
+             COALESCE(c.stateCode, '') AS partyStateCode,
              COALESCE(c.phone, '') AS partyPhone,
              COALESCE(c.email, '') AS partyEmail,
              COALESCE(c.address, '') AS partyAddress,

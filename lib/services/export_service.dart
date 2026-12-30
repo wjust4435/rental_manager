@@ -14,6 +14,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../database/database_helper.dart';
 import '../main.dart' show RentalGroup, RentalUtils, formatMoney, groupRentalsByInvoice;
+import 'erp_ledger_service.dart';
 import 'pdf_service.dart';
 import 'tax_report_formatter.dart';
 import 'xlsx_writer.dart';
@@ -51,7 +52,9 @@ enum ExportReportType {
   expenseRevenue('Expense & Revenue Ledger', 'Assets', defaultPeriod: 'This Month'),
   stockList('Inventory Stock List', 'Assets', defaultPeriod: 'All Time', isSnapshot: true),
   inventoryValuation('Inventory Valuation (SLM & WDV)', 'Assets', defaultPeriod: 'All Time', isSnapshot: true),
-  lossesBadDebt('Losses & Bad Debt Write-Offs', 'Assets', defaultPeriod: 'All Time', isSnapshot: true);
+  lossesBadDebt('Losses & Bad Debt Write-Offs', 'Assets', defaultPeriod: 'All Time', isSnapshot: true),
+  trialBalance('Trial Balance (GL)', 'Assets', defaultPeriod: 'All Time', isSnapshot: true),
+  balanceSheet('Balance Sheet (GL)', 'Assets', defaultPeriod: 'All Time', isSnapshot: true);
 
   final String label;
   final String category;
@@ -107,13 +110,17 @@ class _ReportTableData {
 /// A/R, A/P, Cash/Settlements, Tax Filing, P&L, Aging, Inventory, and Losses.
 class ExportService {
   static String sanitizeFileName(String raw) {
-    final cleaned = raw
-        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
+    var cleaned = raw
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F\x7F-\x9F]'), '_')
         .replaceAll(RegExp(r'\.\.+'), '_')
         .replaceAll(RegExp(r'\s+'), '_')
         .replaceAll(RegExp(r'_+'), '_')
         .trim();
     if (cleaned.isEmpty) return 'RentalERP_Report';
+    final upperBase = cleaned.split('.').first.toUpperCase();
+    if (RegExp(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$').hasMatch(upperBase)) {
+      cleaned = '_$cleaned';
+    }
     return cleaned.length > 80 ? cleaned.substring(0, 80) : cleaned;
   }
 
@@ -442,11 +449,13 @@ class ExportService {
             openLabel: 'Pending',
           );
           final dueRaw = (po['dueDate'] as String? ?? '').trim();
+          final vendorSo = (po['vendorOrderRef'] as String? ?? '').trim();
           dataRows.add([
             (po['supplierNumber'] as String? ?? '').trim(),
             (po['supplierName'] as String? ?? 'Supplier').trim(),
             billNo,
             poNo,
+            vendorSo,
             _fmtDate(po['orderDate']),
             dueRaw.isNotEmpty ? _fmtDate(dueRaw) : '',
             typeStatus,
@@ -467,12 +476,15 @@ class ExportService {
               final taxRate = _round2(double.tryParse(parts[4]) ?? 0.0);
               final taxCode = parts.length > 6 ? parts[6].trim() : '';
               final billingUnit = parts.length > 12 && parts[12].trim().isNotEmpty ? parts[12].trim() : 'unit';
+              final isServiceLine = parts.length > 14 && parts[14].trim().toLowerCase() == 'service';
               lineItemRows.add([
                 lineDocNo,
                 itemName,
                 qty,
                 unitCost,
-                isRental ? billingUnit : (parts.length > 13 && parts[13].trim().isNotEmpty ? parts[13].trim() : 'unit'),
+                isServiceLine
+                    ? 'flat'
+                    : (isRental ? billingUnit : (parts.length > 13 && parts[13].trim().isNotEmpty ? parts[13].trim() : 'unit')),
                 taxCode,
                 taxRate,
               ]);
@@ -487,11 +499,11 @@ class ExportService {
         ]);
         tables.add(_ReportTableData(
           heading: 'Summary',
-          headers: const ['Acct #', 'Supplier', 'Bill #', 'PO #', 'Date', 'Due Date', 'Type / Status', 'Total', 'Paid', 'Balance'],
+          headers: const ['Acct #', 'Supplier', 'Bill #', 'PO #', 'Supplier SO', 'Date', 'Due Date', 'Type / Status', 'Total', 'Paid', 'Balance'],
           rows: dataRows,
-          numericCols: const [false, false, false, false, false, false, false, true, true, true],
-          widths: const [9, 21, 14, 14, 11, 11, 19, 13, 13, 13],
-          totals: ['Total (${filtered.length})', '', '', '', '', '', '', _round2(sumTotal), _round2(sumPaid), _round2(sumBal)],
+          numericCols: const [false, false, false, false, false, false, false, false, true, true, true],
+          widths: const [9, 20, 14, 14, 13, 11, 11, 18, 12, 12, 12],
+          totals: ['Total (${filtered.length})', '', '', '', '', '', '', '', _round2(sumTotal), _round2(sumPaid), _round2(sumBal)],
         ));
         if (format == ExportFormat.xlsx && lineItemRows.isNotEmpty) {
           tables.add(_ReportTableData(
@@ -537,11 +549,14 @@ class ExportService {
             _fmtDate(r['paidAt']),
             (r['batchId'] as String? ?? '').trim(),
             (docNo?.toString() ?? '').trim(),
+            (r['extRef'] as String? ?? '').trim(),
             method,
+            (r['cashAccountName'] as String? ?? '').trim(),
             (r['referenceNo'] as String? ?? '').trim(),
             amt,
             disc,
             ro,
+            (r['notes'] as String? ?? '').trim(),
           ]);
         }
 
@@ -553,11 +568,11 @@ class ExportService {
         ]);
         tables.add(_ReportTableData(
           heading: isAP ? 'A/P Payment Outflows' : 'A/R Collections',
-          headers: const ['Acct #', 'Party', 'Date', 'Voucher', 'Doc #', 'Method', 'Ref #', 'Amount', 'Disc.', 'Round-Off'],
+          headers: const ['Acct #', 'Party', 'Date', 'Voucher', 'Doc #', 'PO/SO Ref', 'Method', 'Account', 'Ref #', 'Amount', 'Disc.', 'Round-Off', 'Notes'],
           rows: dataRows,
-          numericCols: const [false, false, false, false, false, false, false, true, true, true],
-          widths: const [9, 20, 11, 14, 13, 12, 13, 12, 10, 10],
-          totals: ['Cash Total (excl. CN/DN)', '', '', '', '', '', '', _round2(cashTotal), _round2(discTotal), _round2(roTotal)],
+          numericCols: const [false, false, false, false, false, false, false, false, false, true, true, true, false],
+          widths: const [9, 19, 11, 13, 12, 12, 11, 14, 12, 12, 10, 10, 18],
+          totals: ['Cash Total (excl. CN/DN)', '', '', '', '', '', '', '', '', _round2(cashTotal), _round2(discTotal), _round2(roTotal), ''],
         ));
         notes.add(isAP
             ? 'Non-cash Debit Note offset rows are shown for audit traceability and excluded from Net Cash/Bank Paid.'
@@ -639,6 +654,7 @@ class ExportService {
             // Non-cash DN offsets are stored as negative amounts in vendor_payment_logs,
             // yet they reduce payable balance just like a payment.
             final amt = isNote ? rawAmt.abs() : rawAmt;
+            final pNote = (p['notes'] as String? ?? '').trim();
             addEntry(
               date: _parseIso(p['paidAt']) ?? DateTime(2000),
               acctNo: (p['partyNumber'] as String? ?? partyAcctNo).trim(),
@@ -647,8 +663,21 @@ class ExportService {
               type: isNote ? 'Debit Note (Offset)' : method,
               debit: amt,
               credit: 0.0,
-              note: (p['partyName'] as String? ?? '').trim(),
+              note: pNote.isNotEmpty ? pNote : (p['partyName'] as String? ?? '').trim(),
             );
+            final setDisc = _round2((p['discount'] as num?)?.toDouble() ?? 0.0);
+            if (!isNote && setDisc > 0.005) {
+              addEntry(
+                date: _parseIso(p['paidAt']) ?? DateTime(2000),
+                acctNo: (p['partyNumber'] as String? ?? partyAcctNo).trim(),
+                rawDate: p['paidAt'],
+                docNo: (p['batchId'] as String? ?? '').trim(),
+                type: 'Settlement Discount',
+                debit: setDisc,
+                credit: 0.0,
+                note: pNote.isNotEmpty ? pNote : (p['partyName'] as String? ?? '').trim(),
+              );
+            }
           }
         } else {
           final lines = await db.reportsDao.getNonCancelledRentalRows(includeItemName: false);
@@ -695,6 +724,7 @@ class ExportService {
             // Non-cash CN offsets are stored as negative amounts in payment_logs,
             // yet they reduce receivable balance just like a payment.
             final amt = isNote ? rawAmt.abs() : rawAmt;
+            final pNote = (p['notes'] as String? ?? '').trim();
             addEntry(
               date: _parseIso(p['paidAt']) ?? DateTime(2000),
               acctNo: (p['partyNumber'] as String? ?? partyAcctNo).trim(),
@@ -703,8 +733,21 @@ class ExportService {
               type: isNote ? 'Credit Note (Offset)' : method,
               debit: 0.0,
               credit: amt,
-              note: (p['partyName'] as String? ?? '').trim(),
+              note: pNote.isNotEmpty ? pNote : (p['partyName'] as String? ?? '').trim(),
             );
+            final setDisc = _round2((p['discount'] as num?)?.toDouble() ?? 0.0);
+            if (!isNote && setDisc > 0.005) {
+              addEntry(
+                date: _parseIso(p['paidAt']) ?? DateTime(2000),
+                acctNo: (p['partyNumber'] as String? ?? partyAcctNo).trim(),
+                rawDate: p['paidAt'],
+                docNo: (p['batchId'] as String? ?? '').trim(),
+                type: 'Settlement Discount',
+                debit: 0.0,
+                credit: setDisc,
+                note: pNote.isNotEmpty ? pNote : (p['partyName'] as String? ?? '').trim(),
+              );
+            }
           }
         }
 
@@ -803,6 +846,9 @@ class ExportService {
 
         for (final g in groups) {
           if (g.isSale && !g.isFullyReturned) continue;
+          // Exclude A/R Reverse Charge (RCM) supplies from regular output tax schedules
+          // to match DatabaseHelper.getTaxLiability (tax is remitted directly by the buyer).
+          if ((g.items.first['orderIsReverseCharge'] as num? ?? 0).toInt() == 1) continue;
           final fin = g.calculateFinancialBreakdown();
           final invNo = g.invoiceNumber.trim();
           final pMeta = g.customerId != null ? partyMetaMap[g.customerId!] : null;
@@ -817,7 +863,8 @@ class ExportService {
           final bool isIntraState = isIndiaGst && bizState.isNotEmpty && recState.isNotEmpty && bizState == recState;
           final isB2B = custTaxReg.isNotEmpty;
           final invGrand = (fin['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final isB2CL = isIndiaGst && !isB2B && isInterState && invGrand > 100000.0;
+          final b2clLimit = ((biz['b2clThreshold'] as num?)?.toDouble() ?? 100000.0).clamp(0.0, double.infinity);
+          final isB2CL = isIndiaGst && !isB2B && isInterState && invGrand > b2clLimit;
           if (invNo.isNotEmpty) {
             final base = (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
             if (isB2B) {
@@ -960,6 +1007,24 @@ class ExportService {
           cdnrBaseSum += nBase;
           cdnrTaxSum += nTax;
           cdnrTotSum += nTot;
+          if (!isAp && isIndiaGst && nTax > 0.0001) {
+            final recState = TaxReportFormatter.resolveStateCode(
+              explicitStateCode: partyMetaMap[n['partyId']]?.stateCode ?? '',
+              taxRegNo: partyTaxReg,
+              countryCode: bizCountry,
+            );
+            final bool cnInter = bizState.isNotEmpty && recState.isNotEmpty && bizState != recState;
+            final bool cnIntra = bizState.isNotEmpty && recState.isNotEmpty && bizState == recState;
+            if (cnInter) {
+              exactIgstOut -= nTax;
+            } else if (cnIntra) {
+              final cnCgst = _round2(nTax / 2.0);
+              exactCgstOut -= cnCgst;
+              exactSgstOut -= _round2(nTax - cnCgst);
+            } else {
+              exactUnclOut -= nTax;
+            }
+          }
           cndnScheduleRows.add([
             isAp ? 'A/P DN' : 'A/R CN',
             noteClass,
@@ -1217,8 +1282,9 @@ class ExportService {
                 totals: ['Total (${b2bTableRows.length} lines)', '', '', '', '', _round2(b2bBaseSum), _round2(b2bTaxSum), _round2(b2bGrossSum)],
               ));
         if (b2clTableRows.isNotEmpty) {
+          final b2clDisplayThreshold = ((biz['b2clThreshold'] as num?)?.toDouble() ?? 100000.0).clamp(0.0, double.infinity);
           tables.add(_ReportTableData(
-            heading: 'B2C Large (Table 5 — Inter-State > ₹1,00,000)',
+            heading: 'B2C Large (Table 5 — Inter-State > ${formatMoney(b2clDisplayThreshold)})',
             headers: const ['Place of Supply', 'Invoice #', 'Date', 'Rate %', 'Taxable', 'IGST', 'Gross'],
             rows: b2clTableRows,
             numericCols: const [false, false, false, false, true, true, true],
@@ -1577,16 +1643,29 @@ class ExportService {
         }
         double totalBal = 0.0;
         final dataRows = <List<Object?>>[];
+        final bizCc = (biz['countryCode'] as String? ?? 'IN').trim().toUpperCase();
         for (final p in partyRows) {
           final pid = p['id'] as int?;
           final bal = _round2(pid == null ? 0.0 : (balMap[pid] ?? 0.0));
           totalBal += bal;
+          final taxReg = (p['taxRegNo'] as String? ?? '').trim();
+          final resolvedSc = TaxReportFormatter.resolveStateCode(
+            explicitStateCode: (p['stateCode'] as String? ?? ''),
+            taxRegNo: taxReg,
+            countryCode: bizCc,
+          );
+          final stateStr = TaxReportFormatter.formatPlaceOfSupply(resolvedSc, countryCode: bizCc);
+          final isEx = (p['taxExempt'] as int? ?? 0) == 1;
+          final exCert = (p['exemptionCertNo'] as String? ?? '').trim();
+          final exemptStr = isEx ? (exCert.isNotEmpty ? 'Yes ($exCert)' : 'Yes') : '';
           dataRows.add([
             (p['customerNumber'] as String? ?? '').trim(),
             (p['name'] as String? ?? '').trim(),
             (p['phone'] as String? ?? '').trim(),
             (p['email'] as String? ?? '').trim(),
-            (p['taxRegNo'] as String? ?? '').trim(),
+            taxReg,
+            stateStr,
+            exemptStr,
             (p['isBlacklisted'] as int? ?? 0) == 1 ? 'Flagged' : 'Active',
             bal,
           ]);
@@ -1597,24 +1676,27 @@ class ExportService {
         ]);
         tables.add(_ReportTableData(
           heading: '${partyTypeLabel}s Directory',
-          headers: ['ID', 'Name', 'Phone', 'Email', 'Tax ID', 'Status', isSupplier ? 'Balance Payable' : 'Balance Due'],
+          headers: ['ID', 'Name', 'Phone', 'Email', 'Tax ID', 'State', 'Tax Exempt', 'Status', isSupplier ? 'Balance Payable' : 'Balance Due'],
           rows: dataRows,
-          numericCols: const [false, false, false, false, false, false, true],
-          widths: const [12, 24, 15, 22, 16, 10, 15],
-          totals: ['Total (${partyRows.length})', '', '', '', '', '', _round2(totalBal)],
+          numericCols: const [false, false, false, false, false, false, false, false, true],
+          widths: const [11, 22, 14, 20, 15, 16, 13, 10, 14],
+          totals: ['Total (${partyRows.length})', '', '', '', '', '', '', '', _round2(totalBal)],
         ));
         landscape = true;
         break;
 
       case ExportReportType.stockList:
-        final itemRows = await db.reportsDao.getAllItemsRows();
+        final itemRows = (await db.reportsDao.getAllItemsRows())
+            .where((it) => (it['itemType'] as String? ?? 'goods').toLowerCase() != 'service')
+            .toList();
         int totalQty = 0, totalOut = 0, totalLost = 0, totalAvail = 0;
         final dataRows = <List<Object?>>[];
         for (final it in itemRows) {
           final total = (it['total'] as num?)?.toInt() ?? 0;
           final rented = (it['rented'] as num?)?.toInt() ?? 0;
           final lost = (it['lostQty'] as num?)?.toInt() ?? 0;
-          final avail = (total - rented - lost).clamp(0, total);
+          final repair = (it['underRepairQty'] as num?)?.toInt() ?? 0;
+          final avail = (total - rented - lost - repair).clamp(0, total);
           totalQty += total;
           totalOut += rented;
           totalLost += lost;
@@ -1698,6 +1780,68 @@ class ExportService {
           totals: ['Total Write-Off', '', '', '', '', '', _round2(sumTotal), _round2(sumPaid), _round2(sumLoss)],
         ));
         landscape = true;
+        break;
+
+      case ExportReportType.trialBalance:
+        final glAsOf = period == 'All Time' ? null : range.end;
+        final tb = await ErpLedgerService.rebuildGeneralLedger(asOfDate: glAsOf);
+        title = 'Trial Balance';
+        metrics.addAll([
+          (label: 'Status', value: tb.isBalanced ? 'Balanced (DR = CR)' : 'Variance Detected', bold: true),
+          (label: 'Total Debits', value: formatMoney(tb.totalDebits), bold: true),
+          (label: 'Total Credits', value: formatMoney(tb.totalCredits), bold: true),
+          (label: 'As Of', value: DatabaseHelper.formatDateFromDt(tb.generatedAt), bold: false),
+        ]);
+        tables.add(_ReportTableData(
+          heading: 'Trial Balance',
+          headers: const ['Code', 'Account', 'Type', 'Debit', 'Credit'],
+          rows: [
+            for (final r in tb.rows)
+              [r.code, r.name, r.type.toUpperCase(), _round2(r.debit), _round2(r.credit)],
+          ],
+          numericCols: const [false, false, false, true, true],
+          widths: const [10, 34, 14, 16, 16],
+          totals: ['TOTAL', '', '', _round2(tb.totalDebits), _round2(tb.totalCredits)],
+        ));
+        notes.add('Cumulative General Ledger snapshot derived from authoritative sub-ledgers as of ${DatabaseHelper.formatDateFromDt(tb.generatedAt)}.');
+        break;
+
+      case ExportReportType.balanceSheet:
+        final bsAsOf = period == 'All Time' ? null : range.end;
+        final bs = await ErpLedgerService.getBalanceSheet(asOfDate: bsAsOf);
+        title = 'Balance Sheet';
+        final liabEqTotal = _round2(bs.totalLiabilities + bs.totalEquity);
+        metrics.addAll([
+          (label: 'Status', value: bs.isBalanced ? 'Balanced (A = L + E)' : 'Variance Detected', bold: true),
+          (label: 'Total Assets', value: formatMoney(bs.totalAssets), bold: true),
+          (label: 'Liabilities + Equity', value: formatMoney(liabEqTotal), bold: true),
+          (label: 'As Of', value: DatabaseHelper.formatDateFromDt(bs.generatedAt), bold: false),
+        ]);
+        tables.add(_ReportTableData(
+          heading: 'Assets',
+          headers: const ['Code', 'Account', 'Amount'],
+          rows: [
+            for (final r in bs.assets)
+              [r.code, r.name, _round2(r.debit - r.credit)],
+          ],
+          numericCols: const [false, false, true],
+          widths: const [12, 46, 20],
+          totals: ['TOTAL ASSETS', '', _round2(bs.totalAssets)],
+        ));
+        tables.add(_ReportTableData(
+          heading: 'Liabilities & Equity',
+          headers: const ['Code', 'Account', 'Amount'],
+          rows: [
+            for (final r in bs.liabilities)
+              [r.code, r.name, _round2(r.credit - r.debit)],
+            for (final r in bs.equity)
+              [r.code, r.name, _round2(r.credit - r.debit)],
+          ],
+          numericCols: const [false, false, true],
+          widths: const [12, 46, 20],
+          totals: ['TOTAL L + E', '', liabEqTotal],
+        ));
+        notes.add('Cumulative Balance Sheet snapshot as of ${DatabaseHelper.formatDateFromDt(bs.generatedAt)}. Owner\'s Equity reflects opening balance + retained/current net income.');
         break;
     }
 

@@ -79,6 +79,8 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
     String upiName = '',
     String paymentLink = '',
     int? paymentTermDays,
+    int taxExempt = 0,
+    String exemptionCertNo = '',
   }) {
     return into(customers).insert(
       CustomersCompanion.insert(
@@ -103,6 +105,8 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
         upiName: Value(upiName),
         paymentLink: Value(paymentLink),
         paymentTermDays: Value((paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null),
+        taxExempt: Value(taxExempt == 1 ? 1 : 0),
+        exemptionCertNo: Value(exemptionCertNo.trim()),
       ),
     );
   }
@@ -194,7 +198,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
     String notes = '',
     String joinedDate = '',
     int isBlacklisted = 0,
-    String partyType = 'Customer',
+    String? partyType,
     String taxRegNo = '',
     String? stateCode,
     String customerNumber = '',
@@ -208,6 +212,8 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
     String? paymentLink,
     bool updatePaymentTerms = false,
     int? paymentTermDays,
+    int? taxExempt,
+    String? exemptionCertNo,
   }) {
     return attachedDatabase.transaction(() async {
       final existing = await (select(customers)..where((c) => c.id.equals(id))).getSingleOrNull();
@@ -224,7 +230,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
           notes: Value(notes),
           joinedDate: Value(joinedDate),
           isBlacklisted: Value(isBlacklisted),
-          partyType: Value(partyType),
+          partyType: partyType != null ? Value(partyType) : const Value.absent(),
           taxRegNo: Value(taxRegNo),
           stateCode: stateCode != null ? Value(stateCode.trim().toUpperCase()) : const Value.absent(),
           bankName: bankName != null ? Value(bankName) : const Value.absent(),
@@ -238,6 +244,8 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
           paymentTermDays: updatePaymentTerms
               ? Value((paymentTermDays != null && paymentTermDays >= 0) ? paymentTermDays : null)
               : const Value.absent(),
+          taxExempt: taxExempt != null ? Value(taxExempt == 1 ? 1 : 0) : const Value.absent(),
+          exemptionCertNo: exemptionCertNo != null ? Value(exemptionCertNo.trim()) : const Value.absent(),
         ),
       );
 
@@ -286,7 +294,8 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
   ) async {
     final rows = await customSelect(
       '''
-      SELECT po.grandTotal, po.roundOff, po.amountPaid, po.isCancelled, po.isReceived
+      SELECT po.id, po.grandTotal, po.roundOff, po.amountPaid, po.isCancelled, po.isReceived,
+             COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount
       FROM purchase_orders po
       LEFT JOIN customers c ON po.supplierId = c.id
       WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
@@ -311,6 +320,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
                COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), ?) as supplierName, 
                COALESCE(c.phone, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone, 
                COALESCE(c.phone2, (SELECT s.phone FROM suppliers s WHERE s.id = po.supplierId), '') as phone2,
+               COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount,
 $_poItemsSummarySql
         FROM purchase_orders po 
         LEFT JOIN customers c ON po.supplierId = c.id 

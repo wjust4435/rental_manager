@@ -116,7 +116,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     }
 
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, COALESCE(items.itemType, 'goods') as itemType, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
@@ -134,7 +134,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
   Future<List<Map<String, dynamic>>> getRentalsByOrder(int orderId) async {
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, COALESCE(items.itemType, 'goods') as itemType, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
@@ -150,7 +150,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
   Future<List<Map<String, dynamic>>> getFilteredLedgerRawLines() async {
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, COALESCE(orders.customerName, '') as orderCustomerName, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, COALESCE(items.itemType, 'goods') as itemType, COALESCE(orders.customerName, '') as orderCustomerName, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "COALESCE(orders.proformaNumber, '') as proformaNumber, COALESCE(orders.invoiceNumber, '') as invoiceNumber, COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "orders.paymentTermDays as orderPaymentTermDays, COALESCE(orders.dueDate, '') as orderDueDate, "
@@ -196,9 +196,9 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
   Future<int> getOverdueRentalCount(int days) async {
     final cutoff = dbIsoDate(DateTime.now().subtract(Duration(days: days)));
     final rows = await customSelect(
-      "SELECT COUNT(*) as c FROM rentals WHERE (returned=0 OR returned IS NULL) AND COALESCE(isCancelled, 0) = 0 AND ((COALESCE(expectedReturnDate, '') != '' AND date(expectedReturnDate) < date('now', 'localtime')) OR (COALESCE(expectedReturnDate, '') = '' AND checkoutDate <= ?))",
+      "SELECT COUNT(*) as c FROM rentals r LEFT JOIN orders o ON r.orderId = o.id WHERE (r.returned=0 OR r.returned IS NULL) AND COALESCE(r.isCancelled, 0) = 0 AND ((COALESCE(r.expectedReturnDate, '') != '' AND date(r.expectedReturnDate) < date('now', 'localtime')) OR (LOWER(COALESCE(NULLIF(o.orderType, ''), r.orderType, 'rental')) != 'sale' AND COALESCE(r.expectedReturnDate, '') = '' AND r.checkoutDate <= ?))",
       variables: [Variable.withString(cutoff)],
-      readsFrom: {rentals},
+      readsFrom: {rentals, orders},
     ).get();
     return rows.first.read<int>('c');
   }
@@ -257,7 +257,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
   }) async {
     assert(orderId != null || rentalId != null);
     final rows = await customSelect(
-      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, "
+      "SELECT rentals.*, items.name as itemName, COALESCE(items.unit, '') as unit, COALESCE(items.itemType, 'goods') as itemType, "
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo "
       "FROM rentals JOIN items ON rentals.itemId=items.id "
@@ -289,6 +289,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     String? taxModeOverride,
     String customerRefNo = '',
     String orderType = 'rental',
+    bool isReverseCharge = false,
   }) {
     final normalizedType = orderType.toLowerCase() == 'sale' ? 'sale' : 'rental';
     return attachedDatabase.transaction(() async {
@@ -311,6 +312,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
           taxMode: Value(taxModeOverride ?? (biz?.taxMode ?? 'exclusive')),
           taxRegNo: Value(biz?.taxRegNo ?? ''),
           orderType: Value(normalizedType),
+          isReverseCharge: Value(isReverseCharge ? 1 : 0),
         ),
       );
     });
@@ -333,6 +335,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       double initialAdvance = 0.0;
       String initialMethod = '';
       String initialPaidAt = dbIsoNow();
+      int? initialCashAccountId;
 
       for (final it in itemsData) {
         final itemId = it['itemId'] as int;
@@ -347,18 +350,23 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
           initialAdvance = advance;
           initialMethod = (it['paymentMethod'] as String? ?? '').trim();
           initialPaidAt = lineDate;
+          initialCashAccountId = it['cashAccountId'] as int?;
         }
 
         final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
             .getSingleOrNull();
         if (itemRow == null) throw Exception('Item not found');
 
+        final isService = (itemRow.itemType ?? 'goods').toLowerCase() == 'service';
         final total = itemRow.total;
         final rented = itemRow.rented ?? 0;
         final lost = itemRow.lostQty ?? 0;
-        final avail = (total - rented - lost).clamp(0, total);
-        if (qty > avail) {
-          throw Exception('Not enough available stock for item $itemId (Available: $avail)');
+        final repair = itemRow.underRepairQty ?? 0;
+        if (!isService) {
+          final avail = (total - rented - lost - repair).clamp(0, total);
+          if (qty > avail) {
+            throw Exception('Not enough available stock for item $itemId (Available: $avail)');
+          }
         }
 
         await into(rentals).insert(
@@ -391,12 +399,15 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
             ),
             expectedReturnDate: Value(((it['expectedReturnDate'] as String?) ?? '').trim()),
             orderType: Value(isSale ? 'sale' : 'rental'),
+            costBasis: Value(isSale ? (itemRow.purchasePrice ?? 0.0) : 0.0),
           ),
         );
 
-        await (update(items)..where((i) => i.id.equals(itemId))).write(
-          ItemsCompanion(rented: Value(rented + qty)),
-        );
+        if (!isService) {
+          await (update(items)..where((i) => i.id.equals(itemId))).write(
+            ItemsCompanion(rented: Value(rented + qty)),
+          );
+        }
       }
 
       if (initialAdvance.abs() > 0.0001) {
@@ -413,6 +424,8 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
             method: Value(initialMethod),
             paidAt: Value(initialPaidAt),
             batchId: Value(voucherId),
+            cashAccountId: Value(initialCashAccountId),
+            kind: Value(initialAdvance < -0.0001 ? 'refund' : (isSale ? 'payment' : 'deposit')),
           ),
         );
       }
@@ -663,15 +676,17 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
         final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
             .getSingleOrNull();
-        final rented = itemRow?.rented ?? 0;
-        final total = itemRow?.total ?? 0;
-        final decrementRented = qty.clamp(0, rented);
-        await (update(items)..where((i) => i.id.equals(itemId))).write(
-          ItemsCompanion(
-            rented: Value(rented - decrementRented),
-            total: isSale ? Value((total - qty).clamp(0, total)) : const Value.absent(),
-          ),
-        );
+        if (itemRow != null && (itemRow.itemType ?? 'goods').toLowerCase() != 'service') {
+          final rented = itemRow.rented ?? 0;
+          final total = itemRow.total;
+          final decrementRented = qty.clamp(0, rented);
+          await (update(items)..where((i) => i.id.equals(itemId))).write(
+            ItemsCompanion(
+              rented: Value(rented - decrementRented),
+              total: isSale ? Value((total - qty).clamp(0, total)) : const Value.absent(),
+            ),
+          );
+        }
 
         await (update(rentals)..where((t) => t.id.equals(rentalId))).write(
           RentalsCompanion(
@@ -768,7 +783,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
         final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
             .getSingleOrNull();
-        if (itemRow != null) {
+        if (itemRow != null && (itemRow.itemType ?? 'goods').toLowerCase() != 'service') {
           final curRented = itemRow.rented ?? 0;
           final curTotal = itemRow.total;
           final curLost = itemRow.lostQty ?? 0;
@@ -876,6 +891,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
               damagedQty: Value(damagedQty),
               deduction: Value(lineDedToStore),
               taxRate: Value((rental['taxRate'] as num?)?.toDouble()),
+              costBasis: Value((rental['costBasis'] as num?)?.toDouble() ?? 0.0),
               taxType: Value((rental['taxType'] as String?) ?? ''),
               taxMode: Value((rental['taxMode'] as String?) ?? ''),
               taxCode: Value((rental['taxCode'] as String?) ?? ''),
@@ -957,7 +973,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
           final isSale = (rental.orderType ?? 'rental').toLowerCase() == 'sale';
           final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
               .getSingleOrNull();
-          if (itemRow != null) {
+          if (itemRow != null && (itemRow.itemType ?? 'goods').toLowerCase() != 'service') {
             if (isSale && returned == 1) {
               final int dmg = (rental.damagedQty ?? 0).clamp(0, qty);
               final int acc = qty - dmg;

@@ -1,0 +1,5 @@
+Rental ERP v3.5.0 (DB v62):
+- Adaptive Tablet & Windows Desktop x64 support (sidebar, rail, Ctrl+K, split-pane)
+- Billable Services & SAC codes: flat billing, All/Goods/Services chips, smart partial return/receive checkboxes
+- Opt-in Trial Balance & Balance Sheet tabs, Multi-Account Cash/Bank, Serialized Assets, RCM & Tax-Exempt PDFs, Delivery Challan/GRN & Remittance Advice
+- Simpler Business Info (single-row Logo/Docs + 1-row Currency), clean wide-screen headers, CPA & security fixes

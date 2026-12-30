@@ -2402,4 +2402,39 @@ class AppLocalizationsId extends AppLocalizations {
   @override
   String get invTaxPercentHelper =>
       'Isi 0 tanpa pajak • Kosongkan untuk tarif pajak bisnis';
+
+  @override
+  String get modeCustomerOrderTitle => 'Pesanan Pelanggan Baru';
+
+  @override
+  String get modeSupplierOrderTitle => 'Pesanan Pemasok Baru';
+
+  @override
+  String get modeArSubtitle => 'Piutang Usaha (A/R)';
+
+  @override
+  String get modeApSubtitle => 'Utang Usaha (A/P)';
+
+  @override
+  String get modeRentalOrderTitle => 'Pesanan Sewa';
+
+  @override
+  String get modeRentalOrderSubtitle =>
+      'Sewakan barang (harian/bulanan, lacak pengembalian)';
+
+  @override
+  String get modePurchaseOrderTitle => 'Pesanan Pembelian (Beli)';
+
+  @override
+  String get modePurchaseOrderSubtitle =>
+      'Beli stok permanen (menambah inventaris)';
+
+  @override
+  String get tabTrialBalance => 'Neraca Saldo';
+
+  @override
+  String get tabBalanceSheet => 'Neraca';
+
+  @override
+  String get expRevTitle => 'Biaya & Pendapatan';
 }

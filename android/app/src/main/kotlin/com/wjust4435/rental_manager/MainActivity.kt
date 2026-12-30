@@ -102,7 +102,14 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         try {
-                            val file = File(filePath)
+                            val updatesDir = File(context.cacheDir, "updates").canonicalFile
+                            val file = File(filePath).canonicalFile
+                            if (!file.path.startsWith(updatesDir.path + File.separator) ||
+                                !file.name.lowercase().endsWith(".apk")
+                            ) {
+                                result.error("INVALID_PATH", "APK path must reside inside cacheDir/updates/", null)
+                                return@setMethodCallHandler
+                            }
                             if (!file.exists()) {
                                 result.error("FILE_NOT_FOUND", "APK file does not exist", null)
                                 return@setMethodCallHandler

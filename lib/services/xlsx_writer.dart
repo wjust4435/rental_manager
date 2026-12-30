@@ -88,12 +88,16 @@ class XlsxWriter {
   static String _safeText(String input) {
     final cleaned = input.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]'), '');
     if (cleaned.isEmpty) return '';
-    final first = cleaned[0];
-    if (first == '=' || first == '+' || first == '@' || first == '\t' || first == '\r') {
+    final trimmed = cleaned.trimLeft();
+    if (trimmed.isEmpty) return cleaned;
+    final first = trimmed[0];
+    if (first == '=' || first == '+' || first == '@' || cleaned[0] == '\t' || cleaned[0] == '\r') {
       return "'$cleaned";
     }
-    if (first == '-' && cleaned.length > 1 && RegExp(r'[A-Za-z(+@]').hasMatch(cleaned[1])) {
-      return "'$cleaned";
+    if (first == '-' && trimmed.length > 1 && RegExp(r'[A-Za-z(+@=0-9]').hasMatch(trimmed[1])) {
+      // Allow plain negative numbers (e.g. -12.50) while neutralizing formula expressions (e.g. -1+1, -=cmd)
+      final isPlainNumber = RegExp(r'^-?\d+(?:\.\d+)?$').hasMatch(trimmed);
+      if (!isPlainNumber) return "'$cleaned";
     }
     return cleaned;
   }

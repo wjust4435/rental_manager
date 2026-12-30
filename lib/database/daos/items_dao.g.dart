@@ -9,6 +9,8 @@ mixin _$ItemsDaoMixin on DatabaseAccessor<AppDatabase> {
   $OrdersTable get orders => attachedDatabase.orders;
   $MaintenanceLogsTable get maintenanceLogs => attachedDatabase.maintenanceLogs;
   $ExpensesTable get expenses => attachedDatabase.expenses;
+  $AssetUnitsTable get assetUnits => attachedDatabase.assetUnits;
+  $AuditLogsTable get auditLogs => attachedDatabase.auditLogs;
   ItemsDaoManager get managers => ItemsDaoManager(this);
 }
 
@@ -26,4 +28,8 @@ class ItemsDaoManager {
           _db.attachedDatabase, _db.maintenanceLogs);
   $$ExpensesTableTableManager get expenses =>
       $$ExpensesTableTableManager(_db.attachedDatabase, _db.expenses);
+  $$AssetUnitsTableTableManager get assetUnits =>
+      $$AssetUnitsTableTableManager(_db.attachedDatabase, _db.assetUnits);
+  $$AuditLogsTableTableManager get auditLogs =>
+      $$AuditLogsTableTableManager(_db.attachedDatabase, _db.auditLogs);
 }

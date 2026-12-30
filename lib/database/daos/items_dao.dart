@@ -12,7 +12,7 @@ import '../tables.dart';
 
 part 'items_dao.g.dart';
 
-@DriftAccessor(tables: [Items, Rentals, Orders, MaintenanceLogs, Expenses])
+@DriftAccessor(tables: [Items, Rentals, Orders, MaintenanceLogs, Expenses, AssetUnits, AuditLogs])
 class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
   ItemsDao(super.attachedDatabase);
 
@@ -114,24 +114,39 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     String unit = '',
     double? defaultRentalRate,
     double? defaultSalePrice,
+    int lostQty = 0,
+    int underRepairQty = 0,
+    int trackSerials = 0,
+    String itemType = 'goods',
+    String rentalTaxCode = '',
   }) async {
     final canonicalCategory = await _resolveCanonicalCategory(category);
+    final normType = itemType.trim().toLowerCase() == 'service' ? 'service' : 'goods';
+    final isService = normType == 'service';
+    final effTotal = isService ? 0 : total;
+    final clampedLost = isService ? 0 : lostQty.clamp(0, effTotal);
+    final clampedRepair = isService ? 0 : underRepairQty.clamp(0, (effTotal - clampedLost).clamp(0, effTotal));
     return into(items).insert(
       ItemsCompanion.insert(
         name: name,
-        total: Value(total),
+        total: Value(effTotal),
         rented: const Value(0),
+        lostQty: Value(clampedLost),
         category: Value(canonicalCategory),
         notes: Value(notes),
-        purchasePrice: Value(purchasePrice),
-        purchaseDate: Value(purchaseDate),
-        expectedLifeMonths: Value(expectedLifeMonths),
+        purchasePrice: Value(isService ? 0.0 : purchasePrice),
+        purchaseDate: Value(isService ? '' : purchaseDate),
+        expectedLifeMonths: Value(isService ? 0 : expectedLifeMonths),
         defaultTaxRate: Value(defaultTaxRate),
-        taxCode: Value(taxCode),
+        taxCode: Value(taxCode.trim()),
+        rentalTaxCode: Value(rentalTaxCode.trim()),
+        itemType: Value(normType),
         billingUnit: Value(billingUnit == 'month' ? 'month' : 'day'),
         unit: Value(unit.trim()),
         defaultRentalRate: Value(defaultRentalRate),
         defaultSalePrice: Value(defaultSalePrice),
+        underRepairQty: Value(clampedRepair),
+        trackSerials: Value(isService ? 0 : (trackSerials == 1 ? 1 : 0)),
       ),
     );
   }
@@ -152,28 +167,50 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     double? defaultRentalRate,
     double? defaultSalePrice,
     int? lostQty,
+    int? underRepairQty,
+    int? trackSerials,
+    String? itemType,
+    String? rentalTaxCode,
   }) async {
     final canonicalCategory = await _resolveCanonicalCategory(category);
     final row = await (select(items)..where((i) => i.id.equals(id))).getSingleOrNull();
+    final normType = (itemType ?? row?.itemType ?? 'goods').trim().toLowerCase() == 'service'
+        ? 'service'
+        : 'goods';
+    final isService = normType == 'service';
+    final effTotal = isService ? 0 : total;
     final rented = row?.rented ?? 0;
-    final clampedRented = rented > total ? total : rented;
+    final clampedRented = isService ? 0 : (rented > effTotal ? effTotal : rented);
     final currentLost = row?.lostQty ?? 0;
-    final maxLost = (total - clampedRented).clamp(0, total);
-    final clampedLost = (lostQty ?? currentLost).clamp(0, maxLost);
+    final maxLost = (effTotal - clampedRented).clamp(0, effTotal);
+    final clampedLost = isService ? 0 : (lostQty ?? currentLost).clamp(0, maxLost);
+    final currentRepair = row?.underRepairQty ?? 0;
+    final maxRepair = (effTotal - clampedRented - clampedLost).clamp(0, effTotal);
+    final clampedRepair = isService ? 0 : (underRepairQty ?? currentRepair).clamp(0, maxRepair);
 
     await (update(items)..where((i) => i.id.equals(id))).write(
       ItemsCompanion(
         name: Value(name),
-        total: Value(total),
+        total: Value(effTotal),
         rented: Value(clampedRented),
         lostQty: Value(clampedLost),
+        underRepairQty: Value(clampedRepair),
+        trackSerials: isService
+            ? const Value(0)
+            : (trackSerials != null
+                ? Value(trackSerials == 1 ? 1 : 0)
+                : const Value.absent()),
+        itemType: Value(normType),
         category: Value(canonicalCategory),
         notes: Value(notes),
-        purchasePrice: Value(purchasePrice),
-        purchaseDate: Value(purchaseDate),
-        expectedLifeMonths: Value(expectedLifeMonths),
+        purchasePrice: Value(isService ? 0.0 : purchasePrice),
+        purchaseDate: Value(isService ? '' : purchaseDate),
+        expectedLifeMonths: Value(isService ? 0 : expectedLifeMonths),
         defaultTaxRate: Value(defaultTaxRate),
-        taxCode: Value(taxCode),
+        taxCode: Value(taxCode.trim()),
+        rentalTaxCode: rentalTaxCode != null
+            ? Value(rentalTaxCode.trim())
+            : const Value.absent(),
         billingUnit: Value(billingUnit == 'month' ? 'month' : 'day'),
         unit: Value(unit.trim()),
         defaultRentalRate: Value(defaultRentalRate),
@@ -206,8 +243,9 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     String itemName,
     String description,
     double cost,
-    String date,
-  ) async {
+    String date, {
+    int outOfServiceQty = 0,
+  }) async {
     await attachedDatabase.ensureMaintenanceTableExists();
     await into(maintenanceLogs).insert(
       MaintenanceLogsCompanion.insert(
@@ -217,6 +255,16 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
         logDate: date,
       ),
     );
+    if (outOfServiceQty > 0) {
+      final row = await (select(items)..where((i) => i.id.equals(itemId))).getSingleOrNull();
+      if (row != null) {
+        final maxRepair = (row.total - (row.rented ?? 0) - (row.lostQty ?? 0)).clamp(0, row.total);
+        final nextRepair = ((row.underRepairQty ?? 0) + outOfServiceQty).clamp(0, maxRepair);
+        await (update(items)..where((i) => i.id.equals(itemId))).write(
+          ItemsCompanion(underRepairQty: Value(nextRepair)),
+        );
+      }
+    }
     try {
       await into(expenses).insert(
         ExpensesCompanion.insert(
@@ -233,6 +281,19 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     }
   }
 
+  /// Returns units from Under-Repair back into rentable stock.
+  Future<int> resolveUnderRepair(int itemId, int qty) async {
+    if (qty <= 0) return 0;
+    final row = await (select(items)..where((i) => i.id.equals(itemId))).getSingleOrNull();
+    if (row == null) return 0;
+    final cur = row.underRepairQty ?? 0;
+    final next = (cur - qty).clamp(0, cur);
+    await (update(items)..where((i) => i.id.equals(itemId))).write(
+      ItemsCompanion(underRepairQty: Value(next)),
+    );
+    return cur - next;
+  }
+
   Future<List<Map<String, dynamic>>> getMaintenanceHistory(int itemId) async {
     await attachedDatabase.ensureMaintenanceTableExists();
     final rows = await (select(maintenanceLogs)
@@ -240,5 +301,58 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
           ..orderBy([(m) => OrderingTerm.desc(m.logDate)]))
         .get();
     return rows.map((m) => m.toJson()).toList();
+  }
+
+  // ---- Optional Serialized Asset Units ----
+
+  Future<List<Map<String, dynamic>>> getAssetUnits(int itemId) async {
+    final rows = await (select(assetUnits)
+          ..where((u) => u.itemId.equals(itemId))
+          ..orderBy([(u) => OrderingTerm.asc(u.serialNo)]))
+        .get();
+    return rows.map((u) => u.toJson()).toList();
+  }
+
+  Future<int> addAssetUnit({
+    required int itemId,
+    required String serialNo,
+    String status = 'available',
+    String purchaseDate = '',
+    double purchaseCost = 0.0,
+    String notes = '',
+  }) async {
+    final trimmed = serialNo.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('Serial number is required');
+    }
+    return into(assetUnits).insert(
+      AssetUnitsCompanion.insert(
+        itemId: itemId,
+        serialNo: trimmed,
+        status: Value(status),
+        purchaseDate: Value(purchaseDate),
+        purchaseCost: Value(purchaseCost),
+        notes: Value(notes.trim()),
+      ),
+    );
+  }
+
+  Future<void> updateAssetUnitStatus(
+    int unitId,
+    String status, {
+    int? currentOrderId,
+    String? notes,
+  }) async {
+    await (update(assetUnits)..where((u) => u.id.equals(unitId))).write(
+      AssetUnitsCompanion(
+        status: Value(status),
+        currentOrderId: currentOrderId != null ? Value(currentOrderId) : const Value.absent(),
+        notes: notes != null ? Value(notes.trim()) : const Value.absent(),
+      ),
+    );
+  }
+
+  Future<void> deleteAssetUnit(int unitId) async {
+    await (delete(assetUnits)..where((u) => u.id.equals(unitId))).go();
   }
 }

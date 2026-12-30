@@ -1,7 +1,7 @@
 name: rental_manager
 description: Offline rental and inventory manager for any item type
 publish_to: none
-version: 3.4.0+30
+version: 3.5.0+31
 
 # ---------------------------------------------------------------------------
 # License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
@@ -36,6 +36,7 @@ dependencies:
   cryptography: ^2.9.0
   google_sign_in: ^7.2.0
   workmanager: ^0.10.10
+  flutter_secure_storage: ^10.3.4
 
 dev_dependencies:
   flutter_test:
@@ -76,4 +77,18 @@ flutter:
         - asset: assets/fonts/IBMPlexSansCondensed-Italic.ttf
           style: italic
         - asset: assets/fonts/IBMPlexSansCondensed-Bold.ttf
+          weight: 700
+    - family: IBMPlexSans
+      fonts:
+        - asset: assets/fonts/IBMPlexSans-Regular.ttf
+        - asset: assets/fonts/IBMPlexSans-Italic.ttf
+          style: italic
+        - asset: assets/fonts/IBMPlexSans-Bold.ttf
+          weight: 700
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+        - asset: assets/fonts/Inter-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Inter-Bold.ttf
           weight: 700
