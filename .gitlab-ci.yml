@@ -26,6 +26,13 @@ build_job:
   needs:
     - job: analyze_and_test_job
   before_script:
+    - |
+      if ! java -version 2>&1 | grep -q 'version "17\.'; then
+        echo "Installing OpenJDK 17 to match Gradle Kotlin/Java target..."
+        apt-get update -qq && apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless > /dev/null
+      fi
+    - export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
+    - export PATH="$JAVA_HOME/bin:$PATH"
     - flutter config --jdk-dir="$JAVA_HOME"
   script:
     - java -version
