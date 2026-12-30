@@ -29,7 +29,8 @@ build_job:
     - flutter config --jdk-dir="$JAVA_HOME"
   script:
     - java -version
-    - java -version 2>&1 | grep -q 'version "17\.' || (echo "ERROR: Expected JDK 17 to match Gradle Kotlin/Java target." && exit 1)
+    - |
+      java -version 2>&1 | grep -q 'version "17\.' || { echo "ERROR: Expected JDK 17 to match Gradle Kotlin/Java target."; exit 1; }
     - echo "Downloading secure keystore..."
     - curl -sL https://gitlab.com/gitlab-org/incubation-engineering/mobile-devops/download-secure-files/-/raw/main/installer | bash
     - flutter pub get
