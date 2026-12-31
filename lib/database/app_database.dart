@@ -606,7 +606,16 @@ class AppDatabase extends _$AppDatabase {
           }
         }
         if (openBank.abs() > 0.005) {
-          final hasBank = existing.any((a) => a.baseType == 'bank' && a.name == (bName.isNotEmpty ? bName : 'Primary Bank'));
+          final hasBank = existing.any((a) {
+            final sub = (a.accountSubtype ?? '').trim().toLowerCase();
+            final isBank = sub == 'bank' || (sub.isEmpty && a.baseType == 'bank');
+            if (!isBank) return false;
+            final eAcctNo = (a.bankAccountNo ?? '').trim();
+            if (bAcctNo.isNotEmpty && eAcctNo == bAcctNo) return true;
+            if (bName.isNotEmpty && a.name.trim().toLowerCase() == bName.toLowerCase()) return true;
+            if (a.name.trim().toLowerCase() == 'primary bank') return true;
+            return bAcctNo.isEmpty && bName.isEmpty;
+          });
           if (!hasBank) {
             final hasBankPdf = existing.any((a) => (a.accountSubtype ?? a.baseType) == 'bank' && (a.showOnPdf ?? 0) == 1);
             await into(cashAccounts).insert(

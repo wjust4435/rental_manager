@@ -807,11 +807,11 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
         }
 
         double lineDedToStore = 0.0;
-        if (isSale && deduction > 0) {
-          if (damagedQty > 0) {
-            lineDedToStore = deduction;
-          } else {
+        if (deduction > 0) {
+          if (isSale && damagedQty <= 0) {
             commercialSaleDiscount += deduction;
+          } else {
+            lineDedToStore = deduction;
           }
         }
 

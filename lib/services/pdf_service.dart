@@ -2305,7 +2305,7 @@ class PdfService {
         : (isRef ? 'REFUND VOUCHER' : 'PAYMENT RECEIPT');
     final String partyLabel = isVendor ? 'SUPPLIER' : 'RECEIVED FROM';
     final double grossApplied = isRef
-        ? (sumCash.abs() - sumCredits - sumDisc + sumRo)
+        ? (sumCash.abs() + sumCredits + sumDisc - sumRo)
         : (sumCash + sumCredits + sumDisc - sumRo);
     final double netCash = isCreditOnly || isDiscOnly ? 0.0 : sumCash.abs();
 

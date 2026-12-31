@@ -178,7 +178,8 @@ class ErpAdvancedSheets {
                         validator: (v) {
                           final t = (v ?? '').trim();
                           if (t.isEmpty) return null;
-                          if (double.tryParse(t) == null) return 'Invalid amount';
+                          final n = double.tryParse(t);
+                          if (n == null || !n.isFinite) return 'Invalid amount';
                           return null;
                         },
                       ),
@@ -196,6 +197,7 @@ class ErpAdvancedSheets {
                             firstDate: DateTime(2000),
                             lastDate: DateTime.now(),
                           );
+                          if (!ctx.mounted) return;
                           if (picked != null) {
                             setSt(() => openDate = DatabaseHelper.isoDate(picked));
                           }

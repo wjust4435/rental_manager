@@ -130,7 +130,7 @@ $_poItemsSummarySql
       final biz = await (select(businessInfos)..where((b) => b.id.equals(1)))
           .getSingleOrNull();
       final fyStartMonth = biz?.fyStartMonth ?? 4;
-      final dt = DateTime.tryParse(poData['orderDate'] as String? ?? '') ?? DateTime.now();
+      final dt = dbSafeParseDate(poData['orderDate'] as String? ?? '') ?? DateTime.now();
       final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
 
       String finalPoNumber;
@@ -207,6 +207,18 @@ $_poItemsSummarySql
           isReverseCharge: Value(((poData['isReverseCharge'] as num?)?.toInt() ?? 0) == 1 ? 1 : 0),
         ),
       );
+
+      // Validate all PO lines before inserting header/payments/items (P1 guard).
+      for (final item in poItemsList) {
+        final qty = (item['qty'] as num?)?.toInt() ?? 0;
+        final unitCost = (item['unitCost'] as num?)?.toDouble() ?? 0.0;
+        if (qty <= 0) {
+          throw ArgumentError.value(qty, 'qty', 'Purchase order line quantity must be greater than zero.');
+        }
+        if (!unitCost.isFinite || unitCost < 0) {
+          throw ArgumentError.value(unitCost, 'unitCost', 'Purchase order line unit cost cannot be negative.');
+        }
+      }
 
       final amtPaid = (poData['amountPaid'] as num?)?.toDouble() ?? 0.0;
       if (amtPaid.abs() > 0.0001) {

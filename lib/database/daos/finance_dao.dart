@@ -652,11 +652,13 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
   Future<void> _syncPdfPaymentFieldsToBusinessInfo() async {
     final bankPdf = await (select(cashAccounts)
           ..where((a) => a.accountSubtype.equals('bank'))
+          ..where((a) => a.isActive.equals(1))
           ..where((a) => a.showOnPdf.equals(1))
           ..limit(1))
         .getSingleOrNull();
     final upiPdf = await (select(cashAccounts)
           ..where((a) => a.accountSubtype.equals('upi'))
+          ..where((a) => a.isActive.equals(1))
           ..where((a) => a.showOnPdf.equals(1))
           ..limit(1))
         .getSingleOrNull();
@@ -678,10 +680,11 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
   /// account fields (falling back to legacy `business_info` only when no account exists).
   Future<Map<String, String>> getPdfPaymentDetails() async {
     final all = await select(cashAccounts).get();
-    final bankPdf = all
+    final active = all.where((a) => (a.isActive ?? 1) == 1).toList();
+    final bankPdf = active
         .where((a) => _normAccountSubtype(a.accountSubtype, a.baseType) == 'bank' && (a.showOnPdf ?? 0) == 1)
         .firstOrNull;
-    final upiPdf = all
+    final upiPdf = active
         .where((a) => _normAccountSubtype(a.accountSubtype, a.baseType) == 'upi' && (a.showOnPdf ?? 0) == 1)
         .firstOrNull;
     if (all.isNotEmpty) {
@@ -789,7 +792,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
   }) async {
     final normSub = _normAccountSubtype(accountSubtype, baseType);
     final normBase = normSub == 'cash' ? 'cash' : 'bank';
-    final effPdf = normSub != 'cash' && showOnPdf;
+    final effPdf = isActive && normSub != 'cash' && showOnPdf;
     await attachedDatabase.transaction(() async {
       if (effPdf) {
         await (update(cashAccounts)..where((a) => a.accountSubtype.equals(normSub)))
@@ -826,6 +829,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       if (row == null) return;
       final normSub = _normAccountSubtype(row.accountSubtype, row.baseType);
       if (normSub == 'cash') return;
+      if (show && (row.isActive ?? 1) != 1) return;
       if (show) {
         await (update(cashAccounts)..where((a) => a.accountSubtype.equals(normSub)))
             .write(const CashAccountsCompanion(showOnPdf: Value(0)));
@@ -971,12 +975,15 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
 
     if (type == 'Payment') {
       where.add(
-        "(COALESCE(p.method, '') NOT IN ('Credit Note', 'Debit Note') "
+        "(LOWER(TRIM(COALESCE(p.method, ''))) NOT IN ('credit note', 'debit note') "
         "AND (p.amount > 0 OR (p.amount = 0 AND (COALESCE(p.discount, 0) > 0 OR COALESCE(p.roundOff, 0) != 0))))",
       );
     }
     if (type == 'Refund') {
-      where.add("p.amount < 0 AND COALESCE(p.method, '') NOT IN ('Credit Note', 'Debit Note')");
+      where.add("p.amount < 0 AND LOWER(TRIM(COALESCE(p.method, ''))) NOT IN ('credit note', 'debit note')");
+    }
+    if (type == 'CN / DN') {
+      where.add("LOWER(TRIM(COALESCE(p.method, ''))) IN ('credit note', 'debit note')");
     }
 
     final s = search.trim();
@@ -1333,9 +1340,22 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     });
   }
 
-  Future<void> writeOffBadDebt(int firstId, double amount, List<int> allIds, {bool markSettled = true}) {
-    if (amount <= 0.009) {
+  Future<void> writeOffBadDebt(
+    int firstId,
+    double amount,
+    List<int> allIds, {
+    bool markSettled = true,
+    double? maxAllowedBalance,
+  }) {
+    if (!amount.isFinite || amount <= 0.009) {
       throw ArgumentError.value(amount, 'amount', 'Write-off amount must be greater than zero.');
+    }
+    if (maxAllowedBalance != null && amount > maxAllowedBalance + 0.01) {
+      throw ArgumentError.value(
+        amount,
+        'amount',
+        'Write-off amount (${amount.toStringAsFixed(2)}) exceeds open balance (${maxAllowedBalance.toStringAsFixed(2)}).',
+      );
     }
     return attachedDatabase.transaction(() async {
       final head = await (select(rentals)..where((r) => r.id.equals(firstId)))
@@ -2192,6 +2212,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String? externalRefNo,
     String? notes,
     String? issueDate,
+    bool? affectsTax,
     double? subtotal,
     double? taxRate,
     double? taxAmount,
@@ -2209,14 +2230,29 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         throw Exception('Cannot edit a note with active allocations or refunds. Void or un-allocate first.');
       }
 
-      final affectsTax = row.affectsTax == 1;
-      final effSub = subtotal != null ? dbRoundMoney(subtotal) : row.subtotal;
-      final effTaxRate = affectsTax ? (taxRate ?? row.taxRate ?? 0.0) : 0.0;
-      final effTax = affectsTax
+      final effAffectsTax = affectsTax ?? (row.affectsTax == 1);
+      final double effSub;
+      if (subtotal != null) {
+        effSub = dbRoundMoney(subtotal);
+      } else if (!effAffectsTax && grandTotal != null) {
+        effSub = dbRoundMoney(grandTotal);
+      } else {
+        effSub = row.subtotal;
+      }
+      final effTaxRate = effAffectsTax ? (taxRate ?? row.taxRate ?? 0.0) : 0.0;
+      final effTax = effAffectsTax
           ? (taxAmount != null ? dbRoundMoney(taxAmount) : (row.taxAmount ?? 0.0))
           : 0.0;
-      final effGrand = (subtotal != null || taxAmount != null || grandTotal != null)
-          ? dbRoundMoney(effSub + effTax)
+      final computedGrand = dbRoundMoney(effSub + effTax);
+      if (grandTotal != null && (dbRoundMoney(grandTotal) - computedGrand).abs() > 0.01) {
+        throw ArgumentError.value(
+          grandTotal,
+          'grandTotal',
+          'grandTotal (${grandTotal.toStringAsFixed(2)}) must equal subtotal + taxAmount (${computedGrand.toStringAsFixed(2)}).',
+        );
+      }
+      final effGrand = (affectsTax != null || subtotal != null || taxAmount != null || grandTotal != null)
+          ? computedGrand
           : row.grandTotal;
 
       await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
@@ -2224,7 +2260,8 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           externalRefNo: externalRefNo != null ? Value(externalRefNo) : const Value.absent(),
           notes: notes != null ? Value(notes) : const Value.absent(),
           issueDate: issueDate != null ? Value(issueDate) : const Value.absent(),
-          subtotal: subtotal != null ? Value(effSub) : const Value.absent(),
+          affectsTax: affectsTax != null ? Value(effAffectsTax ? 1 : 0) : const Value.absent(),
+          subtotal: (subtotal != null || (!effAffectsTax && grandTotal != null)) ? Value(effSub) : const Value.absent(),
           taxRate: Value(effTaxRate),
           taxAmount: Value(effTax),
           grandTotal: Value(effGrand),
@@ -2232,12 +2269,12 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       );
 
       // Keep credit_debit_note_items reconciled with updated header totals so Tax/HSN summaries match.
-      if (subtotal != null || taxAmount != null || taxRate != null) {
+      if (affectsTax != null || subtotal != null || taxAmount != null || taxRate != null || grandTotal != null) {
         await _reconcileNoteItems(
           noteId: noteId,
           targetSub: effSub,
           targetTax: effTax,
-          affectsTax: affectsTax,
+          affectsTax: effAffectsTax,
           targetTaxRate: effTaxRate,
         );
       }

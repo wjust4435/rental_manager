@@ -663,9 +663,19 @@ class DatabaseHelper {
     return res.deletedCount;
   }
 
-  static Future<void> writeOffBadDebt(int firstId, double amount, List<int> allIds) async {
+  static Future<void> writeOffBadDebt(
+    int firstId,
+    double amount,
+    List<int> allIds, {
+    double? maxAllowedBalance,
+  }) async {
     final db = await getDatabase();
-    await db.financeDao.writeOffBadDebt(firstId, amount, allIds);
+    await db.financeDao.writeOffBadDebt(
+      firstId,
+      amount,
+      allIds,
+      maxAllowedBalance: maxAllowedBalance,
+    );
   }
 
   static Future<int> recoverBadDebt(

@@ -2256,7 +2256,7 @@ class _MainShellState extends State<MainShell> {
         label: 'Backup & Restore',
         group: l10n.drawerDataSystem,
         icon: Icons.backup_outlined,
-        onSelected: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BackupRestoreScreen())),
+        onSelected: () => _nav(const BackupRestoreScreen(), moduleId: 'backup_restore', fromDrawer: false),
       ),
       CommandPaletteItem(
         label: 'Settings',
@@ -2460,9 +2460,25 @@ class _MainShellState extends State<MainShell> {
                       ? () => setState(() => _sidebarOpen = !_sidebarOpen)
                       : () => _scaffoldKey.currentState?.openDrawer(),
                   onOpenCommandPalette: _openCommandPalette,
-                  showCommandPalette: adaptive.isDesktop,
+                  showCommandPalette: adaptive.isDesktop || adaptive.isTabletLandscape,
                   showSandboxBadge: _isDemoDb,
-                  onOpenExports: () => ExportSheet.show(context),
+                  onOpenExports: () {
+                    if (_activeModuleId == null) {
+                      if (_idx == 1) {
+                        ExportSheet.show(context, sheetTitle: 'Export Inventory', allowedReports: const [ExportReportType.stockList, ExportReportType.inventoryValuation]);
+                        return;
+                      }
+                      if (_idx == 2) {
+                        ExportSheet.show(context, sheetTitle: 'Export Orders', allowedReports: const [ExportReportType.arProformas], initialReport: ExportReportType.arProformas);
+                        return;
+                      }
+                      if (_idx == 3) {
+                        ExportSheet.show(context, sheetTitle: 'Export Invoices', allowedReports: const [ExportReportType.arOpenInvoices, ExportReportType.arAllInvoices], initialReport: ExportReportType.arOpenInvoices);
+                        return;
+                      }
+                    }
+                    ExportSheet.show(context);
+                  },
                   isDark: isDark,
                   onToggleTheme: () => themeModeNotifier.setMode(isDark ? ThemeMode.light : ThemeMode.dark),
                   onOpenSettings: () => _nav(const SettingsScreen(), moduleId: 'settings', fromDrawer: false),
@@ -4275,6 +4291,7 @@ class TransactionDialogs {
             group!.items.first['id'] as int,
             amt,
             isFull ? group.items.map((i) => i['id'] as int).toList() : [],
+            maxAllowedBalance: absBal,
           );
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -11419,14 +11436,18 @@ class _InventoryTabState extends State<InventoryTab> {
   List<String> _categories = ['All'];
   String _selectedCategory = 'All';
   String _itemTypeFilter = 'All'; // All, Goods, Services
-  String _stockFilter = 'All'; // All, In Stock, Out / Rented, Zero Stock, Has Lost
+  String _stockFilter = 'All'; // All, In Stock, Out / Rented, Zero Stock, Has Lost, Under Repair
   String _cycleFilter = 'All'; // All, Daily, Monthly
+  bool _serialsOnly = false;
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
   int _selectedIdx = 0;
 
   int get _advFilterCount =>
-      (_stockFilter != 'All' ? 1 : 0) + (_cycleFilter != 'All' ? 1 : 0);
+      (_itemTypeFilter != 'All' ? 1 : 0) +
+      (_stockFilter != 'All' ? 1 : 0) +
+      (_cycleFilter != 'All' ? 1 : 0) +
+      (_serialsOnly ? 1 : 0);
 
   @override
   void initState() { super.initState(); _load(); }
@@ -11443,6 +11464,9 @@ class _InventoryTabState extends State<InventoryTab> {
         return isService == wantService;
       }).toList();
     }
+    if (_serialsOnly) {
+      items = items.where((it) => (it['trackSerials'] as int? ?? 0) == 1).toList();
+    }
     if (_stockFilter != 'All') {
       items = items.where((it) {
         final isService = (it['itemType'] as String? ?? 'goods').toLowerCase() == 'service';
@@ -11457,6 +11481,7 @@ class _InventoryTabState extends State<InventoryTab> {
           'Out / Rented' => rented > 0,
           'Zero Stock' => avail == 0,
           'Has Lost' => lost > 0,
+          'Under Repair' => repair > 0,
           _ => true,
         };
       }).toList();
@@ -11630,16 +11655,34 @@ class _InventoryTabState extends State<InventoryTab> {
   }
 
   Future<void> _showInventoryFilters() async {
+    String tmpType = _itemTypeFilter;
     String tmpStock = _stockFilter;
     String tmpCycle = _cycleFilter;
+    bool tmpSerials = _serialsOnly;
+    final showRepair = appSettingsNotifier.enableUnderRepairTracking;
+    final showSerials = appSettingsNotifier.enableSerializedAssets;
     await AppUI.showAdvancedFilterSheet(
       context,
       title: 'Filter Inventory',
       bodyBuilder: (setSt) => [
         AppUI.filterChipGroup(
           context,
+          label: 'Item Type',
+          options: const ['All', 'Goods', 'Services'],
+          selected: tmpType,
+          onSelected: (v) => setSt(() => tmpType = v),
+        ),
+        AppUI.filterChipGroup(
+          context,
           label: 'Stock Status',
-          options: const ['All', 'In Stock', 'Out / Rented', 'Zero Stock', 'Has Lost'],
+          options: [
+            'All',
+            'In Stock',
+            'Out / Rented',
+            'Zero Stock',
+            'Has Lost',
+            if (showRepair) 'Under Repair',
+          ],
           selected: tmpStock,
           onSelected: (v) => setSt(() => tmpStock = v),
         ),
@@ -11650,13 +11693,31 @@ class _InventoryTabState extends State<InventoryTab> {
           selected: tmpCycle,
           onSelected: (v) => setSt(() => tmpCycle = v),
         ),
+        if (showSerials)
+          AppUI.filterChipGroup(
+            context,
+            label: 'Serial Tracking',
+            options: const ['All', 'Tracked Only'],
+            selected: tmpSerials ? 'Tracked Only' : 'All',
+            onSelected: (v) => setSt(() => tmpSerials = v == 'Tracked Only'),
+          ),
       ],
       onReset: () {
-        setState(() { _stockFilter = 'All'; _cycleFilter = 'All'; });
+        setState(() {
+          _itemTypeFilter = 'All';
+          _stockFilter = 'All';
+          _cycleFilter = 'All';
+          _serialsOnly = false;
+        });
         _load();
       },
       onApply: () {
-        setState(() { _stockFilter = tmpStock; _cycleFilter = tmpCycle; });
+        setState(() {
+          _itemTypeFilter = tmpType;
+          _stockFilter = tmpStock;
+          _cycleFilter = tmpCycle;
+          _serialsOnly = tmpSerials;
+        });
         _load();
       },
     );
@@ -12402,6 +12463,7 @@ class _InventoryTabState extends State<InventoryTab> {
             : AdaptiveLayout.of(context).isLargeShell
                 ? AdaptiveMasterDetail<Map<String, dynamic>>(
                     items: _items,
+                    rowKeyEquals: (a, b) => a['id'] == b['id'],
                     selectedIndex: _selectedIdx,
                     onSelect: (i) => setState(() => _selectedIdx = i),
                     columns: const [
@@ -12936,12 +12998,15 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   String _filterMode = 'All Active';
+  String _taxFilter = 'All'; // All, RCM Only, Standard
   bool _overdueOnly = false;
   String _datePreset = 'All Time';
   DateTimeRange? _customDateRange;
 
   int get _advFilterCount =>
-      (_overdueOnly ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
+      (_overdueOnly ? 1 : 0) +
+      (_datePreset != 'All Time' ? 1 : 0) +
+      (_taxFilter != 'All' ? 1 : 0);
 
   bool get _isScoped =>
       widget.initialOrderId != null ||
@@ -12978,6 +13043,11 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
       if (_overdueOnly) {
         active = active.where((g) => g.isOverdueGroup(appSettingsNotifier.overdueDays)).toList();
       }
+      if (_taxFilter == 'RCM Only') {
+        active = active.where((g) => g.items.isNotEmpty && ((g.items.first['orderIsReverseCharge'] as num?)?.toInt() ?? 0) == 1).toList();
+      } else if (_taxFilter == 'Standard') {
+        active = active.where((g) => g.items.isEmpty || ((g.items.first['orderIsReverseCharge'] as num?)?.toInt() ?? 0) == 0).toList();
+      }
       final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
       if (range != null) {
         final start = DateTime(range.start.year, range.start.month, range.start.day);
@@ -13000,10 +13070,12 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
 
   Future<void> _showActiveFilters() async {
     String tmpMode = _filterMode;
+    String tmpTax = _taxFilter;
     String tmpSort = _sortMode;
     String tmpOverdue = _overdueOnly ? 'Overdue Only' : 'All';
     String tmpDate = _datePreset;
     DateTimeRange? tmpRange = _customDateRange;
+    final showRcm = appSettingsNotifier.enableRcmTaxOptions;
     await AppUI.showAdvancedFilterSheet(
       context,
       title: 'Filter & Sort Active Orders',
@@ -13022,6 +13094,14 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
           selected: tmpOverdue,
           onSelected: (v) => setSt(() => tmpOverdue = v),
         ),
+        if (showRcm)
+          AppUI.filterChipGroup(
+            context,
+            label: 'Tax Treatment',
+            options: const ['All', 'RCM Only', 'Standard'],
+            selected: tmpTax,
+            onSelected: (v) => setSt(() => tmpTax = v),
+          ),
         AppUI.filterDatePresetGroup(
           context,
           selectedPreset: tmpDate,
@@ -13037,11 +13117,11 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
         ),
       ],
       onReset: () {
-        setState(() { _filterMode = 'All Active'; _sortMode = kSortOptions.first; _overdueOnly = false; _datePreset = 'All Time'; _customDateRange = null; });
+        setState(() { _filterMode = 'All Active'; _taxFilter = 'All'; _sortMode = kSortOptions.first; _overdueOnly = false; _datePreset = 'All Time'; _customDateRange = null; });
         _load();
       },
       onApply: () {
-        setState(() { _filterMode = tmpMode; _sortMode = tmpSort; _overdueOnly = tmpOverdue == 'Overdue Only'; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        setState(() { _filterMode = tmpMode; _taxFilter = tmpTax; _sortMode = tmpSort; _overdueOnly = tmpOverdue == 'Overdue Only'; _datePreset = tmpDate; _customDateRange = tmpRange; });
         _load();
       },
     );
@@ -13142,6 +13222,7 @@ class _ActiveCustomerRentalsTabState extends State<ActiveCustomerRentalsTab> {
                 if (AdaptiveLayout.of(ctx).isLargeShell) {
                   return AdaptiveMasterDetail<RentalGroup>(
                     items: _groups,
+                    rowKeyEquals: (a, b) => a.orderId != null ? a.orderId == b.orderId : a.fallbackId == b.fallbackId,
                     selectedIndex: _selectedIdx,
                     onSelect: (idx) => setState(() => _selectedIdx = idx),
                     scrollController: widget.scrollController,
@@ -13208,10 +13289,12 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   String _filterMode = 'All';
+  String _taxFilter = 'All'; // All, RCM Only, Standard
   String _datePreset = 'All Time';
   DateTimeRange? _customDateRange;
 
-  int get _advFilterCount => _datePreset != 'All Time' ? 1 : 0;
+  int get _advFilterCount =>
+      (_datePreset != 'All Time' ? 1 : 0) + (_taxFilter != 'All' ? 1 : 0);
 
   @override
   void initState() { super.initState(); _load(); }
@@ -13231,6 +13314,11 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
       history = history.where((g) => !g.isCancelled && !g.isSettled && g.balance.abs() > 0.01).toList();
     } else if (_filterMode == 'Cancelled') {
       history = history.where((g) => g.isCancelled).toList();
+    }
+    if (_taxFilter == 'RCM Only') {
+      history = history.where((g) => g.items.isNotEmpty && ((g.items.first['orderIsReverseCharge'] as num?)?.toInt() ?? 0) == 1).toList();
+    } else if (_taxFilter == 'Standard') {
+      history = history.where((g) => g.items.isEmpty || ((g.items.first['orderIsReverseCharge'] as num?)?.toInt() ?? 0) == 0).toList();
     }
     final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
     if (range != null) {
@@ -13258,9 +13346,11 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
 
   Future<void> _showHistoryFilters() async {
     String tmpMode = _filterMode;
+    String tmpTax = _taxFilter;
     String tmpSort = _sortMode;
     String tmpDate = _datePreset;
     DateTimeRange? tmpRange = _customDateRange;
+    final showRcm = appSettingsNotifier.enableRcmTaxOptions;
     await AppUI.showAdvancedFilterSheet(
       context,
       title: 'Filter & Sort History',
@@ -13272,6 +13362,14 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
           selected: tmpMode,
           onSelected: (v) => setSt(() => tmpMode = v),
         ),
+        if (showRcm)
+          AppUI.filterChipGroup(
+            context,
+            label: 'Tax Treatment',
+            options: const ['All', 'RCM Only', 'Standard'],
+            selected: tmpTax,
+            onSelected: (v) => setSt(() => tmpTax = v),
+          ),
         AppUI.filterDatePresetGroup(
           context,
           selectedPreset: tmpDate,
@@ -13287,11 +13385,11 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
         ),
       ],
       onReset: () {
-        setState(() { _filterMode = 'All'; _sortMode = kSortOptions.first; _datePreset = 'All Time'; _customDateRange = null; });
+        setState(() { _filterMode = 'All'; _taxFilter = 'All'; _sortMode = kSortOptions.first; _datePreset = 'All Time'; _customDateRange = null; });
         _load();
       },
       onApply: () {
-        setState(() { _filterMode = tmpMode; _sortMode = tmpSort; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        setState(() { _filterMode = tmpMode; _taxFilter = tmpTax; _sortMode = tmpSort; _datePreset = tmpDate; _customDateRange = tmpRange; });
         _load();
       },
     );
@@ -13380,6 +13478,7 @@ class _CustomerHistoryTabState extends State<CustomerHistoryTab> {
                 if (AdaptiveLayout.of(ctx).isLargeShell) {
                   return AdaptiveMasterDetail<RentalGroup>(
                     items: _groups,
+                    rowKeyEquals: (a, b) => a.orderId != null ? a.orderId == b.orderId : a.fallbackId == b.fallbackId,
                     selectedIndex: _selectedIdx,
                     onSelect: (idx) => setState(() => _selectedIdx = idx),
                     scrollController: widget.scrollController,
@@ -14463,10 +14562,13 @@ class _PartiesListTabState extends State<_PartiesListTab> {
   final String _filterMode = 'All';
   String _balanceFilter = 'All'; // All, Has Balance, Clear
   String _statusFilter = 'All'; // All, Active, Flagged
+  String _taxStatusFilter = 'All'; // All, Registered, Unregistered, Tax-Exempt
   int _selectedIdx = 0;
 
   int get _advFilterCount =>
-      (_balanceFilter != 'All' ? 1 : 0) + (_statusFilter != 'All' ? 1 : 0);
+      (_balanceFilter != 'All' ? 1 : 0) +
+      (_statusFilter != 'All' ? 1 : 0) +
+      (_taxStatusFilter != 'All' ? 1 : 0);
 
   @override void initState() { super.initState(); _load(); }
   @override void dispose() { _searchCtrl.dispose(); _debounce?.cancel(); super.dispose(); }
@@ -14498,6 +14600,13 @@ class _PartiesListTabState extends State<_PartiesListTab> {
     } else if (_statusFilter == 'Flagged') {
       filtered = filtered.where((c) => (c['isBlacklisted'] as int? ?? 0) == 1).toList();
     }
+    if (_taxStatusFilter == 'Registered') {
+      filtered = filtered.where((c) => (c['taxRegNo'] as String? ?? '').trim().isNotEmpty).toList();
+    } else if (_taxStatusFilter == 'Unregistered') {
+      filtered = filtered.where((c) => (c['taxRegNo'] as String? ?? '').trim().isEmpty && (c['taxExempt'] as int? ?? 0) == 0).toList();
+    } else if (_taxStatusFilter == 'Tax-Exempt') {
+      filtered = filtered.where((c) => (c['taxExempt'] as int? ?? 0) == 1).toList();
+    }
     if (!mounted) return;
     setState(() {
       _parties = filtered;
@@ -14510,6 +14619,8 @@ class _PartiesListTabState extends State<_PartiesListTab> {
   Future<void> _showPartyFilters() async {
     String tmpBal = _balanceFilter;
     String tmpStatus = _statusFilter;
+    String tmpTax = _taxStatusFilter;
+    final showExempt = appSettingsNotifier.enableRcmTaxOptions;
     await AppUI.showAdvancedFilterSheet(
       context,
       title: 'Filter ${widget.partyType}s',
@@ -14528,13 +14639,25 @@ class _PartiesListTabState extends State<_PartiesListTab> {
           selected: tmpStatus,
           onSelected: (v) => setSt(() => tmpStatus = v),
         ),
+        AppUI.filterChipGroup(
+          context,
+          label: 'Tax Status',
+          options: [
+            'All',
+            'Registered',
+            'Unregistered',
+            if (showExempt) 'Tax-Exempt',
+          ],
+          selected: tmpTax,
+          onSelected: (v) => setSt(() => tmpTax = v),
+        ),
       ],
       onReset: () {
-        setState(() { _balanceFilter = 'All'; _statusFilter = 'All'; });
+        setState(() { _balanceFilter = 'All'; _statusFilter = 'All'; _taxStatusFilter = 'All'; });
         _load();
       },
       onApply: () {
-        setState(() { _balanceFilter = tmpBal; _statusFilter = tmpStatus; });
+        setState(() { _balanceFilter = tmpBal; _statusFilter = tmpStatus; _taxStatusFilter = tmpTax; });
         _load();
       },
     );
@@ -14782,6 +14905,7 @@ class _PartiesListTabState extends State<_PartiesListTab> {
               : adaptive.isLargeShell
                   ? AdaptiveMasterDetail<Map<String, dynamic>>(
                       items: _parties,
+                      rowKeyEquals: (a, b) => a['id'] == b['id'],
                       selectedIndex: _selectedIdx,
                       onSelect: (i) => setState(() => _selectedIdx = i),
                       columns: [
@@ -16085,21 +16209,26 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
   Timer? _debounce;
   String _sortMode = kSortOptions.first;
   late String _filterMode;
+  String _taxFilter = 'All'; // All, RCM Only, Standard
   bool _overdueOnly = false;
   String _datePreset = 'All Time';
   DateTimeRange? _customDateRange;
 
   int get _advFilterCount =>
-      (_overdueOnly ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
+      (_overdueOnly ? 1 : 0) +
+      (_datePreset != 'All Time' ? 1 : 0) +
+      (_taxFilter != 'All' ? 1 : 0);
 
   Future<void> _showPOFilters() async {
     final l10n = AppLocalizations.of(context);
     final filterOpts = _getFilterOptions(l10n);
     String tmpMode = filterOpts.contains(_filterMode) ? _filterMode : filterOpts.first;
+    String tmpTax = _taxFilter;
     String tmpSort = _sortMode;
     String tmpOverdue = _overdueOnly ? 'Overdue Only' : 'All';
     String tmpDate = _datePreset;
     DateTimeRange? tmpRange = _customDateRange;
+    final showRcm = appSettingsNotifier.enableRcmTaxOptions;
     await AppUI.showAdvancedFilterSheet(
       context,
       title: 'Filter & Sort POs & Bills',
@@ -16118,6 +16247,14 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
           selected: tmpOverdue,
           onSelected: (v) => setSt(() => tmpOverdue = v),
         ),
+        if (showRcm)
+          AppUI.filterChipGroup(
+            context,
+            label: 'Tax Treatment',
+            options: const ['All', 'RCM Only', 'Standard'],
+            selected: tmpTax,
+            onSelected: (v) => setSt(() => tmpTax = v),
+          ),
         AppUI.filterDatePresetGroup(
           context,
           selectedPreset: tmpDate,
@@ -16133,11 +16270,11 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
         ),
       ],
       onReset: () {
-        setState(() { _filterMode = filterOpts.first; _sortMode = kSortOptions.first; _overdueOnly = false; _datePreset = 'All Time'; _customDateRange = null; });
+        setState(() { _filterMode = filterOpts.first; _taxFilter = 'All'; _sortMode = kSortOptions.first; _overdueOnly = false; _datePreset = 'All Time'; _customDateRange = null; });
         _loadData();
       },
       onApply: () {
-        setState(() { _filterMode = tmpMode; _sortMode = tmpSort; _overdueOnly = tmpOverdue == 'Overdue Only'; _datePreset = tmpDate; _customDateRange = tmpRange; });
+        setState(() { _filterMode = tmpMode; _taxFilter = tmpTax; _sortMode = tmpSort; _overdueOnly = tmpOverdue == 'Overdue Only'; _datePreset = tmpDate; _customDateRange = tmpRange; });
         _loadData();
       },
     );
@@ -16208,7 +16345,8 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
             return dnMatch ||
                 (p['supplierName']?.toString().toLowerCase() ?? '').contains(q) ||
                 (p['poNumber']?.toString().toLowerCase() ?? '').contains(q) ||
-                (p['billNumber']?.toString().toLowerCase() ?? '').contains(q);
+                (p['billNumber']?.toString().toLowerCase() ?? '').contains(q) ||
+                (p['vendorOrderRef']?.toString().toLowerCase() ?? '').contains(q);
           }).toList();
         }
 
@@ -16225,6 +16363,11 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
           filtered = filtered.where((p) => DatabaseHelper.poBalance(p).abs() <= 0.01 && (p['isCancelled'] as int? ?? 0) == 0).toList();
         } else if (fNorm.contains('cancelled') || fNorm.contains('storn') || fNorm.contains('cancelad') || fNorm.contains('annul') || fNorm.contains('dibatalkan')) {
           filtered = filtered.where((p) => (p['isCancelled'] as int? ?? 0) == 1).toList();
+        }
+        if (_taxFilter == 'RCM Only') {
+          filtered = filtered.where((p) => ((p['isReverseCharge'] as num?)?.toInt() ?? 0) == 1).toList();
+        } else if (_taxFilter == 'Standard') {
+          filtered = filtered.where((p) => ((p['isReverseCharge'] as num?)?.toInt() ?? 0) == 0).toList();
         }
         if (_overdueOnly) {
           final today = DateTime.now();
@@ -16331,6 +16474,7 @@ class _VendorOrdersScreenState extends State<VendorOrdersScreen> {
                       final isBillTab = widget.isReceivedFilter == true;
                       return AdaptiveMasterDetail<Map<String, dynamic>>(
                         items: _pos,
+                        rowKeyEquals: (a, b) => a['id'] == b['id'],
                         selectedIndex: _selectedIdx,
                         onSelect: (idx) => setState(() => _selectedIdx = idx),
                         columns: _orderTableColumns(isVendor: true, isHistory: isBillTab),
@@ -17858,6 +18002,8 @@ class PaymentHistoryScreen extends StatefulWidget {
 
 class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   final _searchCtrl = TextEditingController(); Timer? _debounce; String _filterMode = 'All';
+  int? _accountFilterId;
+  List<Map<String, dynamic>> _accounts = const [];
   String _datePreset = 'All Time'; DateTimeRange? _customDateRange;
   bool _loading = true; List<Map<String, dynamic>> _rows = []; double _totalPayments = 0.0, _totalRefunds = 0.0, _totalDiscounts = 0.0, _totalRoundOff = 0.0;
   Map<int, int> _paymentAttCounts = {};
@@ -17894,12 +18040,17 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   @override void dispose() { _debounce?.cancel(); _searchCtrl.dispose(); super.dispose(); }
 
   int get _advFilterCount =>
-      (_filterMode != 'All' ? 1 : 0) + (_datePreset != 'All Time' ? 1 : 0);
+      (_filterMode != 'All' ? 1 : 0) +
+      (_accountFilterId != null ? 1 : 0) +
+      (_datePreset != 'All Time' ? 1 : 0);
 
   Future<void> _showPaymentHistoryFilters() async {
     String tmpMode = _filterMode;
+    int? tmpAcctId = _accountFilterId;
     String tmpDate = _datePreset;
     DateTimeRange? tmpRange = _customDateRange;
+    final acctList = _accounts.isNotEmpty ? _accounts : await DatabaseHelper.getCashAccounts();
+    if (!mounted) return;
     await AppUI.showAdvancedFilterSheet(
       context,
       title: 'Filter Payment History',
@@ -17907,10 +18058,26 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         AppUI.filterChipGroup(
           context,
           label: 'Entry Type',
-          options: const ['All', 'Payment', 'Refund'],
+          options: const ['All', 'Payment', 'Refund', 'CN / DN'],
           selected: tmpMode,
           onSelected: (v) => setSt(() => tmpMode = v),
         ),
+        if (acctList.isNotEmpty)
+          AppUI.filterChipGroup(
+            context,
+            label: 'Account',
+            options: ['All', ...acctList.map((a) => (a['name'] as String? ?? '').trim())],
+            selected: tmpAcctId == null
+                ? 'All'
+                : ((acctList.where((a) => a['id'] == tmpAcctId).firstOrNull?['name'] as String? ?? 'All').trim()),
+            onSelected: (v) => setSt(() {
+              if (v == 'All') {
+                tmpAcctId = null;
+              } else {
+                tmpAcctId = acctList.firstWhere((a) => (a['name'] as String? ?? '').trim() == v)['id'] as int?;
+              }
+            }),
+          ),
         AppUI.filterDatePresetGroup(
           context,
           selectedPreset: tmpDate,
@@ -17919,11 +18086,11 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         ),
       ],
       onReset: () {
-        setState(() { _filterMode = 'All'; _datePreset = 'All Time'; _customDateRange = null; _loading = true; });
+        setState(() { _filterMode = 'All'; _accountFilterId = null; _datePreset = 'All Time'; _customDateRange = null; _loading = true; });
         _load();
       },
       onApply: () {
-        setState(() { _filterMode = tmpMode; _datePreset = tmpDate; _customDateRange = tmpRange; _loading = true; });
+        setState(() { _filterMode = tmpMode; _accountFilterId = tmpAcctId; _datePreset = tmpDate; _customDateRange = tmpRange; _loading = true; });
         _load();
       },
     );
@@ -17932,6 +18099,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   void _onSearch(String _) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 300), _load); }
 
   Future<void> _load() async {
+    final accts = await DatabaseHelper.getCashAccounts();
     final range = AppUI.dateRangePresetRange(_datePreset, customRange: _customDateRange);
     final start = range != null ? DateTime(range.start.year, range.start.month, range.start.day) : null;
     final end = range != null ? DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59) : null;
@@ -17942,15 +18110,17 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     }
     if (widget.ledgerType == 'Customer Ledger (A/R)') {
       final rawRows = await DatabaseHelper.getPaymentHistory(search: _searchCtrl.text, type: _filterMode, orderId: _scopedOrderId, fallbackRentalId: _scopedFallbackRentalId);
-      final rows = (start != null && end != null)
-          ? rawRows.where((r) => inDateRange(r['paidAt'])).toList()
-          : rawRows;
+      final rows = rawRows.where((r) {
+        if (!inDateRange(r['paidAt'])) return false;
+        if (_accountFilterId != null && r['cashAccountId'] != _accountFilterId) return false;
+        return true;
+      }).toList();
       final payAtt = await DatabaseHelper.getAttachmentCountsByEntity('payment_log');
       final orderAtt = await DatabaseHelper.getAttachmentCountsByEntity('order');
       double inAmt = 0.0, outAmt = 0.0, discAmt = 0.0, roAmt = 0.0;
       for (final r in rows) {
         final m = (r['method'] as String? ?? '').trim();
-        if (m == 'Credit Note' || m == 'Debit Note') continue;
+        if (ExportService.isNonCashNoteMethod(m)) continue;
         final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
         final d = (r['discount'] as num?)?.toDouble() ?? 0.0;
         final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
@@ -17960,6 +18130,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       }
       if (!mounted) return;
       setState(() {
+        _accounts = accts;
         _rows = rows;
         _paymentAttCounts = payAtt;
         _parentDocAttCounts = orderAtt;
@@ -18018,6 +18189,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         final isNoteMethod = ExportService.isNonCashNoteMethod(method);
         if (_filterMode == 'Payment' && (isNoteMethod || (amt <= 0 && disc <= 0 && ro.abs() <= 0.0001))) continue;
         if (_filterMode == 'Refund' && (isNoteMethod || amt >= 0 || (amt == 0 && (disc > 0 || ro.abs() > 0.0001)))) continue;
+        if (_filterMode == 'CN / DN' && !isNoteMethod) continue;
+        if (_accountFilterId != null && v['cashAccountId'] != _accountFilterId) continue;
         if (!inDateRange(v['paidAt'])) continue;
 
         final supplierName = v['supplierName'] as String? ?? 'Unknown';
@@ -18079,6 +18252,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       setState(() {
         _rows = apLogs;
         _paymentAttCounts = payAtt;
+        _accounts = accts;
         _parentDocAttCounts = poAtt;
         _totalRefunds = outAmt;
         _totalPayments = inAmt;
@@ -19945,6 +20119,16 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
         }
         return e['cashAccountId'] == targetId;
       }).toList();
+    } else if (_filterAccount == 'Unassigned') {
+      data = data.where((e) {
+        final t = (e['type'] as String? ?? 'Expense');
+        final fromUnassigned = e['cashAccountId'] is! int || !acctSubtypeById.containsKey(e['cashAccountId']);
+        if (t == 'Transfer') {
+          final toUnassigned = e['toCashAccountId'] is! int || !acctSubtypeById.containsKey(e['toCashAccountId']);
+          return fromUnassigned || toUnassigned;
+        }
+        return fromUnassigned;
+      }).toList();
     } else if (_filterAccount != 'All') {
       final target = _filterAccount.toLowerCase();
       data = data.where((e) {
@@ -21107,20 +21291,55 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                         Text('Net: ', style: TextStyle(fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color)),
                         Text('${netCashflow >= 0 ? '+' : ''}${formatMoney(netCashflow)}', style: kTabularStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 12, color: netCashflow >= 0 ? Colors.green : Colors.redAccent)),
                         const SizedBox(width: 14),
-                        Icon(Icons.payments_outlined, size: 13, color: cs.primary),
-                        const SizedBox(width: 4),
-                        Text(formatMoney(_cashBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
-                        const SizedBox(width: 12),
-                        Icon(Icons.account_balance_outlined, size: 13, color: cs.primary),
-                        const SizedBox(width: 4),
-                        Text(formatMoney(_bankBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
-                        if (_upiBalance.abs() > 0.005 || _customAccounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi')) ...[
-                          const SizedBox(width: 12),
-                          Icon(Icons.qr_code_2, size: 13, color: cs.primary),
+                        if (_customAccounts.isNotEmpty) ...[
+                          for (final a in _customAccounts) ...[
+                            Builder(builder: (_) {
+                              final sub = (a['accountSubtype'] as String? ?? a['baseType'] as String? ?? 'bank').toLowerCase();
+                              final ic = sub == 'cash'
+                                  ? Icons.payments_outlined
+                                  : (sub == 'upi' ? Icons.qr_code_2 : Icons.account_balance_outlined);
+                              final bal = (a['balance'] as num?)?.toDouble() ?? 0.0;
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 12),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(ic, size: 13, color: cs.primary),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '${(a['name'] as String? ?? '').trim()}: ${formatMoney(bal)}',
+                                      style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                          Builder(builder: (_) {
+                            final sumAccts = _customAccounts.fold<double>(
+                              0.0,
+                              (acc, a) => acc + ((a['balance'] as num?)?.toDouble() ?? 0.0),
+                            );
+                            final unassigned = _totalLiquidBalance - sumAccts;
+                            if (unassigned.abs() <= 0.01) return const SizedBox.shrink();
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 12),
+                              child: Text(
+                                'Unassigned: ${formatMoney(unassigned)}',
+                                style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600),
+                              ),
+                            );
+                          }),
+                        ] else ...[
+                          Icon(Icons.payments_outlined, size: 13, color: cs.primary),
                           const SizedBox(width: 4),
-                          Text(formatMoney(_upiBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                          Text(formatMoney(_cashBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(width: 12),
+                          Icon(Icons.account_balance_outlined, size: 13, color: cs.primary),
+                          const SizedBox(width: 4),
+                          Text(formatMoney(_bankBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(width: 12),
                         ],
-                        const SizedBox(width: 12),
                         Text('${_entries.length} txn', style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color)),
                       ],
                     ),
@@ -21168,8 +21387,16 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                 ),
                 const Divider(height: 14),
                 Builder(builder: (chipCtx) {
-                  final hasUpi = _upiBalance.abs() > 0.005 ||
-                      _customAccounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi');
+                  final hasAccounts = _customAccounts.isNotEmpty;
+                  final sumAccts = _customAccounts.fold<double>(
+                    0.0,
+                    (acc, a) => acc + ((a['balance'] as num?)?.toDouble() ?? 0.0),
+                  );
+                  final unassignedBal = _totalLiquidBalance - sumAccts;
+                  final showUnassigned = hasAccounts && unassignedBal.abs() > 0.01;
+                  IconData iconForSubtype(String sub) => sub == 'cash'
+                      ? Icons.payments_outlined
+                      : (sub == 'upi' ? Icons.qr_code_2 : Icons.account_balance_outlined);
                   Widget balChip({
                     required String label,
                     required bool selected,
@@ -21227,65 +21454,69 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                                   _load();
                                 },
                               ),
-                              balChip(
-                                label: 'Cash · ${formatMoney(_cashBalance)}',
-                                icon: Icons.payments_outlined,
-                                selected: _filterAccount == 'Cash' && _filterAccountId == null,
-                                onTap: () {
-                                  setState(() {
-                                    final next = (_filterAccount == 'Cash' && _filterAccountId == null) ? 'All' : 'Cash';
-                                    _filterAccount = next;
-                                    _filterAccountId = null;
-                                  });
-                                  _load();
-                                },
-                              ),
-                              balChip(
-                                label: 'Bank · ${formatMoney(_bankBalance)}',
-                                icon: Icons.account_balance_outlined,
-                                selected: _filterAccount == 'Bank' && _filterAccountId == null,
-                                onTap: () {
-                                  setState(() {
-                                    final next = (_filterAccount == 'Bank' && _filterAccountId == null) ? 'All' : 'Bank';
-                                    _filterAccount = next;
-                                    _filterAccountId = null;
-                                  });
-                                  _load();
-                                },
-                              ),
-                              if (hasUpi)
+                              if (hasAccounts) ...[
+                                for (final a in _customAccounts)
+                                  if (a['id'] is int)
+                                    balChip(
+                                      label: '${(a['name'] as String? ?? '').trim()} · ${formatMoney((a['balance'] as num?)?.toDouble() ?? 0.0)}',
+                                      icon: iconForSubtype((a['accountSubtype'] as String? ?? a['baseType'] as String? ?? 'bank').toLowerCase()),
+                                      selected: _filterAccountId == a['id'],
+                                      onTap: () {
+                                        final id = a['id'] as int;
+                                        setState(() {
+                                          if (_filterAccountId == id) {
+                                            _filterAccountId = null;
+                                            _filterAccount = 'All';
+                                          } else {
+                                            _filterAccountId = id;
+                                            _filterAccount = 'All';
+                                          }
+                                        });
+                                        _load();
+                                      },
+                                    ),
+                                if (showUnassigned)
+                                  balChip(
+                                    label: 'Unassigned · ${formatMoney(unassignedBal)}',
+                                    icon: Icons.help_outline,
+                                    selected: _filterAccount == 'Unassigned' && _filterAccountId == null,
+                                    onTap: () {
+                                      setState(() {
+                                        final next = (_filterAccount == 'Unassigned' && _filterAccountId == null) ? 'All' : 'Unassigned';
+                                        _filterAccount = next;
+                                        _filterAccountId = null;
+                                      });
+                                      _load();
+                                    },
+                                  ),
+                              ] else ...[
                                 balChip(
-                                  label: 'UPI · ${formatMoney(_upiBalance)}',
-                                  icon: Icons.qr_code_2,
-                                  selected: _filterAccount == 'UPI' && _filterAccountId == null,
+                                  label: 'Cash · ${formatMoney(_cashBalance)}',
+                                  icon: Icons.payments_outlined,
+                                  selected: _filterAccount == 'Cash' && _filterAccountId == null,
                                   onTap: () {
                                     setState(() {
-                                      final next = (_filterAccount == 'UPI' && _filterAccountId == null) ? 'All' : 'UPI';
+                                      final next = (_filterAccount == 'Cash' && _filterAccountId == null) ? 'All' : 'Cash';
                                       _filterAccount = next;
                                       _filterAccountId = null;
                                     });
                                     _load();
                                   },
                                 ),
-                              for (final a in _customAccounts)
-                                if (a['id'] is int)
-                                  balChip(
-                                    label: '${(a['name'] as String? ?? '').trim()} · ${formatMoney((a['balance'] as num?)?.toDouble() ?? 0.0)}',
-                                    selected: _filterAccountId == a['id'],
-                                    onTap: () {
-                                      final id = a['id'] as int;
-                                      setState(() {
-                                        if (_filterAccountId == id) {
-                                          _filterAccountId = null;
-                                          _filterAccount = 'All';
-                                        } else {
-                                          _filterAccountId = id;
-                                          _filterAccount = 'All';
-                                        }
-                                      });
-                                      _load();
-                                    },
-                                  ),
+                                balChip(
+                                  label: 'Bank · ${formatMoney(_bankBalance)}',
+                                  icon: Icons.account_balance_outlined,
+                                  selected: _filterAccount == 'Bank' && _filterAccountId == null,
+                                  onTap: () {
+                                    setState(() {
+                                      final next = (_filterAccount == 'Bank' && _filterAccountId == null) ? 'All' : 'Bank';
+                                      _filterAccount = next;
+                                      _filterAccountId = null;
+                                    });
+                                    _load();
+                                  },
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -24679,6 +24910,7 @@ class _CreditDebitNoteDocTabState extends State<_CreditDebitNoteDocTab> {
               : AdaptiveLayout.of(context).isLargeShell
                   ? AdaptiveMasterDetail<Map<String, dynamic>>(
                       items: filtered,
+                      rowKeyEquals: (a, b) => a['id'] == b['id'],
                       selectedIndex: safeIdx,
                       onSelect: (i) => setState(() => _selectedIdx = i),
                       columns: _noteTableColumns(isAP: widget.side == 'AP'),
@@ -25918,6 +26150,7 @@ class _CreditDebitNoteListViewState extends State<_CreditDebitNoteListView> {
         if (AdaptiveLayout.of(ctx).isLargeShell) {
           return AdaptiveMasterDetail<Map<String, dynamic>>(
             items: widget.notes,
+            rowKeyEquals: (a, b) => a['id'] == b['id'],
             selectedIndex: _selectedIdx,
             onSelect: (idx) => setState(() => _selectedIdx = idx),
             columns: _noteTableColumns(isAP: isAP),
@@ -26764,6 +26997,7 @@ class _UniversalDocumentListScreenState extends State<UniversalDocumentListScree
                     : AdaptiveLayout.of(context).isLargeShell
                         ? AdaptiveMasterDetail<_DocEntry>(
                             items: _entries,
+                            rowKeyEquals: (a, b) => a.entityType == b.entityType && a.id == b.id,
                             selectedIndex: _selectedIdx,
                             onSelect: (i) => setState(() => _selectedIdx = i),
                             columns: [

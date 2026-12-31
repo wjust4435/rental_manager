@@ -241,7 +241,9 @@ class ErpLedgerService {
             : 'bank',
     };
     bool inOpenWindow(String? iso, {int? acctId}) {
-      final acctDay = acctId != null ? (acctOpenDays[acctId] ?? '') : openDay;
+      final acctDay = (acctId != null && acctOpenDays.containsKey(acctId))
+          ? acctOpenDays[acctId]!
+          : openDay;
       if (acctDay.isEmpty) return true;
       final t = (iso ?? '').trim();
       if (t.isEmpty) return false;

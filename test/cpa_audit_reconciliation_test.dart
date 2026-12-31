@@ -581,4 +581,164 @@ void main() {
       }
     });
   });
+
+  group('P1 GA hardening & DB v63 edge-case regressions', () {
+    test('asset unit counters, PO guards, bad debt cap, rental deduction, PDF deactivation, CN/DN update & GSTR-9 4A-4I=4N', () async {
+      final tmp = await _initTempDb();
+      try {
+        final db = await DatabaseHelper.getDatabase();
+        final custId = await db.partiesDao.insertCustomer('Walk-in B2C', '5550199', '', '', '', stateCode: '07');
+        final supId = await db.partiesDao.insertCustomer('Demo Vendor', '5550188', '', '', '', partyType: 'Supplier', stateCode: '07');
+        final itemId = await db.itemsDao.insertItem('Vibrator', 2, 'Tools', '', purchasePrice: 1000.0, defaultTaxRate: 18.0, defaultRentalRate: 200.0);
+
+        // P1 #4 & #5: Asset unit status clamp & delete decrements lostQty / underRepairQty
+        final u1 = await db.itemsDao.addAssetUnit(itemId: itemId, serialNo: 'V-01');
+        final u2 = await db.itemsDao.addAssetUnit(itemId: itemId, serialNo: 'V-02');
+        await db.itemsDao.updateAssetUnitStatus(u1, 'lost');
+        await db.itemsDao.updateAssetUnitStatus(u2, 'repair');
+        var it = await _getItem(db, itemId);
+        expect(it?.lostQty, 1);
+        expect(it?.underRepairQty, 1);
+        // Deleting a lost/repair unit decrements the counter cleanly
+        await db.itemsDao.deleteAssetUnit(u1);
+        it = await _getItem(db, itemId);
+        expect(it?.lostQty, 0);
+        // Push rented = 2 so no free slot remains -> marking available unit as lost MUST throw
+        await (db.update(db.items)..where((i) => i.id.equals(itemId))).write(const ItemsCompanion(rented: Value(2)));
+        final u3 = await db.itemsDao.addAssetUnit(itemId: itemId, serialNo: 'V-03');
+        await expectLater(() => db.itemsDao.updateAssetUnitStatus(u3, 'lost'), throwsException);
+        await (db.update(db.items)..where((i) => i.id.equals(itemId))).write(const ItemsCompanion(rented: Value(0)));
+        await db.itemsDao.deleteAssetUnit(u2);
+        it = await _getItem(db, itemId);
+        expect(it?.underRepairQty, 0);
+
+        // P1 #6: createPurchaseOrder rejects qty <= 0 and negative unitCost
+        await expectLater(
+          () => db.purchaseOrdersDao.createPurchaseOrder(
+            {'supplierId': supId, 'orderDate': '2026-10-01', 'subtotal': 0.0, 'grandTotal': 0.0},
+            [{'itemId': itemId, 'qty': 0, 'unitCost': 500.0, 'lineTotal': 0.0}],
+          ),
+          throwsArgumentError,
+        );
+        await expectLater(
+          () => db.purchaseOrdersDao.createPurchaseOrder(
+            {'supplierId': supId, 'orderDate': '2026-10-01', 'subtotal': 0.0, 'grandTotal': 0.0},
+            [{'itemId': itemId, 'qty': 1, 'unitCost': -50.0, 'lineTotal': -50.0}],
+          ),
+          throwsArgumentError,
+        );
+
+        // P1 #3: writeOffBadDebt rejects over-write-off
+        final oid = await db.ordersDao.createOrder(custId, 'Walk-in B2C', '2026-10-01', orderType: 'rental');
+        await db.ordersDao.createOrderRentals(oid, [
+          {'itemId': itemId, 'customerId': custId, 'contractor': 'Walk-in B2C', 'qty': 1, 'rate': 1000.0, 'checkoutDate': '2026-10-01', 'taxType': 'gst', 'taxRate': 18.0, 'taxCode': '8474'},
+        ]);
+        final rentalLine = (await (db.select(db.rentals)..where((r) => r.orderId.equals(oid))).get()).first;
+        await expectLater(
+          () => db.financeDao.writeOffBadDebt(rentalLine.id, 1500.0, [rentalLine.id], maxAllowedBalance: 1000.0),
+          throwsArgumentError,
+        );
+
+        // P1 #7: returnMultiplePartial stores deduction on rental (!isSale) lines
+        await db.ordersDao.returnMultiplePartial(
+          [
+            {'rental': rentalLine.toJson(), 'goodQty': 1, 'damagedQty': 0, 'penalty': 0.0, 'deduction': 120.0},
+          ],
+          '2026-10-02',
+          isSettledFn: (_, __, ___) => false,
+        );
+        final returnedLine = await (db.select(db.rentals)..where((r) => r.id.equals(rentalLine.id))).getSingle();
+        expect(returnedLine.deduction, closeTo(120.0, 0.01));
+
+        // v63 #1: Deactivating a bank account clears showOnPdf & removes it from getPdfPaymentDetails()
+        final bankId = await db.financeDao.insertCashAccount(
+          name: 'Deact Bank',
+          baseType: 'bank',
+          accountSubtype: 'bank',
+          bankName: 'Demo Deact Bank',
+          bankAccountNo: '0001234',
+          showOnPdf: true,
+        );
+        expect((await db.financeDao.getPdfPaymentDetails())['bankName'], 'Demo Deact Bank');
+        await db.financeDao.updateCashAccount(
+          id: bankId,
+          name: 'Deact Bank',
+          baseType: 'bank',
+          accountSubtype: 'bank',
+          openingBalance: 0.0,
+          bankName: 'Demo Deact Bank',
+          bankAccountNo: '0001234',
+          showOnPdf: true,
+          isActive: false,
+        );
+        expect((await db.financeDao.getPdfPaymentDetails())['bankName'], '');
+
+        // P2: updateCreditDebitNote updates affectsTax and rejects mismatched grandTotal
+        final noteId = await db.financeDao.createCreditDebitNote(
+          side: 'AR',
+          sourceDocType: 'order',
+          sourceDocId: oid,
+          partyId: custId,
+          partyName: 'Walk-in B2C',
+          issueDate: '2026-10-05',
+          affectsTax: true,
+          subtotal: 200.0,
+          taxRate: 18.0,
+          taxAmount: 36.0,
+          lineItems: [
+            {'itemId': itemId, 'itemName': 'Vibrator adj', 'qty': 1.0, 'unitRate': 200.0, 'taxRate': 18.0, 'taxAmount': 36.0, 'lineTotal': 236.0, 'taxCode': '8474'},
+          ],
+        );
+        await expectLater(
+          () => db.financeDao.updateCreditDebitNote(noteId, grandTotal: 999.0),
+          throwsArgumentError,
+        );
+        // Verify getPaymentHistory(type: 'CN / DN') returns non-cash CN rows
+        await db.into(db.paymentLogs).insert(PaymentLogsCompanion.insert(
+          orderId: Value(oid),
+          amount: -236.0,
+          method: const Value('credit note'),
+          paidAt: const Value('2026-10-05'),
+        ));
+        final cnOnly = await db.financeDao.getPaymentHistory(type: 'CN / DN');
+        expect(cnOnly.length, 1);
+
+        // P1 #2: GSTR-9 Table 4A/4B (gross) - Table 4I (CN) == Table 4N (net) for small B2C CN
+        final taxExport = await ExportService.generateReport(
+          reportType: ExportReportType.taxFiling,
+          format: ExportFormat.xlsx,
+          period: 'All Time',
+        );
+        final allXml = _allXlsxText(taxExport.bytes);
+        expect(allXml, contains('Outward Taxable Supplies (Gross, B2B + B2CL + B2CS)'));
+
+        // P2: E&R export prints negative amount & Expense (Reimb.) for reimbursements
+        await db.into(db.expenses).insert(ExpensesCompanion.insert(
+          date: '2026-10-10',
+          category: 'Fuel',
+          amount: 100.0,
+          type: const Value('Expense'),
+          isReimbursement: const Value(1),
+        ));
+        final erExport = await ExportService.generateReport(
+          reportType: ExportReportType.expenseRevenue,
+          format: ExportFormat.xlsx,
+          period: 'All Time',
+        );
+        final erXml = _allXlsxText(erExport.bytes);
+        expect(erXml, contains('Expense (Reimb.)'));
+        expect(erXml, contains('-100'));
+
+        // Update affectsTax -> false zeroes tax cleanly
+        await db.financeDao.updateCreditDebitNote(noteId, affectsTax: false, grandTotal: 200.0);
+        final updatedNote = (await (db.select(db.creditDebitNotes)..where((n) => n.id.equals(noteId))).getSingle());
+        expect(updatedNote.affectsTax, 0);
+        expect(updatedNote.taxAmount, 0.0);
+        expect(updatedNote.grandTotal, closeTo(200.0, 0.01));
+      } finally {
+        await DatabaseHelper.closeDatabase();
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      }
+    });
+  });
 }

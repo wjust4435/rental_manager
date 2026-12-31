@@ -401,33 +401,57 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
       if (oldStatus != status) {
         final item = await (select(items)..where((i) => i.id.equals(unit.itemId))).getSingleOrNull();
         if (item != null && (item.itemType ?? 'goods').toLowerCase() != 'service') {
-          int dLost = 0;
-          int dRepair = 0;
-          if (oldStatus == 'lost') dLost--;
-          if (status == 'lost') dLost++;
-          if (oldStatus == 'repair') dRepair--;
-          if (status == 'repair') dRepair++;
-          if (dLost != 0 || dRepair != 0) {
-            final nextLost = ((item.lostQty ?? 0) + dLost).clamp(0, item.total);
-            final nextRep = ((item.underRepairQty ?? 0) + dRepair).clamp(0, item.total);
-            await (update(items)..where((i) => i.id.equals(unit.itemId))).write(
-              ItemsCompanion(
-                lostQty: Value(nextLost),
-                underRepairQty: Value(nextRep),
-              ),
-            );
+          int nextLost = item.lostQty ?? 0;
+          int nextRep = item.underRepairQty ?? 0;
+          if (oldStatus == 'lost') nextLost = (nextLost - 1).clamp(0, item.total);
+          if (oldStatus == 'repair') nextRep = (nextRep - 1).clamp(0, item.total);
+          final freeSlots = (item.total - (item.rented ?? 0) - nextLost - nextRep).clamp(0, item.total);
+          if (status == 'lost') {
+            if (freeSlots <= 0) {
+              throw Exception('Cannot mark unit as lost: all ${item.total} units are already rented, lost, or under repair.');
+            }
+            nextLost++;
           }
+          if (status == 'repair') {
+            if (freeSlots <= 0) {
+              throw Exception('Cannot mark unit as repair: all ${item.total} units are already rented, lost, or under repair.');
+            }
+            nextRep++;
+          }
+          await (update(items)..where((i) => i.id.equals(unit.itemId))).write(
+            ItemsCompanion(
+              lostQty: Value(nextLost),
+              underRepairQty: Value(nextRep),
+            ),
+          );
         }
       }
     });
   }
 
   Future<void> deleteAssetUnit(int unitId) async {
-    final unit = await (select(assetUnits)..where((u) => u.id.equals(unitId))).getSingleOrNull();
-    if (unit == null) return;
-    if (unit.status == 'rented') {
-      throw Exception('Cannot delete a serialized unit while it is currently rented out.');
-    }
-    await (delete(assetUnits)..where((u) => u.id.equals(unitId))).go();
+    await attachedDatabase.transaction(() async {
+      final unit = await (select(assetUnits)..where((u) => u.id.equals(unitId))).getSingleOrNull();
+      if (unit == null) return;
+      if (unit.status == 'rented') {
+        throw Exception('Cannot delete a serialized unit while it is currently rented out.');
+      }
+      if (unit.status == 'lost' || unit.status == 'repair') {
+        final item = await (select(items)..where((i) => i.id.equals(unit.itemId))).getSingleOrNull();
+        if (item != null && (item.itemType ?? 'goods').toLowerCase() != 'service') {
+          await (update(items)..where((i) => i.id.equals(unit.itemId))).write(
+            ItemsCompanion(
+              lostQty: unit.status == 'lost'
+                  ? Value(((item.lostQty ?? 0) - 1).clamp(0, item.total))
+                  : const Value.absent(),
+              underRepairQty: unit.status == 'repair'
+                  ? Value(((item.underRepairQty ?? 0) - 1).clamp(0, item.total))
+                  : const Value.absent(),
+            ),
+          );
+        }
+      }
+      await (delete(assetUnits)..where((u) => u.id.equals(unitId))).go();
+    });
   }
 }

@@ -1046,6 +1046,7 @@ class ExportService {
         final issuedNotes = await db.financeDao.getCreditDebitNotes(status: 'issued');
         final cndnScheduleRows = <List<Object?>>[];
         double cdnrBaseSum = 0.0, cdnrTaxSum = 0.0, cdnrTotSum = 0.0;
+        double b2csNettedCnBase = 0.0, b2csNettedCnTax = 0.0;
         for (final n in issuedNotes) {
           if ((n['affectsTax'] as int? ?? 1) != 1) continue;
           if (!_inRange(n['issueDate'], range)) continue;
@@ -1085,6 +1086,8 @@ class ExportService {
             }
           }
           if (isSmallB2cCn) {
+            b2csNettedCnBase += nBase;
+            b2csNettedCnTax += nTax;
             final posLabel = TaxReportFormatter.formatPlaceOfSupply(recState, countryCode: bizCountry);
             final b2cKey = '${posLabel.isEmpty ? 'Unspecified' : posLabel}|${nRate.toStringAsFixed(2)}';
             final prev = b2cSlabsMap[b2cKey];
@@ -1458,7 +1461,7 @@ class ExportService {
             heading: 'GSTR-9 Annual Summary (Consolidated — $periodLabel)',
             headers: const ['Table Ref', 'Description', 'Taxable Value', 'Tax Amount', 'Notes'],
             rows: [
-              ['Table 4A/4B', 'Outward Taxable Supplies (B2B + B2CL + B2CS)', _round2(b2bBaseSum + b2clBaseSum + b2cBaseSum), _round2(b2bTaxSum + b2clIgstSum + b2cTaxSum), 'Invoiced supplies only'],
+              ['Table 4A/4B', 'Outward Taxable Supplies (Gross, B2B + B2CL + B2CS)', _round2(b2bBaseSum + b2clBaseSum + b2cBaseSum + b2csNettedCnBase), _round2(b2bTaxSum + b2clIgstSum + b2cTaxSum + b2csNettedCnTax), 'Invoiced supplies (pre-CN)'],
               ['Table 4G', 'Inward Supplies liable to Reverse Charge (RCM)', _round2(rcmInwardBase), _round2(rcmInwardTax), 'Buyer self-assessed tax'],
               ['Table 4I', 'Less: Outward Credit Notes (CDNR / CDNUR)', -formatted.outputCnBase, -formatted.outputCnTax, 'By issueDate in period'],
               ['Table 4N', 'Net Outward Tax Liability (Accrual Basis)', formatted.netOutputBase, formatted.netOutputTax, 'Reconciled with GSTR-3B'],
@@ -1666,23 +1669,23 @@ class ExportService {
         for (final r in rows) {
           final t = (r['type'] as String? ?? 'Expense').trim();
           final amt = _round2((r['amount'] as num?)?.toDouble() ?? 0.0);
+          final bool isReimb = t == 'Expense' && (r['isReimbursement'] as int? ?? 0) == 1;
           if (t == 'Revenue') {
             totalRev += amt;
           } else if (t == 'Transfer') {
             totalTrf += amt;
           } else {
-            final isReimb = (r['isReimbursement'] as int? ?? 0) == 1;
             totalExp += isReimb ? -amt : amt;
           }
           dataRows.add([
             _fmtDate(r['date']),
             (r['voucherNo'] as String? ?? '').trim(),
-            t,
+            isReimb ? 'Expense (Reimb.)' : t,
             (r['category'] as String? ?? '').trim(),
             (r['subcategory'] as String? ?? '').trim(),
             (r['vendor'] as String? ?? '').trim(),
             (r['paymentMethod'] as String? ?? '').trim(),
-            amt,
+            isReimb ? -amt : amt,
             (r['notes'] as String? ?? '').trim(),
           ]);
         }

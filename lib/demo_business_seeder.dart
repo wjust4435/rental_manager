@@ -235,9 +235,9 @@ class DemoBusinessSeeder {
         'bankCode': 'DEMO0000001',
         'bankExtra': 'Sample Main Branch, Demo City',
         'paymentLink': 'https://example.com/demo-pay',
-        'openingCashBalance': 25000.0,
-        'openingBankBalance': 150000.0,
-        'openingBalanceDate': '$currFy-04-01',
+        'openingCashBalance': 0.0,
+        'openingBankBalance': 0.0,
+        'openingBalanceDate': '',
         'enableRcm': 1,
         'b2clThreshold': 100000.0,
       });
@@ -256,8 +256,8 @@ class DemoBusinessSeeder {
         (11, 'S0003', 'Crest Sample Equipment', '5550100011', '', 'support@crest-demo.example.com', 'Block 11, Sample Heavy Park, Region MH', 'Concrete mixers & heavy equipment', dateOnlyAt(-190), 0, 'Supplier', '27DEMO0011A1Z1', 45, 'Demo National Bank', 'CREST SAMPLE EQUIPMENT', '330044005511', 'DNBL0003311', 'Heavy Park Branch', 'crest.equip@example', 'Crest Sample Equipment', ''),
         (12, 'S0004', 'Dusk Sample Trading (Test)', '5550100012', '', '', 'Shed 12, Sample Freight Road, Demo City', 'Blacklisted for defective stock delivery', dateOnlyAt(-140), 1, 'Supplier', '', null, '', '', '', '', '', '', '', ''),
         (13, 'S0005', 'Summit Demo Hardware', '5550100013', '', 'orders@summit-demo.example.com', 'Lane 13, Sample Trade Market, Demo City', 'New supplier (0 POs yet)', dateOnlyAt(-7), 0, 'Supplier', '07DEMO0013A1Z3', 30, '', '', '', '', '', '', '', ''),
-        (14, 'C0009', 'City Care Charitable Hospital', '5550100014', '', 'admin@citycare-demo.example.com', 'Wing C, Civic Road, Demo City', 'Tax-exempt charitable healthcare client', dateOnlyAt(-200), 0, 'Customer', '', 30, '', '', '', '', '', '', '', ''),
-        (15, 'S0006', 'Rural Artisan Cooperative', '5550100015', '', 'supply@artisan-demo.example.com', 'Cluster 6, Craft Park, Demo City', 'Tax-exempt cooperative supplier', dateOnlyAt(-180), 0, 'Supplier', '', 30, '', '', '', '', '', '', '', ''),
+        (14, 'C0009', 'Demo Care Charitable Trust', '5550100014', '', 'admin@democare.example.com', 'Wing C, Civic Road, Demo City', 'Tax-exempt charitable trust client (fictional)', dateOnlyAt(-200), 0, 'Customer', '', 30, '', '', '', '', '', '', '', ''),
+        (15, 'S0006', 'Sample Artisan Demo Co-op', '5550100015', '', 'supply@artisan-demo.example.com', 'Cluster 6, Craft Park, Demo City', 'Tax-exempt cooperative supplier (fictional)', dateOnlyAt(-180), 0, 'Supplier', '', 30, '', '', '', '', '', '', '', ''),
       ];
       for (final p in parties) {
         final demoState = p.$1 == 5 ? '06' : (p.$1 == 4 || p.$1 == 6 || p.$1 == 14 || p.$1 == 15 ? '07' : '');
@@ -291,20 +291,80 @@ class DemoBusinessSeeder {
         });
       }
 
-      // v60 Opt-in Multi-Account Cash/Bank Sub-Accounts
+      // v63 Unified Cash / Bank / UPI Accounts (strictly fictional demo entities,
+      // per-account openingBalanceDate, and exclusive max-1 Bank + max-1 UPI PDF toggles).
       final cashAccounts = [
-        (1, 'HDFC Current A/C', 'bank', 120000.0, 'Primary operating business bank account'),
-        (2, 'UPI Merchant Wallet', 'bank', 30000.0, 'QR & instant UPI collections'),
-        (3, 'Yard Cash', 'cash', 15000.0, 'Yard cash box for fuel & repairs'),
+        {
+          'id': 1,
+          'name': 'Demo Current Bank',
+          'baseType': 'bank',
+          'accountSubtype': 'bank',
+          'openingBalance': 120000.0,
+          'openingBalanceDate': '$prevFy-04-01',
+          'bankName': 'Sample Demo Bank',
+          'bankAccountName': 'DEMO BUSINESS RENTALS',
+          'bankAccountNo': '000000000001',
+          'bankCode': 'DEMO0000001',
+          'bankExtra': 'Sample Main Branch, Demo City',
+          'showOnPdf': 1,
+          'notes': 'Primary fictional operating bank account (shown on PDFs)',
+        },
+        {
+          'id': 2,
+          'name': 'Demo Reserve Bank',
+          'baseType': 'bank',
+          'accountSubtype': 'bank',
+          'openingBalance': 30000.0,
+          'openingBalanceDate': '$prevFy-04-01',
+          'bankName': 'Demo Reserve Bank',
+          'bankAccountName': 'DEMO BUSINESS RESERVE',
+          'bankAccountNo': '000000000002',
+          'bankCode': 'DRBL0000002',
+          'bankExtra': 'Sample Park Branch, Demo City',
+          'showOnPdf': 0,
+          'notes': 'Secondary fictional bank account (toggle Show on PDFs to swap)',
+        },
+        {
+          'id': 3,
+          'name': 'Demo Pay QR',
+          'baseType': 'bank',
+          'accountSubtype': 'upi',
+          'openingBalance': 25000.0,
+          'openingBalanceDate': '$prevFy-04-01',
+          'upiId': 'demo@example',
+          'upiName': displayName,
+          'paymentLink': 'https://example.com/demo-pay',
+          'showOnPdf': 1,
+          'notes': 'Primary fictional UPI / QR account (shown on PDFs)',
+        },
+        {
+          'id': 4,
+          'name': 'Demo Secondary Wallet',
+          'baseType': 'bank',
+          'accountSubtype': 'upi',
+          'openingBalance': 5000.0,
+          'openingBalanceDate': dateOnlyAt(-15),
+          'upiId': 'demo.wallet2@example',
+          'upiName': 'DEMO BUSINESS ALT',
+          'paymentLink': 'https://example.com/demo-pay-alt',
+          'showOnPdf': 0,
+          'notes': 'Secondary fictional wallet with its own opening date',
+        },
+        {
+          'id': 5,
+          'name': 'Main Cash Box',
+          'baseType': 'cash',
+          'accountSubtype': 'cash',
+          'openingBalance': 40000.0,
+          'openingBalanceDate': '$prevFy-04-01',
+          'showOnPdf': 0,
+          'notes': 'Fictional yard cash drawer for fuel & minor repairs',
+        },
       ];
       for (final a in cashAccounts) {
         await txn.insertRow('cash_accounts', {
-          'id': a.$1,
-          'name': a.$2,
-          'baseType': a.$3,
-          'openingBalance': a.$4,
           'isActive': 1,
-          'notes': a.$5,
+          ...a,
         });
       }
 
@@ -956,9 +1016,9 @@ class DemoBusinessSeeder {
       await addRental(itemId: 8, orderId: nextOrderId, customerId: 7, contractor: 'Eta Demo Projects', phone: '5550100007', address: 'Harbor Power Substation', qty: 1, checkoutDate: isoAt(-5), rentalRate: 2200.0, expectedReturnDate: isoAt(12), notes: 'RCM applicable • Serial DG-$currFy-001', taxRate: 18.0, taxType: 'gst', taxMode: 'exclusive', taxCode: '8502', billingUnit: 'day');
       nextOrderId++;
 
-      // 29. Delivered Tax-Exempt Direct Sale (City Care Charitable Hospital, Cert EX-IND-currFy-01)
-      await addOrder(orderId: nextOrderId, customerId: 14, customerName: 'City Care Charitable Hospital', createdDate: isoAt(-9), proformaNumber: 'ORD-$currFy-28', invoiceNumber: 'INV-$currFy-$nextInvSeq', paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-9), 30), taxType: 'none', taxRate: 0.0, orderType: 'sale');
-      await addRental(itemId: 6, orderId: nextOrderId, customerId: 14, contractor: 'City Care Charitable Hospital', phone: '5550100014', address: 'Wing C, Civic Road, Demo City', advanceDeposit: 3200.0, qty: 10, checkoutDate: isoAt(-9), rentalRate: 320.0, returned: 1, returnDate: isoAt(-9), isSettled: 1, paymentMethod: 'Bank', notes: 'Tax-exempt sale • Cert EX-IND-$currFy-01', invoiceNumber: 'INV-$currFy-$nextInvSeq', taxRate: 0.0, taxType: 'none', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day', orderType: 'sale', costBasis: 250.0);
+      // 29. Delivered Tax-Exempt Direct Sale (Demo Care Charitable Trust, Cert EX-IND-currFy-01)
+      await addOrder(orderId: nextOrderId, customerId: 14, customerName: 'Demo Care Charitable Trust', createdDate: isoAt(-9), proformaNumber: 'ORD-$currFy-28', invoiceNumber: 'INV-$currFy-$nextInvSeq', paymentTermDays: 30, dueDate: dueIsoFromBase(isoAt(-9), 30), taxType: 'none', taxRate: 0.0, orderType: 'sale');
+      await addRental(itemId: 6, orderId: nextOrderId, customerId: 14, contractor: 'Demo Care Charitable Trust', phone: '5550100014', address: 'Wing C, Civic Road, Demo City', advanceDeposit: 3200.0, qty: 10, checkoutDate: isoAt(-9), rentalRate: 320.0, returned: 1, returnDate: isoAt(-9), isSettled: 1, paymentMethod: 'Bank', notes: 'Tax-exempt sale • Cert EX-IND-$currFy-01', invoiceNumber: 'INV-$currFy-$nextInvSeq', taxRate: 0.0, taxType: 'none', taxMode: 'exclusive', taxCode: '6306', billingUnit: 'day', orderType: 'sale', costBasis: 250.0);
       await addPayLog(orderId: nextOrderId, amount: 3200.0, method: 'Bank', paidAt: isoAt(-8), referenceNo: 'EXEMPT-NEFT-01');
       nextInvSeq++;
       nextOrderId++;
@@ -1117,7 +1177,7 @@ class DemoBusinessSeeder {
       await addPOItem(poId: nextPoId, itemId: 8, qty: 1, receivedQty: 0, unitCost: 1500.0, lineTotal: 0.0, taxRate: 18.0, taxAmount: 0.0, taxCode: '8502');
       nextPoId++;
 
-      // PO 21: Tax-Exempt Supplier Purchase (Rural Artisan Cooperative, Cert EX-SUP-currFy-02) with immutable settlementDiscount
+      // PO 21: Tax-Exempt Supplier Purchase (Sample Artisan Demo Co-op, Cert EX-SUP-currFy-02) with immutable settlementDiscount
       await addPO(id: nextPoId, supplierId: 15, poNumber: 'PO-$currFy-$nextPoId', billNumber: 'RAC-EX-101', vendorOrderRef: 'SO-RAC-101', orderDate: isoAt(-13), receivedDate: isoAt(-12), paymentTermDays: 15, dueDate: dueIsoFromBase(isoAt(-12), 15), isReceived: 1, subtotal: 2500.0, taxAmount: 0.0, grandTotal: 2500.0, amountPaid: 2400.0, notes: 'Tax-exempt purchase • Settled w/ ₹100 early-pay discount (po.grandTotal immutable)', taxType: 'none');
       await addPOItem(poId: nextPoId, itemId: 6, qty: 10, receivedQty: 10, unitCost: 250.0, lineTotal: 2500.0, taxRate: 0.0, taxAmount: 0.0, taxCode: '6306');
       await addSPayLog(poId: nextPoId, amount: 2400.0, method: 'Bank', paidAt: isoAt(-11), discount: 100.0, referenceNo: 'RAC-DISC-100', notes: 'Early-pay ₹100 discount applied');
@@ -1197,8 +1257,10 @@ class DemoBusinessSeeder {
         (14, thisMonthIso(2), 'Other Expense', '', 350.0, 'Cash', 'Local Tea & Snacks', 'Crew refreshments (no sub-category)', 'Expense', 'cash', '', 0),
         // Expense Reimbursement (reduces operating expense, never inflates revenue)
         (15, thisMonthIso(0), 'Fuel & Transport', 'Toll & Parking', 320.0, 'UPI', 'Alpha Demo Builders', 'Toll refund from customer site delivery', 'Expense', 'bank', '', 1),
-        // Cash -> Bank Transfer (excluded from P&L)
-        (16, thisMonthIso(1), 'Cash → Bank', '', 5000.0, 'Transfer', '', 'Daily cash counter deposit to bank', 'Transfer', 'cash', 'bank', 0),
+        // Cash -> Bank, Bank -> Bank, and UPI -> UPI Transfers (excluded from P&L)
+        (16, thisMonthIso(1), 'Main Cash Box → Demo Current Bank', '', 5000.0, 'Transfer', '', 'Daily cash counter deposit to bank', 'Transfer', 'cash', 'bank', 0),
+        (nextFyExpId, thisMonthIso(0), 'Demo Current Bank → Demo Reserve Bank', '', 2500.0, 'Transfer', '', 'Reserve fund transfer between bank accounts', 'Transfer', 'bank', 'bank', 0),
+        (nextFyExpId + 1, thisMonthIso(0), 'Demo Pay QR → Demo Secondary Wallet', '', 1000.0, 'Transfer', '', 'Float transfer to secondary demo wallet', 'Transfer', 'bank', 'bank', 0),
         ...pendingFyExpenses,
       ];
       final sortedExpenses = List.of(expenses)
@@ -1214,10 +1276,23 @@ class DemoBusinessSeeder {
                 ? nextVoucherId(trfSeq, 'TRF', e.$2)
                 : nextVoucherId(expSeq, 'EXP', e.$2));
         final lm = e.$6.toLowerCase();
-        final cashAcctId = eType == 'Transfer'
-            ? 3
-            : (lm.contains('cash') ? 3 : (lm.contains('upi') ? 2 : 1));
-        final toCashAcctId = eType == 'Transfer' ? 1 : null;
+        int cashAcctId;
+        int? toCashAcctId;
+        if (eType == 'Transfer') {
+          if (e.$1 == 16) {
+            cashAcctId = 5;
+            toCashAcctId = 1;
+          } else if (e.$1 == nextFyExpId) {
+            cashAcctId = 1;
+            toCashAcctId = 2;
+          } else {
+            cashAcctId = 3;
+            toCashAcctId = 4;
+          }
+        } else {
+          cashAcctId = lm.contains('cash') ? 5 : (lm.contains('upi') ? 3 : 1);
+          toCashAcctId = null;
+        }
         await txn.insertRow('expenses', {
           'id': e.$1,
           'date': e.$2,
@@ -1448,11 +1523,11 @@ class DemoBusinessSeeder {
       }
 
       // Flush buffered payment/refund logs in chronological order so voucher IDs increase with date.
-      // v60: assign realistic cashAccountId (1=HDFC Current, 2=UPI Wallet, 3=Yard Cash).
+      // v63: assign fictional cashAccountId (1=Demo Current Bank, 3=Demo Pay QR, 5=Main Cash Box).
       int accountForMethod(String m) {
         final lm = m.toLowerCase();
-        if (lm.contains('cash')) return 3;
-        if (lm.contains('upi')) return 2;
+        if (lm.contains('cash')) return 5;
+        if (lm.contains('upi')) return 3;
         return 1;
       }
 
@@ -1494,15 +1569,17 @@ class DemoBusinessSeeder {
         await txn.insertRow('vendor_payment_logs', row);
       }
 
-      // v60 Silent Audit Trail sample entries
+      // v63 Silent Audit Trail sample entries (strictly fictional demo entities)
       final auditEntries = [
-        ('account', 1, 'create', 'Created bank account "HDFC Current A/C"', isoAt(-20)),
-        ('account', 2, 'create', 'Created bank account "UPI Merchant Wallet"', isoAt(-20)),
-        ('account', 3, 'create', 'Created cash account "Yard Cash"', isoAt(-20)),
+        ('account', 1, 'create', 'Created bank account "Demo Current Bank" (PDF default)', isoAt(-20)),
+        ('account', 2, 'create', 'Created bank account "Demo Reserve Bank"', isoAt(-20)),
+        ('account', 3, 'create', 'Created upi account "Demo Pay QR" (PDF default)', isoAt(-20)),
+        ('account', 4, 'create', 'Created upi account "Demo Secondary Wallet"', isoAt(-15)),
+        ('account', 5, 'create', 'Created cash account "Main Cash Box"', isoAt(-20)),
         ('item', 7, 'update', 'Enabled serial tracking & marked 1 unit under repair', isoAt(-4)),
         ('item', 8, 'update', 'Enabled serial tracking & logged AVR repair (1 unit out of service)', isoAt(-2)),
         ('order', 28, 'create', 'Created Reverse Charge (RCM) rental for Eta Demo Projects', isoAt(-5)),
-        ('purchase_order', 21, 'receive', 'Received tax-exempt PO from Rural Artisan Cooperative', isoAt(-12)),
+        ('purchase_order', 21, 'receive', 'Received tax-exempt PO from Sample Artisan Demo Co-op', isoAt(-12)),
       ];
       for (final ae in auditEntries) {
         await txn.insertRow('audit_logs', {
