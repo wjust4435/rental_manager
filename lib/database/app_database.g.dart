@@ -14053,6 +14053,14 @@ class $CashAccountsTable extends CashAccounts
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant('bank'));
+  static const VerificationMeta _accountSubtypeMeta =
+      const VerificationMeta('accountSubtype');
+  @override
+  late final GeneratedColumn<String> accountSubtype = GeneratedColumn<String>(
+      'accountSubtype', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('bank'));
   static const VerificationMeta _openingBalanceMeta =
       const VerificationMeta('openingBalance');
   @override
@@ -14061,6 +14069,85 @@ class $CashAccountsTable extends CashAccounts
       type: DriftSqlType.double,
       requiredDuringInsert: false,
       defaultValue: const Constant(0.0));
+  static const VerificationMeta _openingBalanceDateMeta =
+      const VerificationMeta('openingBalanceDate');
+  @override
+  late final GeneratedColumn<String> openingBalanceDate =
+      GeneratedColumn<String>('openingBalanceDate', aliasedName, true,
+          type: DriftSqlType.string,
+          requiredDuringInsert: false,
+          defaultValue: const Constant(''));
+  static const VerificationMeta _bankNameMeta =
+      const VerificationMeta('bankName');
+  @override
+  late final GeneratedColumn<String> bankName = GeneratedColumn<String>(
+      'bankName', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _bankAccountNameMeta =
+      const VerificationMeta('bankAccountName');
+  @override
+  late final GeneratedColumn<String> bankAccountName = GeneratedColumn<String>(
+      'bankAccountName', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _bankAccountNoMeta =
+      const VerificationMeta('bankAccountNo');
+  @override
+  late final GeneratedColumn<String> bankAccountNo = GeneratedColumn<String>(
+      'bankAccountNo', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _bankCodeMeta =
+      const VerificationMeta('bankCode');
+  @override
+  late final GeneratedColumn<String> bankCode = GeneratedColumn<String>(
+      'bankCode', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _bankExtraMeta =
+      const VerificationMeta('bankExtra');
+  @override
+  late final GeneratedColumn<String> bankExtra = GeneratedColumn<String>(
+      'bankExtra', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _upiIdMeta = const VerificationMeta('upiId');
+  @override
+  late final GeneratedColumn<String> upiId = GeneratedColumn<String>(
+      'upiId', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _upiNameMeta =
+      const VerificationMeta('upiName');
+  @override
+  late final GeneratedColumn<String> upiName = GeneratedColumn<String>(
+      'upiName', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _paymentLinkMeta =
+      const VerificationMeta('paymentLink');
+  @override
+  late final GeneratedColumn<String> paymentLink = GeneratedColumn<String>(
+      'paymentLink', aliasedName, true,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _showOnPdfMeta =
+      const VerificationMeta('showOnPdf');
+  @override
+  late final GeneratedColumn<int> showOnPdf = GeneratedColumn<int>(
+      'showOnPdf', aliasedName, true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
   static const VerificationMeta _isActiveMeta =
       const VerificationMeta('isActive');
   @override
@@ -14077,8 +14164,25 @@ class $CashAccountsTable extends CashAccounts
       requiredDuringInsert: false,
       defaultValue: const Constant(''));
   @override
-  List<GeneratedColumn> get $columns =>
-      [id, name, baseType, openingBalance, isActive, notes];
+  List<GeneratedColumn> get $columns => [
+        id,
+        name,
+        baseType,
+        accountSubtype,
+        openingBalance,
+        openingBalanceDate,
+        bankName,
+        bankAccountName,
+        bankAccountNo,
+        bankCode,
+        bankExtra,
+        upiId,
+        upiName,
+        paymentLink,
+        showOnPdf,
+        isActive,
+        notes
+      ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -14102,11 +14206,65 @@ class $CashAccountsTable extends CashAccounts
       context.handle(_baseTypeMeta,
           baseType.isAcceptableOrUnknown(data['baseType']!, _baseTypeMeta));
     }
+    if (data.containsKey('accountSubtype')) {
+      context.handle(
+          _accountSubtypeMeta,
+          accountSubtype.isAcceptableOrUnknown(
+              data['accountSubtype']!, _accountSubtypeMeta));
+    }
     if (data.containsKey('openingBalance')) {
       context.handle(
           _openingBalanceMeta,
           openingBalance.isAcceptableOrUnknown(
               data['openingBalance']!, _openingBalanceMeta));
+    }
+    if (data.containsKey('openingBalanceDate')) {
+      context.handle(
+          _openingBalanceDateMeta,
+          openingBalanceDate.isAcceptableOrUnknown(
+              data['openingBalanceDate']!, _openingBalanceDateMeta));
+    }
+    if (data.containsKey('bankName')) {
+      context.handle(_bankNameMeta,
+          bankName.isAcceptableOrUnknown(data['bankName']!, _bankNameMeta));
+    }
+    if (data.containsKey('bankAccountName')) {
+      context.handle(
+          _bankAccountNameMeta,
+          bankAccountName.isAcceptableOrUnknown(
+              data['bankAccountName']!, _bankAccountNameMeta));
+    }
+    if (data.containsKey('bankAccountNo')) {
+      context.handle(
+          _bankAccountNoMeta,
+          bankAccountNo.isAcceptableOrUnknown(
+              data['bankAccountNo']!, _bankAccountNoMeta));
+    }
+    if (data.containsKey('bankCode')) {
+      context.handle(_bankCodeMeta,
+          bankCode.isAcceptableOrUnknown(data['bankCode']!, _bankCodeMeta));
+    }
+    if (data.containsKey('bankExtra')) {
+      context.handle(_bankExtraMeta,
+          bankExtra.isAcceptableOrUnknown(data['bankExtra']!, _bankExtraMeta));
+    }
+    if (data.containsKey('upiId')) {
+      context.handle(
+          _upiIdMeta, upiId.isAcceptableOrUnknown(data['upiId']!, _upiIdMeta));
+    }
+    if (data.containsKey('upiName')) {
+      context.handle(_upiNameMeta,
+          upiName.isAcceptableOrUnknown(data['upiName']!, _upiNameMeta));
+    }
+    if (data.containsKey('paymentLink')) {
+      context.handle(
+          _paymentLinkMeta,
+          paymentLink.isAcceptableOrUnknown(
+              data['paymentLink']!, _paymentLinkMeta));
+    }
+    if (data.containsKey('showOnPdf')) {
+      context.handle(_showOnPdfMeta,
+          showOnPdf.isAcceptableOrUnknown(data['showOnPdf']!, _showOnPdfMeta));
     }
     if (data.containsKey('isActive')) {
       context.handle(_isActiveMeta,
@@ -14131,8 +14289,30 @@ class $CashAccountsTable extends CashAccounts
           .read(DriftSqlType.string, data['${effectivePrefix}name'])!,
       baseType: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}baseType'])!,
+      accountSubtype: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}accountSubtype']),
       openingBalance: attachedDatabase.typeMapping
           .read(DriftSqlType.double, data['${effectivePrefix}openingBalance']),
+      openingBalanceDate: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}openingBalanceDate']),
+      bankName: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}bankName']),
+      bankAccountName: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}bankAccountName']),
+      bankAccountNo: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}bankAccountNo']),
+      bankCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}bankCode']),
+      bankExtra: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}bankExtra']),
+      upiId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}upiId']),
+      upiName: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}upiName']),
+      paymentLink: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}paymentLink']),
+      showOnPdf: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}showOnPdf']),
       isActive: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}isActive']),
       notes: attachedDatabase.typeMapping
@@ -14150,14 +14330,36 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
   final int id;
   final String name;
   final String baseType;
+  final String? accountSubtype;
   final double? openingBalance;
+  final String? openingBalanceDate;
+  final String? bankName;
+  final String? bankAccountName;
+  final String? bankAccountNo;
+  final String? bankCode;
+  final String? bankExtra;
+  final String? upiId;
+  final String? upiName;
+  final String? paymentLink;
+  final int? showOnPdf;
   final int? isActive;
   final String? notes;
   const CashAccount(
       {required this.id,
       required this.name,
       required this.baseType,
+      this.accountSubtype,
       this.openingBalance,
+      this.openingBalanceDate,
+      this.bankName,
+      this.bankAccountName,
+      this.bankAccountNo,
+      this.bankCode,
+      this.bankExtra,
+      this.upiId,
+      this.upiName,
+      this.paymentLink,
+      this.showOnPdf,
       this.isActive,
       this.notes});
   @override
@@ -14166,8 +14368,41 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
     map['id'] = Variable<int>(id);
     map['name'] = Variable<String>(name);
     map['baseType'] = Variable<String>(baseType);
+    if (!nullToAbsent || accountSubtype != null) {
+      map['accountSubtype'] = Variable<String>(accountSubtype);
+    }
     if (!nullToAbsent || openingBalance != null) {
       map['openingBalance'] = Variable<double>(openingBalance);
+    }
+    if (!nullToAbsent || openingBalanceDate != null) {
+      map['openingBalanceDate'] = Variable<String>(openingBalanceDate);
+    }
+    if (!nullToAbsent || bankName != null) {
+      map['bankName'] = Variable<String>(bankName);
+    }
+    if (!nullToAbsent || bankAccountName != null) {
+      map['bankAccountName'] = Variable<String>(bankAccountName);
+    }
+    if (!nullToAbsent || bankAccountNo != null) {
+      map['bankAccountNo'] = Variable<String>(bankAccountNo);
+    }
+    if (!nullToAbsent || bankCode != null) {
+      map['bankCode'] = Variable<String>(bankCode);
+    }
+    if (!nullToAbsent || bankExtra != null) {
+      map['bankExtra'] = Variable<String>(bankExtra);
+    }
+    if (!nullToAbsent || upiId != null) {
+      map['upiId'] = Variable<String>(upiId);
+    }
+    if (!nullToAbsent || upiName != null) {
+      map['upiName'] = Variable<String>(upiName);
+    }
+    if (!nullToAbsent || paymentLink != null) {
+      map['paymentLink'] = Variable<String>(paymentLink);
+    }
+    if (!nullToAbsent || showOnPdf != null) {
+      map['showOnPdf'] = Variable<int>(showOnPdf);
     }
     if (!nullToAbsent || isActive != null) {
       map['isActive'] = Variable<int>(isActive);
@@ -14183,9 +14418,41 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
       id: Value(id),
       name: Value(name),
       baseType: Value(baseType),
+      accountSubtype: accountSubtype == null && nullToAbsent
+          ? const Value.absent()
+          : Value(accountSubtype),
       openingBalance: openingBalance == null && nullToAbsent
           ? const Value.absent()
           : Value(openingBalance),
+      openingBalanceDate: openingBalanceDate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(openingBalanceDate),
+      bankName: bankName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bankName),
+      bankAccountName: bankAccountName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bankAccountName),
+      bankAccountNo: bankAccountNo == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bankAccountNo),
+      bankCode: bankCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bankCode),
+      bankExtra: bankExtra == null && nullToAbsent
+          ? const Value.absent()
+          : Value(bankExtra),
+      upiId:
+          upiId == null && nullToAbsent ? const Value.absent() : Value(upiId),
+      upiName: upiName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(upiName),
+      paymentLink: paymentLink == null && nullToAbsent
+          ? const Value.absent()
+          : Value(paymentLink),
+      showOnPdf: showOnPdf == null && nullToAbsent
+          ? const Value.absent()
+          : Value(showOnPdf),
       isActive: isActive == null && nullToAbsent
           ? const Value.absent()
           : Value(isActive),
@@ -14201,7 +14468,19 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
       id: serializer.fromJson<int>(json['id']),
       name: serializer.fromJson<String>(json['name']),
       baseType: serializer.fromJson<String>(json['baseType']),
+      accountSubtype: serializer.fromJson<String?>(json['accountSubtype']),
       openingBalance: serializer.fromJson<double?>(json['openingBalance']),
+      openingBalanceDate:
+          serializer.fromJson<String?>(json['openingBalanceDate']),
+      bankName: serializer.fromJson<String?>(json['bankName']),
+      bankAccountName: serializer.fromJson<String?>(json['bankAccountName']),
+      bankAccountNo: serializer.fromJson<String?>(json['bankAccountNo']),
+      bankCode: serializer.fromJson<String?>(json['bankCode']),
+      bankExtra: serializer.fromJson<String?>(json['bankExtra']),
+      upiId: serializer.fromJson<String?>(json['upiId']),
+      upiName: serializer.fromJson<String?>(json['upiName']),
+      paymentLink: serializer.fromJson<String?>(json['paymentLink']),
+      showOnPdf: serializer.fromJson<int?>(json['showOnPdf']),
       isActive: serializer.fromJson<int?>(json['isActive']),
       notes: serializer.fromJson<String?>(json['notes']),
     );
@@ -14213,7 +14492,18 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
       'id': serializer.toJson<int>(id),
       'name': serializer.toJson<String>(name),
       'baseType': serializer.toJson<String>(baseType),
+      'accountSubtype': serializer.toJson<String?>(accountSubtype),
       'openingBalance': serializer.toJson<double?>(openingBalance),
+      'openingBalanceDate': serializer.toJson<String?>(openingBalanceDate),
+      'bankName': serializer.toJson<String?>(bankName),
+      'bankAccountName': serializer.toJson<String?>(bankAccountName),
+      'bankAccountNo': serializer.toJson<String?>(bankAccountNo),
+      'bankCode': serializer.toJson<String?>(bankCode),
+      'bankExtra': serializer.toJson<String?>(bankExtra),
+      'upiId': serializer.toJson<String?>(upiId),
+      'upiName': serializer.toJson<String?>(upiName),
+      'paymentLink': serializer.toJson<String?>(paymentLink),
+      'showOnPdf': serializer.toJson<int?>(showOnPdf),
       'isActive': serializer.toJson<int?>(isActive),
       'notes': serializer.toJson<String?>(notes),
     };
@@ -14223,15 +14513,43 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
           {int? id,
           String? name,
           String? baseType,
+          Value<String?> accountSubtype = const Value.absent(),
           Value<double?> openingBalance = const Value.absent(),
+          Value<String?> openingBalanceDate = const Value.absent(),
+          Value<String?> bankName = const Value.absent(),
+          Value<String?> bankAccountName = const Value.absent(),
+          Value<String?> bankAccountNo = const Value.absent(),
+          Value<String?> bankCode = const Value.absent(),
+          Value<String?> bankExtra = const Value.absent(),
+          Value<String?> upiId = const Value.absent(),
+          Value<String?> upiName = const Value.absent(),
+          Value<String?> paymentLink = const Value.absent(),
+          Value<int?> showOnPdf = const Value.absent(),
           Value<int?> isActive = const Value.absent(),
           Value<String?> notes = const Value.absent()}) =>
       CashAccount(
         id: id ?? this.id,
         name: name ?? this.name,
         baseType: baseType ?? this.baseType,
+        accountSubtype:
+            accountSubtype.present ? accountSubtype.value : this.accountSubtype,
         openingBalance:
             openingBalance.present ? openingBalance.value : this.openingBalance,
+        openingBalanceDate: openingBalanceDate.present
+            ? openingBalanceDate.value
+            : this.openingBalanceDate,
+        bankName: bankName.present ? bankName.value : this.bankName,
+        bankAccountName: bankAccountName.present
+            ? bankAccountName.value
+            : this.bankAccountName,
+        bankAccountNo:
+            bankAccountNo.present ? bankAccountNo.value : this.bankAccountNo,
+        bankCode: bankCode.present ? bankCode.value : this.bankCode,
+        bankExtra: bankExtra.present ? bankExtra.value : this.bankExtra,
+        upiId: upiId.present ? upiId.value : this.upiId,
+        upiName: upiName.present ? upiName.value : this.upiName,
+        paymentLink: paymentLink.present ? paymentLink.value : this.paymentLink,
+        showOnPdf: showOnPdf.present ? showOnPdf.value : this.showOnPdf,
         isActive: isActive.present ? isActive.value : this.isActive,
         notes: notes.present ? notes.value : this.notes,
       );
@@ -14240,9 +14558,29 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
       id: data.id.present ? data.id.value : this.id,
       name: data.name.present ? data.name.value : this.name,
       baseType: data.baseType.present ? data.baseType.value : this.baseType,
+      accountSubtype: data.accountSubtype.present
+          ? data.accountSubtype.value
+          : this.accountSubtype,
       openingBalance: data.openingBalance.present
           ? data.openingBalance.value
           : this.openingBalance,
+      openingBalanceDate: data.openingBalanceDate.present
+          ? data.openingBalanceDate.value
+          : this.openingBalanceDate,
+      bankName: data.bankName.present ? data.bankName.value : this.bankName,
+      bankAccountName: data.bankAccountName.present
+          ? data.bankAccountName.value
+          : this.bankAccountName,
+      bankAccountNo: data.bankAccountNo.present
+          ? data.bankAccountNo.value
+          : this.bankAccountNo,
+      bankCode: data.bankCode.present ? data.bankCode.value : this.bankCode,
+      bankExtra: data.bankExtra.present ? data.bankExtra.value : this.bankExtra,
+      upiId: data.upiId.present ? data.upiId.value : this.upiId,
+      upiName: data.upiName.present ? data.upiName.value : this.upiName,
+      paymentLink:
+          data.paymentLink.present ? data.paymentLink.value : this.paymentLink,
+      showOnPdf: data.showOnPdf.present ? data.showOnPdf.value : this.showOnPdf,
       isActive: data.isActive.present ? data.isActive.value : this.isActive,
       notes: data.notes.present ? data.notes.value : this.notes,
     );
@@ -14254,7 +14592,18 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('baseType: $baseType, ')
+          ..write('accountSubtype: $accountSubtype, ')
           ..write('openingBalance: $openingBalance, ')
+          ..write('openingBalanceDate: $openingBalanceDate, ')
+          ..write('bankName: $bankName, ')
+          ..write('bankAccountName: $bankAccountName, ')
+          ..write('bankAccountNo: $bankAccountNo, ')
+          ..write('bankCode: $bankCode, ')
+          ..write('bankExtra: $bankExtra, ')
+          ..write('upiId: $upiId, ')
+          ..write('upiName: $upiName, ')
+          ..write('paymentLink: $paymentLink, ')
+          ..write('showOnPdf: $showOnPdf, ')
           ..write('isActive: $isActive, ')
           ..write('notes: $notes')
           ..write(')'))
@@ -14262,8 +14611,24 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, name, baseType, openingBalance, isActive, notes);
+  int get hashCode => Object.hash(
+      id,
+      name,
+      baseType,
+      accountSubtype,
+      openingBalance,
+      openingBalanceDate,
+      bankName,
+      bankAccountName,
+      bankAccountNo,
+      bankCode,
+      bankExtra,
+      upiId,
+      upiName,
+      paymentLink,
+      showOnPdf,
+      isActive,
+      notes);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -14271,7 +14636,18 @@ class CashAccount extends DataClass implements Insertable<CashAccount> {
           other.id == this.id &&
           other.name == this.name &&
           other.baseType == this.baseType &&
+          other.accountSubtype == this.accountSubtype &&
           other.openingBalance == this.openingBalance &&
+          other.openingBalanceDate == this.openingBalanceDate &&
+          other.bankName == this.bankName &&
+          other.bankAccountName == this.bankAccountName &&
+          other.bankAccountNo == this.bankAccountNo &&
+          other.bankCode == this.bankCode &&
+          other.bankExtra == this.bankExtra &&
+          other.upiId == this.upiId &&
+          other.upiName == this.upiName &&
+          other.paymentLink == this.paymentLink &&
+          other.showOnPdf == this.showOnPdf &&
           other.isActive == this.isActive &&
           other.notes == this.notes);
 }
@@ -14280,14 +14656,36 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
   final Value<int> id;
   final Value<String> name;
   final Value<String> baseType;
+  final Value<String?> accountSubtype;
   final Value<double?> openingBalance;
+  final Value<String?> openingBalanceDate;
+  final Value<String?> bankName;
+  final Value<String?> bankAccountName;
+  final Value<String?> bankAccountNo;
+  final Value<String?> bankCode;
+  final Value<String?> bankExtra;
+  final Value<String?> upiId;
+  final Value<String?> upiName;
+  final Value<String?> paymentLink;
+  final Value<int?> showOnPdf;
   final Value<int?> isActive;
   final Value<String?> notes;
   const CashAccountsCompanion({
     this.id = const Value.absent(),
     this.name = const Value.absent(),
     this.baseType = const Value.absent(),
+    this.accountSubtype = const Value.absent(),
     this.openingBalance = const Value.absent(),
+    this.openingBalanceDate = const Value.absent(),
+    this.bankName = const Value.absent(),
+    this.bankAccountName = const Value.absent(),
+    this.bankAccountNo = const Value.absent(),
+    this.bankCode = const Value.absent(),
+    this.bankExtra = const Value.absent(),
+    this.upiId = const Value.absent(),
+    this.upiName = const Value.absent(),
+    this.paymentLink = const Value.absent(),
+    this.showOnPdf = const Value.absent(),
     this.isActive = const Value.absent(),
     this.notes = const Value.absent(),
   });
@@ -14295,7 +14693,18 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
     this.id = const Value.absent(),
     required String name,
     this.baseType = const Value.absent(),
+    this.accountSubtype = const Value.absent(),
     this.openingBalance = const Value.absent(),
+    this.openingBalanceDate = const Value.absent(),
+    this.bankName = const Value.absent(),
+    this.bankAccountName = const Value.absent(),
+    this.bankAccountNo = const Value.absent(),
+    this.bankCode = const Value.absent(),
+    this.bankExtra = const Value.absent(),
+    this.upiId = const Value.absent(),
+    this.upiName = const Value.absent(),
+    this.paymentLink = const Value.absent(),
+    this.showOnPdf = const Value.absent(),
     this.isActive = const Value.absent(),
     this.notes = const Value.absent(),
   }) : name = Value(name);
@@ -14303,7 +14712,18 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
     Expression<int>? id,
     Expression<String>? name,
     Expression<String>? baseType,
+    Expression<String>? accountSubtype,
     Expression<double>? openingBalance,
+    Expression<String>? openingBalanceDate,
+    Expression<String>? bankName,
+    Expression<String>? bankAccountName,
+    Expression<String>? bankAccountNo,
+    Expression<String>? bankCode,
+    Expression<String>? bankExtra,
+    Expression<String>? upiId,
+    Expression<String>? upiName,
+    Expression<String>? paymentLink,
+    Expression<int>? showOnPdf,
     Expression<int>? isActive,
     Expression<String>? notes,
   }) {
@@ -14311,7 +14731,18 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
       if (id != null) 'id': id,
       if (name != null) 'name': name,
       if (baseType != null) 'baseType': baseType,
+      if (accountSubtype != null) 'accountSubtype': accountSubtype,
       if (openingBalance != null) 'openingBalance': openingBalance,
+      if (openingBalanceDate != null) 'openingBalanceDate': openingBalanceDate,
+      if (bankName != null) 'bankName': bankName,
+      if (bankAccountName != null) 'bankAccountName': bankAccountName,
+      if (bankAccountNo != null) 'bankAccountNo': bankAccountNo,
+      if (bankCode != null) 'bankCode': bankCode,
+      if (bankExtra != null) 'bankExtra': bankExtra,
+      if (upiId != null) 'upiId': upiId,
+      if (upiName != null) 'upiName': upiName,
+      if (paymentLink != null) 'paymentLink': paymentLink,
+      if (showOnPdf != null) 'showOnPdf': showOnPdf,
       if (isActive != null) 'isActive': isActive,
       if (notes != null) 'notes': notes,
     });
@@ -14321,14 +14752,36 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
       {Value<int>? id,
       Value<String>? name,
       Value<String>? baseType,
+      Value<String?>? accountSubtype,
       Value<double?>? openingBalance,
+      Value<String?>? openingBalanceDate,
+      Value<String?>? bankName,
+      Value<String?>? bankAccountName,
+      Value<String?>? bankAccountNo,
+      Value<String?>? bankCode,
+      Value<String?>? bankExtra,
+      Value<String?>? upiId,
+      Value<String?>? upiName,
+      Value<String?>? paymentLink,
+      Value<int?>? showOnPdf,
       Value<int?>? isActive,
       Value<String?>? notes}) {
     return CashAccountsCompanion(
       id: id ?? this.id,
       name: name ?? this.name,
       baseType: baseType ?? this.baseType,
+      accountSubtype: accountSubtype ?? this.accountSubtype,
       openingBalance: openingBalance ?? this.openingBalance,
+      openingBalanceDate: openingBalanceDate ?? this.openingBalanceDate,
+      bankName: bankName ?? this.bankName,
+      bankAccountName: bankAccountName ?? this.bankAccountName,
+      bankAccountNo: bankAccountNo ?? this.bankAccountNo,
+      bankCode: bankCode ?? this.bankCode,
+      bankExtra: bankExtra ?? this.bankExtra,
+      upiId: upiId ?? this.upiId,
+      upiName: upiName ?? this.upiName,
+      paymentLink: paymentLink ?? this.paymentLink,
+      showOnPdf: showOnPdf ?? this.showOnPdf,
       isActive: isActive ?? this.isActive,
       notes: notes ?? this.notes,
     );
@@ -14346,8 +14799,41 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
     if (baseType.present) {
       map['baseType'] = Variable<String>(baseType.value);
     }
+    if (accountSubtype.present) {
+      map['accountSubtype'] = Variable<String>(accountSubtype.value);
+    }
     if (openingBalance.present) {
       map['openingBalance'] = Variable<double>(openingBalance.value);
+    }
+    if (openingBalanceDate.present) {
+      map['openingBalanceDate'] = Variable<String>(openingBalanceDate.value);
+    }
+    if (bankName.present) {
+      map['bankName'] = Variable<String>(bankName.value);
+    }
+    if (bankAccountName.present) {
+      map['bankAccountName'] = Variable<String>(bankAccountName.value);
+    }
+    if (bankAccountNo.present) {
+      map['bankAccountNo'] = Variable<String>(bankAccountNo.value);
+    }
+    if (bankCode.present) {
+      map['bankCode'] = Variable<String>(bankCode.value);
+    }
+    if (bankExtra.present) {
+      map['bankExtra'] = Variable<String>(bankExtra.value);
+    }
+    if (upiId.present) {
+      map['upiId'] = Variable<String>(upiId.value);
+    }
+    if (upiName.present) {
+      map['upiName'] = Variable<String>(upiName.value);
+    }
+    if (paymentLink.present) {
+      map['paymentLink'] = Variable<String>(paymentLink.value);
+    }
+    if (showOnPdf.present) {
+      map['showOnPdf'] = Variable<int>(showOnPdf.value);
     }
     if (isActive.present) {
       map['isActive'] = Variable<int>(isActive.value);
@@ -14364,7 +14850,18 @@ class CashAccountsCompanion extends UpdateCompanion<CashAccount> {
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('baseType: $baseType, ')
+          ..write('accountSubtype: $accountSubtype, ')
           ..write('openingBalance: $openingBalance, ')
+          ..write('openingBalanceDate: $openingBalanceDate, ')
+          ..write('bankName: $bankName, ')
+          ..write('bankAccountName: $bankAccountName, ')
+          ..write('bankAccountNo: $bankAccountNo, ')
+          ..write('bankCode: $bankCode, ')
+          ..write('bankExtra: $bankExtra, ')
+          ..write('upiId: $upiId, ')
+          ..write('upiName: $upiName, ')
+          ..write('paymentLink: $paymentLink, ')
+          ..write('showOnPdf: $showOnPdf, ')
           ..write('isActive: $isActive, ')
           ..write('notes: $notes')
           ..write(')'))
@@ -22307,7 +22804,18 @@ typedef $$CashAccountsTableCreateCompanionBuilder = CashAccountsCompanion
   Value<int> id,
   required String name,
   Value<String> baseType,
+  Value<String?> accountSubtype,
   Value<double?> openingBalance,
+  Value<String?> openingBalanceDate,
+  Value<String?> bankName,
+  Value<String?> bankAccountName,
+  Value<String?> bankAccountNo,
+  Value<String?> bankCode,
+  Value<String?> bankExtra,
+  Value<String?> upiId,
+  Value<String?> upiName,
+  Value<String?> paymentLink,
+  Value<int?> showOnPdf,
   Value<int?> isActive,
   Value<String?> notes,
 });
@@ -22316,7 +22824,18 @@ typedef $$CashAccountsTableUpdateCompanionBuilder = CashAccountsCompanion
   Value<int> id,
   Value<String> name,
   Value<String> baseType,
+  Value<String?> accountSubtype,
   Value<double?> openingBalance,
+  Value<String?> openingBalanceDate,
+  Value<String?> bankName,
+  Value<String?> bankAccountName,
+  Value<String?> bankAccountNo,
+  Value<String?> bankCode,
+  Value<String?> bankExtra,
+  Value<String?> upiId,
+  Value<String?> upiName,
+  Value<String?> paymentLink,
+  Value<int?> showOnPdf,
   Value<int?> isActive,
   Value<String?> notes,
 });
@@ -22339,9 +22858,45 @@ class $$CashAccountsTableFilterComposer
   ColumnFilters<String> get baseType => $composableBuilder(
       column: $table.baseType, builder: (column) => ColumnFilters(column));
 
+  ColumnFilters<String> get accountSubtype => $composableBuilder(
+      column: $table.accountSubtype,
+      builder: (column) => ColumnFilters(column));
+
   ColumnFilters<double> get openingBalance => $composableBuilder(
       column: $table.openingBalance,
       builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get openingBalanceDate => $composableBuilder(
+      column: $table.openingBalanceDate,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get bankName => $composableBuilder(
+      column: $table.bankName, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get bankAccountName => $composableBuilder(
+      column: $table.bankAccountName,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get bankAccountNo => $composableBuilder(
+      column: $table.bankAccountNo, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get bankCode => $composableBuilder(
+      column: $table.bankCode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get bankExtra => $composableBuilder(
+      column: $table.bankExtra, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get upiId => $composableBuilder(
+      column: $table.upiId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get upiName => $composableBuilder(
+      column: $table.upiName, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get paymentLink => $composableBuilder(
+      column: $table.paymentLink, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get showOnPdf => $composableBuilder(
+      column: $table.showOnPdf, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get isActive => $composableBuilder(
       column: $table.isActive, builder: (column) => ColumnFilters(column));
@@ -22368,9 +22923,46 @@ class $$CashAccountsTableOrderingComposer
   ColumnOrderings<String> get baseType => $composableBuilder(
       column: $table.baseType, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get accountSubtype => $composableBuilder(
+      column: $table.accountSubtype,
+      builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<double> get openingBalance => $composableBuilder(
       column: $table.openingBalance,
       builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get openingBalanceDate => $composableBuilder(
+      column: $table.openingBalanceDate,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get bankName => $composableBuilder(
+      column: $table.bankName, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get bankAccountName => $composableBuilder(
+      column: $table.bankAccountName,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get bankAccountNo => $composableBuilder(
+      column: $table.bankAccountNo,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get bankCode => $composableBuilder(
+      column: $table.bankCode, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get bankExtra => $composableBuilder(
+      column: $table.bankExtra, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get upiId => $composableBuilder(
+      column: $table.upiId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get upiName => $composableBuilder(
+      column: $table.upiName, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get paymentLink => $composableBuilder(
+      column: $table.paymentLink, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get showOnPdf => $composableBuilder(
+      column: $table.showOnPdf, builder: (column) => ColumnOrderings(column));
 
   ColumnOrderings<int> get isActive => $composableBuilder(
       column: $table.isActive, builder: (column) => ColumnOrderings(column));
@@ -22397,8 +22989,41 @@ class $$CashAccountsTableAnnotationComposer
   GeneratedColumn<String> get baseType =>
       $composableBuilder(column: $table.baseType, builder: (column) => column);
 
+  GeneratedColumn<String> get accountSubtype => $composableBuilder(
+      column: $table.accountSubtype, builder: (column) => column);
+
   GeneratedColumn<double> get openingBalance => $composableBuilder(
       column: $table.openingBalance, builder: (column) => column);
+
+  GeneratedColumn<String> get openingBalanceDate => $composableBuilder(
+      column: $table.openingBalanceDate, builder: (column) => column);
+
+  GeneratedColumn<String> get bankName =>
+      $composableBuilder(column: $table.bankName, builder: (column) => column);
+
+  GeneratedColumn<String> get bankAccountName => $composableBuilder(
+      column: $table.bankAccountName, builder: (column) => column);
+
+  GeneratedColumn<String> get bankAccountNo => $composableBuilder(
+      column: $table.bankAccountNo, builder: (column) => column);
+
+  GeneratedColumn<String> get bankCode =>
+      $composableBuilder(column: $table.bankCode, builder: (column) => column);
+
+  GeneratedColumn<String> get bankExtra =>
+      $composableBuilder(column: $table.bankExtra, builder: (column) => column);
+
+  GeneratedColumn<String> get upiId =>
+      $composableBuilder(column: $table.upiId, builder: (column) => column);
+
+  GeneratedColumn<String> get upiName =>
+      $composableBuilder(column: $table.upiName, builder: (column) => column);
+
+  GeneratedColumn<String> get paymentLink => $composableBuilder(
+      column: $table.paymentLink, builder: (column) => column);
+
+  GeneratedColumn<int> get showOnPdf =>
+      $composableBuilder(column: $table.showOnPdf, builder: (column) => column);
 
   GeneratedColumn<int> get isActive =>
       $composableBuilder(column: $table.isActive, builder: (column) => column);
@@ -22436,7 +23061,18 @@ class $$CashAccountsTableTableManager extends RootTableManager<
             Value<int> id = const Value.absent(),
             Value<String> name = const Value.absent(),
             Value<String> baseType = const Value.absent(),
+            Value<String?> accountSubtype = const Value.absent(),
             Value<double?> openingBalance = const Value.absent(),
+            Value<String?> openingBalanceDate = const Value.absent(),
+            Value<String?> bankName = const Value.absent(),
+            Value<String?> bankAccountName = const Value.absent(),
+            Value<String?> bankAccountNo = const Value.absent(),
+            Value<String?> bankCode = const Value.absent(),
+            Value<String?> bankExtra = const Value.absent(),
+            Value<String?> upiId = const Value.absent(),
+            Value<String?> upiName = const Value.absent(),
+            Value<String?> paymentLink = const Value.absent(),
+            Value<int?> showOnPdf = const Value.absent(),
             Value<int?> isActive = const Value.absent(),
             Value<String?> notes = const Value.absent(),
           }) =>
@@ -22444,7 +23080,18 @@ class $$CashAccountsTableTableManager extends RootTableManager<
             id: id,
             name: name,
             baseType: baseType,
+            accountSubtype: accountSubtype,
             openingBalance: openingBalance,
+            openingBalanceDate: openingBalanceDate,
+            bankName: bankName,
+            bankAccountName: bankAccountName,
+            bankAccountNo: bankAccountNo,
+            bankCode: bankCode,
+            bankExtra: bankExtra,
+            upiId: upiId,
+            upiName: upiName,
+            paymentLink: paymentLink,
+            showOnPdf: showOnPdf,
             isActive: isActive,
             notes: notes,
           ),
@@ -22452,7 +23099,18 @@ class $$CashAccountsTableTableManager extends RootTableManager<
             Value<int> id = const Value.absent(),
             required String name,
             Value<String> baseType = const Value.absent(),
+            Value<String?> accountSubtype = const Value.absent(),
             Value<double?> openingBalance = const Value.absent(),
+            Value<String?> openingBalanceDate = const Value.absent(),
+            Value<String?> bankName = const Value.absent(),
+            Value<String?> bankAccountName = const Value.absent(),
+            Value<String?> bankAccountNo = const Value.absent(),
+            Value<String?> bankCode = const Value.absent(),
+            Value<String?> bankExtra = const Value.absent(),
+            Value<String?> upiId = const Value.absent(),
+            Value<String?> upiName = const Value.absent(),
+            Value<String?> paymentLink = const Value.absent(),
+            Value<int?> showOnPdf = const Value.absent(),
             Value<int?> isActive = const Value.absent(),
             Value<String?> notes = const Value.absent(),
           }) =>
@@ -22460,7 +23118,18 @@ class $$CashAccountsTableTableManager extends RootTableManager<
             id: id,
             name: name,
             baseType: baseType,
+            accountSubtype: accountSubtype,
             openingBalance: openingBalance,
+            openingBalanceDate: openingBalanceDate,
+            bankName: bankName,
+            bankAccountName: bankAccountName,
+            bankAccountNo: bankAccountNo,
+            bankCode: bankCode,
+            bankExtra: bankExtra,
+            upiId: upiId,
+            upiName: upiName,
+            paymentLink: paymentLink,
+            showOnPdf: showOnPdf,
             isActive: isActive,
             notes: notes,
           ),

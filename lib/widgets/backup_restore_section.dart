@@ -854,7 +854,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     if (_busy) return;
     final result = await FilePicker.platform.pickFiles(type: FileType.any);
     if (!mounted) return;
-    final path = result?.files.single.path;
+    final path = (result == null || result.files.isEmpty) ? null : result.files.first.path;
     if (path == null) return;
     final file = File(path);
     final size = await file.length();

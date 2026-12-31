@@ -18,6 +18,7 @@ class ShellNavItem {
   final IconData? selectedIcon;
   final String label;
   final String? shortcut;
+  final int badgeCount;
   final VoidCallback onTap;
 
   const ShellNavItem({
@@ -27,6 +28,7 @@ class ShellNavItem {
     required this.onTap,
     this.selectedIcon,
     this.shortcut,
+    this.badgeCount = 0,
   });
 }
 
@@ -69,7 +71,7 @@ class AdaptiveDesktopSidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final sidebarBg = isDark ? const Color(0xFF131720) : Colors.white;
+    final sidebarBg = cs.surface;
 
     return SizedBox(
       width: 244,
@@ -205,6 +207,24 @@ class _SidebarItemTile extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (item.badgeCount > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      item.badgeCount > 99 ? '99+' : '${item.badgeCount}',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.orange,
+                      ),
+                    ),
+                  ),
+                  if (item.shortcut != null) const SizedBox(width: 6),
+                ],
                 if (item.shortcut != null)
                   Text(
                     item.shortcut!,
@@ -308,7 +328,7 @@ class AdaptiveTabletRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final railBg = isDark ? const Color(0xFF131720) : Colors.white;
+    final railBg = cs.surface;
     final verifyColor = isDark ? const Color(0xFF10B981) : const Color(0xFF059669);
 
     // Avoid duplicating footer buttons inside the scrollable icon list.
@@ -463,10 +483,38 @@ class _RailIconTile extends StatelessWidget {
                   color: isActive ? cs.primary.withValues(alpha: 0.38) : Colors.transparent,
                 ),
               ),
-              child: Icon(
-                isActive ? (item.selectedIcon ?? item.icon) : item.icon,
-                size: 21,
-                color: isActive ? cs.primary : cs.onSurfaceVariant,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  Icon(
+                    isActive ? (item.selectedIcon ?? item.icon) : item.icon,
+                    size: 21,
+                    color: isActive ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                  if (item.badgeCount > 0)
+                    Positioned(
+                      right: -7,
+                      top: -5,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                        constraints: const BoxConstraints(minWidth: 15),
+                        decoration: BoxDecoration(
+                          color: Colors.orange,
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Text(
+                          item.badgeCount > 99 ? '99+' : '${item.badgeCount}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -491,6 +539,7 @@ class AdaptiveDesktopTopBar extends StatelessWidget {
   final bool isDark;
   final VoidCallback onToggleTheme;
   final VoidCallback onOpenSettings;
+  final bool showSandboxBadge;
 
   const AdaptiveDesktopTopBar({
     super.key,
@@ -507,12 +556,13 @@ class AdaptiveDesktopTopBar extends StatelessWidget {
     this.sidebarToggleTooltip,
     this.showCommandPalette = true,
     this.showCommandShortcut,
+    this.showSandboxBadge = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final headerBg = isDark ? const Color(0xFF131720) : Colors.white;
+    final headerBg = cs.surface;
     final isShort = AdaptiveLayout.of(context).isShortViewport;
 
     return Container(
@@ -629,6 +679,26 @@ class AdaptiveDesktopTopBar extends StatelessWidget {
                   ),
                 ),
               ),
+              if (showSandboxBadge) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.orange.withValues(alpha: 0.55)),
+                  ),
+                  child: const Text(
+                    'SANDBOX',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.4,
+                      color: Colors.orange,
+                    ),
+                  ),
+                ),
+              ],
               if (showBadge) ...[
                 const SizedBox(width: 8),
                 Container(

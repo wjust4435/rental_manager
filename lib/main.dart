@@ -2199,7 +2199,7 @@ class _MainShellState extends State<MainShell> {
       items: [
         ShellNavItem(id: 'dashboard', icon: Icons.dashboard_outlined, selectedIcon: Icons.dashboard_rounded, label: l10n.tabDashboard, shortcut: showShortcuts ? 'Ctrl+1' : null, onTap: () => _onTabTap(0)),
         ShellNavItem(id: 'inventory', icon: Icons.inventory_2_outlined, selectedIcon: Icons.inventory_2_rounded, label: l10n.tabInventory, shortcut: showShortcuts ? 'Ctrl+2' : null, onTap: () => _onTabTap(1)),
-        ShellNavItem(id: 'orders', icon: Icons.handshake_outlined, selectedIcon: Icons.handshake_rounded, label: l10n.tabRentals, shortcut: showShortcuts ? 'Ctrl+3' : null, onTap: () => _onTabTap(2)),
+        ShellNavItem(id: 'orders', icon: Icons.handshake_outlined, selectedIcon: Icons.handshake_rounded, label: l10n.tabRentals, shortcut: showShortcuts ? 'Ctrl+3' : null, badgeCount: _overdueOrderCount, onTap: () => _onTabTap(2)),
         ShellNavItem(id: 'invoices', icon: Icons.receipt_long_outlined, selectedIcon: Icons.receipt_long_rounded, label: l10n.tabHistory, shortcut: showShortcuts ? 'Ctrl+4' : null, onTap: () => _onTabTap(3)),
       ],
     ),
@@ -2256,7 +2256,7 @@ class _MainShellState extends State<MainShell> {
         label: 'Backup & Restore',
         group: l10n.drawerDataSystem,
         icon: Icons.backup_outlined,
-        onSelected: () => _nav(const BackupRestoreScreen(), moduleId: 'backup_restore', fromDrawer: false),
+        onSelected: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BackupRestoreScreen())),
       ),
       CommandPaletteItem(
         label: 'Settings',
@@ -2460,7 +2460,8 @@ class _MainShellState extends State<MainShell> {
                       ? () => setState(() => _sidebarOpen = !_sidebarOpen)
                       : () => _scaffoldKey.currentState?.openDrawer(),
                   onOpenCommandPalette: _openCommandPalette,
-                  showCommandPalette: adaptive.isDesktop && !Platform.isAndroid && !Platform.isIOS,
+                  showCommandPalette: adaptive.isDesktop,
+                  showSandboxBadge: _isDemoDb,
                   onOpenExports: () => ExportSheet.show(context),
                   isDark: isDark,
                   onToggleTheme: () => themeModeNotifier.setMode(isDark ? ThemeMode.light : ThemeMode.dark),
@@ -2475,6 +2476,8 @@ class _MainShellState extends State<MainShell> {
                           sections: sidebarSections,
                           activeId: _activeNavId,
                           isCompact: isCompact,
+                          onQuickBackup: () => _quickExportBackup(fromDrawer: false),
+                          onVerifyAttachments: () => _quickVerifyAttachments(fromDrawer: false),
                         ),
                         const VerticalDivider(width: 1, thickness: 1),
                       ] else if (adaptive.showRail) ...[
@@ -2482,6 +2485,8 @@ class _MainShellState extends State<MainShell> {
                           header: _buildDrawerBusinessHeader(isCompact, collapsed: true),
                           sections: sidebarSections,
                           activeId: _activeNavId,
+                          onQuickBackup: () => _quickExportBackup(fromDrawer: false),
+                          onVerifyAttachments: () => _quickVerifyAttachments(fromDrawer: false),
                         ),
                         const VerticalDivider(width: 1, thickness: 1),
                       ],
@@ -3099,6 +3104,8 @@ class _UniversalCustomerOrderCardState extends State<UniversalCustomerOrderCard>
                         overflow: TextOverflow.ellipsis,
                       ))),
             AppUI.orderModeTag(isSale ? AppLocalizations.of(context).tagSale : AppLocalizations.of(context).tagRental, margin: const EdgeInsets.only(left: 6)),
+            if (group.items.isNotEmpty && ((group.items.first['orderIsReverseCharge'] as num?)?.toInt() ?? 0) == 1)
+              AppUI.tag('RCM', Colors.blueGrey, fontSize: 9.5, radius: 5, margin: const EdgeInsets.only(left: 4)),
             if (group.isCancelled) AppUI.tag(AppLocalizations.of(context).tagCancelled, Colors.redAccent, margin: const EdgeInsets.only(left: 6))
             else if (group.badDebt > 0) AppUI.tag(AppLocalizations.of(context).tagBadDebt, Colors.redAccent, margin: const EdgeInsets.only(left: 6))
             else if (group.isFullyReturned && group.isSettled) AppUI.tag(AppLocalizations.of(context).tagPaid, Colors.greenAccent, margin: const EdgeInsets.only(left: 6))
@@ -3869,6 +3876,8 @@ class _UniversalVendorOrderCardState extends State<UniversalVendorOrderCard> {
                     copyLabel: 'Supplier SO / Ref',
                     style: TextStyle(fontWeight: FontWeight.w400, fontSize: 11.5, color: Theme.of(context).textTheme.bodySmall?.color),
                   ),
+                if (((po['isReverseCharge'] as num?)?.toInt() ?? 0) == 1)
+                  AppUI.tag('RCM', Colors.blueGrey, fontSize: 9.5, radius: 5, margin: const EdgeInsets.only(left: 4)),
               ],
             )),
             Padding(padding: EdgeInsets.only(top: compact ? 1 : 2), child: Text.rich(TextSpan(style: TextStyle(fontSize: 12.5, color: Theme.of(context).textTheme.bodySmall?.color), children: [
@@ -4139,7 +4148,12 @@ class TransactionDialogs {
     final notesC = TextEditingController();
     final methodOptions = availablePaymentMethods();
     final cashAccounts = await DatabaseHelper.getCashAccounts();
-    int? selectedAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, methodOptions.first);
+    final lastAcctId = await DatabaseHelper.getLastUsedCashAccountId();
+    int? selectedAccountId = DatabaseHelper.pickDefaultCashAccountId(
+      cashAccounts,
+      methodOptions.first,
+      preferredId: lastAcctId,
+    );
     if (!context.mounted) return;
     String method = methodOptions.first, discType = 'None';
     bool isBadDebt = false;
@@ -4208,6 +4222,7 @@ class TransactionDialogs {
             notes: notesTxt,
             cashAccountId: selectedAccountId,
           );
+          await DatabaseHelper.setLastUsedCashAccountId(selectedAccountId);
           if (logId != null && stagedAttachments.isNotEmpty) {
             for (final f in stagedAttachments) {
               try {
@@ -4280,6 +4295,7 @@ class TransactionDialogs {
             notes: notesTxt,
             cashAccountId: selectedAccountId,
           );
+          await DatabaseHelper.setLastUsedCashAccountId(selectedAccountId);
           if (logId != null && stagedAttachments.isNotEmpty) {
             for (final f in stagedAttachments) {
               try {
@@ -4664,7 +4680,12 @@ class TransactionDialogs {
     final notesC = TextEditingController();
     final methodOptions = availablePaymentMethods();
     final cashAccounts = await DatabaseHelper.getCashAccounts();
-    int? selectedAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, methodOptions.first);
+    final lastAcctId = await DatabaseHelper.getLastUsedCashAccountId();
+    int? selectedAccountId = DatabaseHelper.pickDefaultCashAccountId(
+      cashAccounts,
+      methodOptions.first,
+      preferredId: lastAcctId,
+    );
     if (!context.mounted) return;
     String method = methodOptions.first;
     DateTime payDate = DateTime.now();
@@ -5462,6 +5483,7 @@ class TransactionDialogs {
                                   notes: notesTxt,
                                   cashAccountId: selectedAccountId,
                                 );
+                                await DatabaseHelper.setLastUsedCashAccountId(selectedAccountId);
 
                                 int attSaved = 0;
                                 if (stagedAttachments.isNotEmpty && result.logIds.isNotEmpty) {
@@ -13398,12 +13420,13 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
   final _nameC = TextEditingController(), _phoneC = TextEditingController(), _phone2C = TextEditingController(),
       _emailC = TextEditingController(), _addressC = TextEditingController(),
       _currencyC = TextEditingController(),
-      _upiC = TextEditingController(), _upiNameC = TextEditingController(), _paymentLinkC = TextEditingController(),
-      _bankNameC = TextEditingController(), _bankAcctNameC = TextEditingController(), _bankAcctNoC = TextEditingController(),
-      _bankCodeC = TextEditingController(), _bankExtraC = TextEditingController(),
-      _taxRateC = TextEditingController(), _taxRegNoC = TextEditingController(), _stateCodeC = TextEditingController(),
-      _openingCashC = TextEditingController(), _openingBankC = TextEditingController();
-  String _openingBalanceDate = '';
+      _taxRateC = TextEditingController(), _taxRegNoC = TextEditingController(), _stateCodeC = TextEditingController();
+  final _currencyFocusNode = FocusNode();
+  bool _customCurrencyMode = false;
+  List<Map<String, dynamic>> _accounts = [];
+  double _acctCashTotal = 0.0;
+  double _acctBankTotal = 0.0;
+  double _acctUpiTotal = 0.0;
   String _countryCode = 'IN';
   String _currencySymbol = '\u20B9';
   String _taxProfile = 'No Tax';
@@ -13464,6 +13487,7 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
       _countryCode = code;
       _currencySymbol = meta['currencySymbol'] as String? ?? '\$';
       _currencyC.text = _currencySymbol;
+      _customCurrencyMode = !_currencyPresets.contains(_currencySymbol);
       _fyStartMonth = (meta['fyStartMonth'] as int?) ?? 1;
       _taxProfile = kTaxProfiles.contains(defProfile) ? defProfile : 'Custom';
       if (_taxProfile != 'Custom') {
@@ -13482,20 +13506,30 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
   void dispose() {
     for (final c in [
       _nameC, _phoneC, _phone2C, _emailC, _addressC, _currencyC,
-      _upiC, _upiNameC, _paymentLinkC,
-      _bankNameC, _bankAcctNameC, _bankAcctNoC, _bankCodeC, _bankExtraC,
       _taxRateC, _taxRegNoC, _stateCodeC, _b2clThresholdC,
-      _openingCashC, _openingBankC,
     ]) {
       c.dispose();
     }
+    _currencyFocusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _reloadAccounts() async {
+    final bal = await DatabaseHelper.getCashBankBalances();
+    if (!mounted) return;
+    setState(() {
+      _accounts = List<Map<String, dynamic>>.from(bal['accounts'] as List? ?? const []);
+      _acctCashTotal = (bal['cash'] as num?)?.toDouble() ?? 0.0;
+      _acctBankTotal = (bal['bank'] as num?)?.toDouble() ?? 0.0;
+      _acctUpiTotal = (bal['upi'] as num?)?.toDouble() ?? 0.0;
+    });
   }
 
   Future<void> _load() async {
     final info = await DatabaseHelper.getBusinessInfo();
     final logoBytes = await DatabaseHelper.getVerifiedBusinessLogoBytes();
     final accAttCounts = await DatabaseHelper.getAttachmentCountsByEntity('business_account');
+    final bal = await DatabaseHelper.getCashBankBalances();
     if (!mounted) return;
     setState(() {
       _logoBytes          = logoBytes;
@@ -13510,14 +13544,11 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
       final savedCurr     = (info['currencySymbol'] as String? ?? '\u20B9').trim();
       _currencySymbol     = savedCurr.isEmpty ? '\u20B9' : savedCurr;
       _currencyC.text     = _currencySymbol;
-      _upiC.text          = (info['upiId']   as String?) ?? '';
-      _upiNameC.text      = (info['upiName'] as String?) ?? '';
-      _paymentLinkC.text  = (info['paymentLink'] as String?) ?? '';
-      _bankNameC.text     = (info['bankName'] as String?) ?? '';
-      _bankAcctNameC.text = (info['bankAccountName'] as String?) ?? '';
-      _bankAcctNoC.text   = (info['bankAccountNo'] as String?) ?? '';
-      _bankCodeC.text     = (info['bankCode'] as String?) ?? '';
-      _bankExtraC.text    = (info['bankExtra'] as String?) ?? '';
+      _customCurrencyMode = !_currencyPresets.contains(_currencySymbol);
+      _accounts           = List<Map<String, dynamic>>.from(bal['accounts'] as List? ?? const []);
+      _acctCashTotal      = (bal['cash'] as num?)?.toDouble() ?? 0.0;
+      _acctBankTotal      = (bal['bank'] as num?)?.toDouble() ?? 0.0;
+      _acctUpiTotal       = (bal['upi'] as num?)?.toDouble() ?? 0.0;
       _fyStartMonth       = (info['fyStartMonth'] as int?) ?? 4;
       final profile = (info['taxProfile'] as String? ?? 'No Tax').trim();
       _taxProfile = kTaxProfiles.contains(profile) ? profile : 'Custom';
@@ -13531,11 +13562,6 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
       _enableRcm = ((info['enableRcm'] as num?)?.toInt() ?? 0) == 1;
       final b2cl = (info['b2clThreshold'] as num?)?.toDouble() ?? 100000.0;
       _b2clThresholdC.text = b2cl.toStringAsFixed(b2cl == b2cl.roundToDouble() ? 0 : 2);
-      final openCash = (info['openingCashBalance'] as num?)?.toDouble() ?? 0.0;
-      final openBank = (info['openingBankBalance'] as num?)?.toDouble() ?? 0.0;
-      _openingCashC.text = openCash == 0.0 ? '' : openCash.toStringAsFixed(2);
-      _openingBankC.text = openBank == 0.0 ? '' : openBank.toStringAsFixed(2);
-      _openingBalanceDate = (info['openingBalanceDate'] as String? ?? '').trim();
     });
   }
 
@@ -13592,14 +13618,17 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
     final cs = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final hideShellChrome = AppUI.shouldHideShellChrome(context);
-    final currPresetVal = _currencyPresets.contains(_currencySymbol) ? _currencySymbol : '__custom__';
-    final openCashVal = double.tryParse(_openingCashC.text.trim()) ?? 0.0;
-    final openBankVal = double.tryParse(_openingBankC.text.trim()) ?? 0.0;
     final taxSummary = '${regionMeta(_countryCode)['name']} · $_currencySymbol · ${_taxTypeLabel(_taxType)}${_taxType == 'none' ? '' : ' (${_taxRateC.text.trim()}%)'}';
-    final openSummary = 'Cash ${formatMoney(openCashVal)} · Bank ${formatMoney(openBankVal)}${_openingBalanceDate.isEmpty ? '' : ' · ${DatabaseHelper.formatDateString(_openingBalanceDate)}'}';
-    final bankSummary = _bankNameC.text.trim().isNotEmpty
-        ? _bankNameC.text.trim()
-        : (_upiC.text.trim().isNotEmpty ? _upiC.text.trim() : 'Not configured');
+    final totalOpen = _accounts.fold<double>(0.0, (acc, a) => acc + ((a['openingBalance'] as num?)?.toDouble() ?? 0.0));
+    final pdfBank = _accounts.where((a) => (a['accountSubtype'] as String? ?? '') == 'bank' && ((a['showOnPdf'] as num?)?.toInt() ?? 0) == 1).firstOrNull;
+    final pdfUpi = _accounts.where((a) => (a['accountSubtype'] as String? ?? '') == 'upi' && ((a['showOnPdf'] as num?)?.toInt() ?? 0) == 1).firstOrNull;
+    final acctSummaryParts = <String>[
+      _accounts.isEmpty ? 'No accounts yet' : '${_accounts.length} account${_accounts.length == 1 ? '' : 's'}',
+      if (_accounts.isNotEmpty) 'Open ${formatMoney(totalOpen)}',
+      if (pdfBank != null) 'PDF: ${(pdfBank['name'] as String? ?? '').trim()}',
+      if (pdfUpi != null) 'QR: ${(pdfUpi['name'] as String? ?? '').trim()}',
+    ];
+    final accountsSummary = acctSummaryParts.join(' · ');
     final needsStateInput = _countryCode == 'IN' && _taxType == 'gst' && _taxRegNoC.text.trim().isEmpty && _stateCodeC.text.trim().isEmpty;
 
     return Scaffold(
@@ -13821,49 +13850,79 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
                   tilePadding: EdgeInsets.symmetric(horizontal: s.isCompact ? 12 : 16, vertical: 2),
                   childrenPadding: EdgeInsets.fromLTRB(s.isCompact ? 12 : 16, 4, s.isCompact ? 12 : 16, 14),
                   children: [
-            DropdownButtonFormField<String>(
-              key: ValueKey('country_$_countryCode'),
-              initialValue: _countryCode,
-              decoration: AppUI.inputDecoration(AppLocalizations.of(context).biCountryRegion, i: Icons.public),
-              items: kRegionCodes.map((code) => DropdownMenuItem(value: code, child: Text(regionMeta(code)['name'] as String))).toList(),
-              onChanged: (v) { if (v != null && v != _countryCode) _applyRegionDefaults(v); },
-            ),
-            const SizedBox(height: 12),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  flex: 5,
+                  flex: 3,
                   child: DropdownButtonFormField<String>(
-                    key: ValueKey('curr_dd_$currPresetVal'),
-                    initialValue: currPresetVal,
+                    key: ValueKey('country_$_countryCode'),
+                    initialValue: _countryCode,
                     isExpanded: true,
-                    decoration: AppUI.inputDecoration('Currency', i: Icons.currency_exchange),
-                    items: [
-                      ..._currencyPresets.map((sym) => DropdownMenuItem(value: sym, child: Text(sym))),
-                      const DropdownMenuItem(value: '__custom__', child: Text('Custom')),
-                    ],
-                    onChanged: (v) {
-                      if (v == null || v == '__custom__') return;
-                      setState(() {
-                        _currencySymbol = v;
-                        _currencyC.text = v;
-                      });
-                    },
+                    decoration: AppUI.inputDecoration(AppLocalizations.of(context).biCountryRegion, i: Icons.public),
+                    items: kRegionCodes
+                        .map((code) => DropdownMenuItem(
+                              value: code,
+                              child: Text(regionMeta(code)['name'] as String, overflow: TextOverflow.ellipsis),
+                            ))
+                        .toList(),
+                    onChanged: (v) { if (v != null && v != _countryCode) _applyRegionDefaults(v); },
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  flex: 4,
-                  child: TextFormField(
-                    controller: _currencyC,
-                    maxLength: 4,
-                    decoration: AppUI.inputDecoration('Custom Symbol', i: Icons.edit_outlined).copyWith(counterText: ''),
-                    onChanged: (v) {
-                      if (v.trim().isNotEmpty) setState(() => _currencySymbol = v.trim());
-                    },
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
-                  ),
+                  flex: 2,
+                  child: _customCurrencyMode
+                      ? TextFormField(
+                          controller: _currencyC,
+                          focusNode: _currencyFocusNode,
+                          maxLength: 4,
+                          decoration: AppUI.inputDecoration('Currency', i: Icons.currency_exchange).copyWith(
+                            counterText: '',
+                            hintText: 'e.g. R\$',
+                            suffixIcon: IconButton(
+                              icon: const Icon(Icons.arrow_drop_down),
+                              tooltip: 'Choose preset currency',
+                              onPressed: () {
+                                setState(() {
+                                  _customCurrencyMode = false;
+                                  if (!_currencyPresets.contains(_currencySymbol)) {
+                                    _currencySymbol = regionMeta(_countryCode)['currencySymbol'] as String? ?? '\$';
+                                    _currencyC.text = _currencySymbol;
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                          onChanged: (v) {
+                            if (v.trim().isNotEmpty) setState(() => _currencySymbol = v.trim());
+                          },
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                        )
+                      : DropdownButtonFormField<String>(
+                          key: ValueKey('curr_dd_$_currencySymbol'),
+                          initialValue: _currencyPresets.contains(_currencySymbol) ? _currencySymbol : _currencyPresets.first,
+                          isExpanded: true,
+                          decoration: AppUI.inputDecoration('Currency', i: Icons.currency_exchange),
+                          items: [
+                            ..._currencyPresets.map((sym) => DropdownMenuItem(value: sym, child: Text(sym))),
+                            const DropdownMenuItem(value: '__custom__', child: Text('Custom…')),
+                          ],
+                          onChanged: (v) {
+                            if (v == null) return;
+                            if (v == '__custom__') {
+                              setState(() => _customCurrencyMode = true);
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (mounted) _currencyFocusNode.requestFocus();
+                              });
+                              return;
+                            }
+                            setState(() {
+                              _currencySymbol = v;
+                              _currencyC.text = v;
+                            });
+                          },
+                        ),
                 ),
               ],
             ),
@@ -14081,116 +14140,208 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
                 child: ExpansionTile(
                   initiallyExpanded: false,
                   maintainState: true,
-                  leading: Icon(Icons.account_balance_wallet_outlined, color: cs.primary, size: 22),
-                  title: Text(AppLocalizations.of(context).biOpeningBalances, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  subtitle: Text(openSummary, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
-                  tilePadding: EdgeInsets.symmetric(horizontal: s.isCompact ? 12 : 16, vertical: 2),
-                  childrenPadding: EdgeInsets.fromLTRB(s.isCompact ? 12 : 16, 4, s.isCompact ? 12 : 16, 14),
-                  children: [
-            Row(
-              children: [
-                Expanded(
-                  child: AppUI.buildTextField(
-                    controller: _openingCashC,
-                    label: '${AppLocalizations.of(context).biOpeningCash} ($_currencySymbol)',
-                    icon: Icons.payments_outlined,
-                    type: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                    validator: (v) {
-                      final t = (v ?? '').trim();
-                      if (t.isEmpty) return null;
-                      return double.tryParse(t) == null ? 'Invalid amount' : null;
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: AppUI.buildTextField(
-                    controller: _openingBankC,
-                    label: '${AppLocalizations.of(context).biOpeningBank} ($_currencySymbol)',
-                    icon: Icons.account_balance_outlined,
-                    type: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                    validator: (v) {
-                      final t = (v ?? '').trim();
-                      if (t.isEmpty) return null;
-                      return double.tryParse(t) == null ? 'Invalid amount' : null;
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.account_balance_wallet_outlined, size: 17),
-                label: const Text('Add / Manage Cash & Bank Sub-Accounts'),
-                onPressed: () => ErpAdvancedSheets.showCashAccountsSheet(context),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Card(
-              margin: EdgeInsets.zero,
-              child: ListTile(
-                dense: true,
-                leading: const Icon(Icons.calendar_month_outlined, size: 20),
-                title: Text(
-                  _openingBalanceDate.isEmpty
-                      ? AppLocalizations.of(context).biAsOfDateAllHistory
-                      : '${AppLocalizations.of(context).biAsOfDatePrefix} ${DatabaseHelper.formatDateString(_openingBalanceDate)}',
-                  style: const TextStyle(fontSize: 13.5),
-                ),
-                trailing: _openingBalanceDate.isEmpty
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        tooltip: 'Clear date',
-                        onPressed: () => setState(() => _openingBalanceDate = ''),
-                      ),
-                onTap: () async {
-                  final initial = DateTime.tryParse(_openingBalanceDate) ?? DateTime.now();
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: initial,
-                    firstDate: DateTime(2000),
-                    lastDate: DateTime.now(),
-                  );
-                  if (picked != null) {
-                    setState(() => _openingBalanceDate = DatabaseHelper.isoDate(picked));
-                  }
-                },
-              ),
-            ),
-                  ],
-                ),
-              ),
-            ),
-
-            SizedBox(height: s.gapSm + 2),
-            Card(
-              margin: EdgeInsets.zero,
-              clipBehavior: Clip.antiAlias,
-              child: Theme(
-                data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-                child: ExpansionTile(
-                  initiallyExpanded: false,
-                  maintainState: true,
                   leading: Icon(Icons.account_balance_outlined, color: cs.primary, size: 22),
-                  title: Text(AppLocalizations.of(context).biBankPaymentDetails, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  subtitle: Text(bankSummary, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  title: const Text('Accounts & Payments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                  subtitle: Text(accountsSummary, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
                   tilePadding: EdgeInsets.symmetric(horizontal: s.isCompact ? 12 : 16, vertical: 2),
                   childrenPadding: EdgeInsets.fromLTRB(s.isCompact ? 12 : 16, 4, s.isCompact ? 12 : 16, 14),
                   children: [
-            ...AppUI.buildBankDetailsFields(
-              countryCode: _countryCode,
-              bankNameC: _bankNameC,
-              bankAccountNameC: _bankAcctNameC,
-              bankAccountNoC: _bankAcctNoC,
-              bankCodeC: _bankCodeC,
-              bankExtraC: _bankExtraC,
-              upiIdC: _upiC,
-              upiNameC: _upiNameC,
-              paymentLinkC: _paymentLinkC,
-            ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Max 1 Bank account & 1 UPI QR print on PDFs at a time.',
+                            style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('Add Account'),
+                          onPressed: () async {
+                            final saved = await ErpAdvancedSheets.showAccountEditorDialog(
+                              context,
+                              countryCode: _countryCode,
+                            );
+                            if (saved && mounted) await _reloadAccounts();
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (_accounts.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: cs.outlineVariant),
+                        ),
+                        child: Text(
+                          'No accounts configured yet. Tap "Add Account" to add Cash, Bank, or UPI / Wallet with its own opening balance date.',
+                          style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+                          textAlign: TextAlign.center,
+                        ),
+                      )
+                    else
+                      for (final a in _accounts) ...[
+                        Builder(builder: (ctx) {
+                          final id = a['id'] as int;
+                          final sub = (a['accountSubtype'] as String? ?? a['baseType'] as String? ?? 'bank').toLowerCase();
+                          final subLabel = sub == 'cash' ? 'CASH' : (sub == 'upi' ? 'UPI' : 'BANK');
+                          final openBal = (a['openingBalance'] as num?)?.toDouble() ?? 0.0;
+                          final openDate = (a['openingBalanceDate'] as String? ?? '').trim();
+                          final showOnPdf = ((a['showOnPdf'] as num?)?.toInt() ?? 0) == 1;
+                          final bankName = (a['bankName'] as String? ?? '').trim();
+                          final bankNo = (a['bankAccountNo'] as String? ?? '').trim();
+                          final maskedNo = bankNo.length > 4 ? '••••${bankNo.substring(bankNo.length - 4)}' : bankNo;
+                          final upiId = (a['upiId'] as String? ?? '').trim();
+                          final detailLine = sub == 'bank'
+                              ? [if (bankName.isNotEmpty) bankName, if (maskedNo.isNotEmpty) maskedNo].join(' · ')
+                              : (sub == 'upi' ? upiId : '');
+                          final openDateText = openDate.isEmpty
+                              ? 'All history'
+                              : 'As of ${DatabaseHelper.formatDateString(openDate)}';
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: (sub != 'cash' && showOnPdf) ? cs.primary.withValues(alpha: 0.55) : cs.outlineVariant,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Icon(
+                                        sub == 'cash'
+                                            ? Icons.payments_outlined
+                                            : (sub == 'upi' ? Icons.qr_code_2 : Icons.account_balance_outlined),
+                                        size: 18,
+                                        color: cs.primary,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 4,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
+                                                (a['name'] as String? ?? '').trim(),
+                                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                              ),
+                                              AppUI.tag(subLabel, cs.onSurfaceVariant, fontSize: 9.5, radius: 5),
+                                            ],
+                                          ),
+                                          if (detailLine.isNotEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(top: 2),
+                                              child: Text(
+                                                detailLine,
+                                                style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 2),
+                                            child: Text(
+                                              'Opening ${formatMoney(openBal)} · $openDateText',
+                                              style: kTabularStyle.copyWith(fontSize: 11.5, color: cs.onSurfaceVariant),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Edit account',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.edit_outlined, size: 18),
+                                      onPressed: () async {
+                                        final saved = await ErpAdvancedSheets.showAccountEditorDialog(
+                                          context,
+                                          existing: a,
+                                          countryCode: _countryCode,
+                                        );
+                                        if (saved && mounted) await _reloadAccounts();
+                                      },
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Delete account',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                                      onPressed: () async {
+                                        final ok = await showDialog<bool>(
+                                          context: context,
+                                          builder: (dCtx) => AlertDialog(
+                                            title: const Text('Delete Account?'),
+                                            content: Text('Remove "${a['name'] ?? ''}"? Historical transactions remain in Cash/Bank totals.'),
+                                            actions: [
+                                              TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
+                                              FilledButton(onPressed: () => Navigator.pop(dCtx, true), child: const Text('Delete')),
+                                            ],
+                                          ),
+                                        );
+                                        if (ok != true) return;
+                                        await DatabaseHelper.deleteCashAccount(id);
+                                        await _reloadAccounts();
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                if (sub != 'cash') ...[
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: [
+                                      Text(
+                                        sub == 'upi' ? 'Show QR on PDFs' : 'Show on PDFs',
+                                        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant, fontWeight: FontWeight.w500),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      SizedBox(
+                                        height: 28,
+                                        child: Transform.scale(
+                                          scale: 0.85,
+                                          child: Switch(
+                                            value: showOnPdf,
+                                            onChanged: (v) async {
+                                              await DatabaseHelper.setAccountShowOnPdf(id, v);
+                                              await _reloadAccounts();
+                                            },
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    // Keep total snapshot subtle inside header subtitle (no 3 summary boxes)
+                    if (_accounts.isNotEmpty)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Live Totals — Cash ${formatMoney(_acctCashTotal)} · Bank ${formatMoney(_acctBankTotal)}${_acctUpiTotal.abs() > 0.005 || _accounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi') ? ' · UPI ${formatMoney(_acctUpiTotal)}' : ''}',
+                          style: kTabularStyle.copyWith(fontSize: 11.5, color: cs.onSurfaceVariant),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -14210,14 +14361,15 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
                 final effectiveMode = effectiveType == 'none' ? 'exclusive' : _taxMode;
                 final effectiveRegNo = effectiveType == 'none' ? '' : _taxRegNoC.text.trim();
                 final effectiveCurrency = _currencyC.text.trim().isEmpty ? _currencySymbol : _currencyC.text.trim();
+                final pdfPay = await DatabaseHelper.getPdfPaymentDetails();
                 await DatabaseHelper.saveBusinessInfo(
                   _nameC.text.trim(),
                   _phoneC.text.trim(),
                   _phone2C.text.trim(),
                   _emailC.text.trim(),
                   _addressC.text.trim(),
-                  _upiC.text.trim(),
-                  _upiNameC.text.trim(),
+                  pdfPay['upiId'] ?? '',
+                  pdfPay['upiName'] ?? '',
                   taxProfile: _taxProfile,
                   taxType: effectiveType,
                   taxRate: effectiveRate,
@@ -14231,15 +14383,15 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
                   fyStartMonth: _fyStartMonth,
                   countryCode: _countryCode,
                   currencySymbol: effectiveCurrency,
-                  bankName: _bankNameC.text.trim(),
-                  bankAccountName: _bankAcctNameC.text.trim(),
-                  bankAccountNo: _bankAcctNoC.text.trim(),
-                  bankCode: _bankCodeC.text.trim(),
-                  bankExtra: _bankExtraC.text.trim(),
-                  paymentLink: _paymentLinkC.text.trim(),
-                  openingCashBalance: double.tryParse(_openingCashC.text.trim()) ?? 0.0,
-                  openingBankBalance: double.tryParse(_openingBankC.text.trim()) ?? 0.0,
-                  openingBalanceDate: _openingBalanceDate,
+                  bankName: pdfPay['bankName'] ?? '',
+                  bankAccountName: pdfPay['bankAccountName'] ?? '',
+                  bankAccountNo: pdfPay['bankAccountNo'] ?? '',
+                  bankCode: pdfPay['bankCode'] ?? '',
+                  bankExtra: pdfPay['bankExtra'] ?? '',
+                  paymentLink: pdfPay['paymentLink'] ?? '',
+                  openingCashBalance: 0.0,
+                  openingBankBalance: 0.0,
+                  openingBalanceDate: '',
                   enableRcm: _enableRcm ? 1 : 0,
                   b2clThreshold: (double.tryParse(_b2clThresholdC.text.trim()) ?? 100000.0).clamp(0.0, double.infinity),
                 );
@@ -14264,6 +14416,12 @@ class PartiesManagementScreen extends StatelessWidget {
     final isShort = AdaptiveLayout.of(context).isPhoneLandscape;
     final hideShellChrome = AppUI.shouldHideShellChrome(context);
     final tabBar = AppUI.pillTabBar(context, [Tab(text: l10n.tabCustomers), Tab(text: l10n.tabSuppliers)]);
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      title: 'Export Parties',
+      reports: const [ExportReportType.partiesCustomers, ExportReportType.partiesSuppliers],
+      matchTabIndex: true,
+    );
     return DefaultTabController(
     length: 2,
     child: Scaffold(
@@ -14273,14 +14431,7 @@ class PartiesManagementScreen extends StatelessWidget {
               toolbarHeight: isShort ? 40 : null,
               centerTitle: !AdaptiveLayout.of(context).isLargeShell,
               title: Text(l10n.partiesTitle),
-              actions: [
-                AppUI.exportIconButton(
-                  context,
-                  title: 'Export Parties',
-                  reports: const [ExportReportType.partiesCustomers, ExportReportType.partiesSuppliers],
-                  matchTabIndex: true,
-                ),
-              ],
+              actions: [exportBtn],
               bottom: isShort
                   ? PreferredSize(
                       preferredSize: const Size.fromHeight(36),
@@ -14290,7 +14441,7 @@ class PartiesManagementScreen extends StatelessWidget {
             ),
       body: Column(
         children: [
-          if (hideShellChrome) AppUI.shellTopBar(context, tabBar: tabBar),
+          if (hideShellChrome) AppUI.shellTopBar(context, tabBar: tabBar, trailing: [exportBtn]),
           const Expanded(
             child: TabBarView(children: [_PartiesListTab(partyType: 'Customer'), _PartiesListTab(partyType: 'Supplier')]),
           ),
@@ -15102,6 +15253,7 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
     final name = _customer['name'] as String? ?? '', isBl = (_customer['isBlacklisted'] as int? ?? 0) == 1, owed = (_stats['owedBalance'] as double?) ?? 0.0, ref = (_stats['refundBalance'] as double?) ?? 0.0;
     final partyNum = (_customer['customerNumber'] as String? ?? '').trim();
     final taxRegNo = (_customer['taxRegNo'] as String? ?? '').trim();
+    final stateCode = (_customer['stateCode'] as String? ?? '').trim().toUpperCase();
     final rMeta = regionMeta(s.activeCountryCode);
     final taxRegLabel = (rMeta['taxRegLabel'] as String? ?? 'Tax Reg No.').trim();
     final termDays = _customer['paymentTermDays'] as int?;
@@ -15210,12 +15362,16 @@ class _PartyProfileScreenState extends State<PartyProfileScreen> {
                             Icon(Icons.badge_outlined, size: 16, color: cs.primary),
                             const SizedBox(width: 8),
                             Expanded(child: Text('$taxRegLabel: $taxRegNo', style: const TextStyle(fontSize: 13))),
+                            if (stateCode.isNotEmpty)
+                              AppUI.tag(stateCode, cs.primary, fontSize: 10, radius: 5, margin: const EdgeInsets.only(right: 6)),
                             Icon(Icons.copy_outlined, size: 14, color: Theme.of(context).textTheme.bodySmall?.color),
                           ],
                         ),
                       ),
                     ),
-                  ),
+                  )
+                else if (stateCode.isNotEmpty)
+                  _InfoRow(icon: Icons.location_city_outlined, text: 'State Code: $stateCode'),
                 if (hasTerms) _InfoRow(icon: Icons.event_repeat_outlined, text: 'Payment Terms: ${DatabaseHelper.formatPaymentTerms(termDays)}'),
                 if (hasBank) ...[
                   const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Divider(height: 1)),
@@ -15613,6 +15769,7 @@ class _NewCustomerOrderScreenState extends State<NewCustomerOrderScreen> {
     final items = await DatabaseHelper.getItems(), customers = await DatabaseHelper.getCustomers();
     final biz = await DatabaseHelper.getBusinessInfo();
     final cashAccts = await DatabaseHelper.getCashAccounts();
+    final lastAcctId = await DatabaseHelper.getLastUsedCashAccountId();
     if (!mounted) return;
     final tType = (biz['taxType'] as String? ?? 'none').trim().toLowerCase();
     final tRate = tType == 'none' ? 0.0 : ((biz['taxRate'] as num?)?.toDouble() ?? 0.0);
@@ -15621,7 +15778,11 @@ class _NewCustomerOrderScreenState extends State<NewCustomerOrderScreen> {
       _items = items;
       _customers = customers;
       _cashAccounts = cashAccts;
-      _selectedCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccts, _selectedPaymentMethod);
+      _selectedCashAccountId = DatabaseHelper.pickDefaultCashAccountId(
+        cashAccts,
+        _selectedPaymentMethod,
+        preferredId: lastAcctId,
+      );
       if (_selectedCustomerId == null &&
           widget.initialCustomerId != null &&
           customers.any((c) => c['id'] == widget.initialCustomerId)) {
@@ -15725,6 +15886,9 @@ class _NewCustomerOrderScreenState extends State<NewCustomerOrderScreen> {
         } catch (e) {
           debugPrint('Failed to save staged order attachment ${f.name}: $e');
         }
+      }
+      if (advDeposit > 0 && _selectedCashAccountId != null) {
+        await DatabaseHelper.setLastUsedCashAccountId(_selectedCashAccountId);
       }
       if (!mounted) return;
       final attSuffix = attSaved > 0 ? ' ($attSaved attachment${attSaved == 1 ? '' : 's'})' : '';
@@ -16283,6 +16447,7 @@ class _NewVendorOrderScreenState extends State<NewVendorOrderScreen> {
     final items = await DatabaseHelper.getItems();
     final biz = await DatabaseHelper.getBusinessInfo();
     final cashAccts = await DatabaseHelper.getCashAccounts();
+    final lastAcctId = await DatabaseHelper.getLastUsedCashAccountId();
     if (!mounted) return;
     final tType = (biz['taxType'] as String? ?? 'none').trim().toLowerCase();
     final tRate = tType == 'none' ? 0.0 : ((biz['taxRate'] as num?)?.toDouble() ?? 0.0);
@@ -16291,7 +16456,11 @@ class _NewVendorOrderScreenState extends State<NewVendorOrderScreen> {
       _suppliers = suppliers;
       _inventoryItems = items;
       _cashAccounts = cashAccts;
-      _selectedCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccts, _selectedPaymentMethod);
+      _selectedCashAccountId = DatabaseHelper.pickDefaultCashAccountId(
+        cashAccts,
+        _selectedPaymentMethod,
+        preferredId: lastAcctId,
+      );
       if (_selectedSupplierId == null &&
           widget.initialSupplierId != null &&
           suppliers.any((s) => s['id'] == widget.initialSupplierId)) {
@@ -16527,6 +16696,9 @@ class _NewVendorOrderScreenState extends State<NewVendorOrderScreen> {
         } catch (e) {
           debugPrint('Failed to save staged attachment ${f.name}: $e');
         }
+      }
+      if (amountPaid > 0 && _selectedCashAccountId != null) {
+        await DatabaseHelper.setLastUsedCashAccountId(_selectedCashAccountId);
       }
       if (!mounted) return;
       final attSuffix = attSaved > 0 ? ' ($attSaved attachment${attSaved == 1 ? '' : 's'})' : '';
@@ -17041,6 +17213,16 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
         ),
       ),
     );
+    final exportBtn = isScoped
+        ? null
+        : AppUI.exportIconButton(
+            context,
+            title: isVendor ? 'Export A/P Ledger' : 'Export A/R Ledger',
+            tooltip: 'Export Payments',
+            reports: isVendor
+                ? const [ExportReportType.apOpenBills, ExportReportType.apPayments]
+                : const [ExportReportType.arOpenInvoices, ExportReportType.arCollections],
+          );
     return DefaultTabController(length: 2, initialIndex: _initialTabIndex, child: Scaffold(
       appBar: hideShellChrome
           ? null
@@ -17064,14 +17246,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                             style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                           ),
                         ),
-                      AppUI.exportIconButton(
-                        context,
-                        title: isVendor ? 'Export A/P Ledger' : 'Export A/R Ledger',
-                        tooltip: 'Export Payments',
-                        reports: isVendor
-                            ? const [ExportReportType.apOpenBills, ExportReportType.apPayments]
-                            : const [ExportReportType.arOpenInvoices, ExportReportType.arCollections],
-                      ),
+                      if (exportBtn != null) exportBtn,
                       arApSwitch,
                     ],
               bottom: isShort
@@ -17097,6 +17272,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                       label: Text(isVendor ? 'Bulk Pay' : 'Bulk Settle', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                       style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                     ),
+                  if (exportBtn != null) exportBtn,
                   arApSwitch,
                 ],
               ),
@@ -17195,7 +17371,11 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                           final col = isCancelled ? Colors.redAccent : (isRef ? Colors.green : Colors.redAccent);
                           final poLabel = (g['poNumber'] as String? ?? '').isNotEmpty ? g['poNumber'] as String : 'PO-#$poId';
                           final billNum = (g['billNumber'] as String? ?? '').trim();
-                          final docText = billNum.isNotEmpty && billNum != poLabel ? '$billNum · $poLabel' : poLabel;
+                          final vendorOrderRef = (g['vendorOrderRef'] as String? ?? '').trim();
+                          final docText = [
+                            if (billNum.isNotEmpty && billNum != poLabel) '$billNum · $poLabel' else poLabel,
+                            if (vendorOrderRef.isNotEmpty) 'SO: $vendorOrderRef',
+                          ].join(' · ');
                           final dateText = DatabaseHelper.formatDateString(g['orderDate'] as String?);
                           final muted = Theme.of(context).colorScheme.onSurfaceVariant;
                           final actionBtn = FilledButton.tonal(
@@ -17346,6 +17526,7 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
             final poId = g['id'] as int?;
             final attCount = poId != null ? (_docAttachmentCounts[poId] ?? 0) : 0;
             final billNum = (g['billNumber'] as String? ?? '').trim();
+            final vendorOrderRef = (g['vendorOrderRef'] as String? ?? '').trim();
             final supplierName = (g['supplierName'] as String? ?? 'Unknown').trim();
             final phone = (g['phone'] as String? ?? '').trim();
             final phone2 = (g['phone2'] as String? ?? '').trim();
@@ -17394,6 +17575,14 @@ class _PaymentLedgerScreenState extends State<PaymentLedgerScreen> {
                             copyValue: billNum,
                             copyLabel: 'Supplier Bill No.',
                             style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 12.5, fontWeight: FontWeight.w500),
+                          ),
+                        if (vendorOrderRef.isNotEmpty)
+                          AppUI.copyableInline(
+                            context,
+                            text: '• SO: $vendorOrderRef',
+                            copyValue: vendorOrderRef,
+                            copyLabel: 'Supplier SO / Ref',
+                            style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 11.5, fontWeight: FontWeight.w500),
                           ),
                       ],
                     ),
@@ -19281,7 +19470,27 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
         }
       },
     );
-    return DefaultTabController(key: ValueKey('fin_reports_tabs_$showGl'), length: tabs.length, child: Scaffold(
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      title: 'Export Financial Reports',
+      tooltip: 'Export Reports',
+      reports: [
+        ExportReportType.profitAndLoss,
+        ExportReportType.agingSummary,
+        ExportReportType.taxFiling,
+        ExportReportType.inventoryValuation,
+        if (showGl) ExportReportType.trialBalance,
+        if (showGl) ExportReportType.balanceSheet,
+      ],
+      period: _period,
+      customStart: _customStart,
+      customEnd: _customEnd,
+      matchTabIndex: true,
+    );
+    return DefaultTabController(
+      key: ValueKey('fin_reports_tabs_$showGl'),
+      length: tabs.length,
+      child: Scaffold(
       appBar: hideShellChrome
           ? null
           : AppBar(
@@ -19295,23 +19504,7 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
                     )
                   : reportTabBar,
               actions: [
-                AppUI.exportIconButton(
-                  context,
-                  title: 'Export Financial Reports',
-                  tooltip: 'Export Reports',
-                  reports: [
-                    ExportReportType.profitAndLoss,
-                    ExportReportType.agingSummary,
-                    ExportReportType.taxFiling,
-                    ExportReportType.inventoryValuation,
-                    if (showGl) ExportReportType.trialBalance,
-                    if (showGl) ExportReportType.balanceSheet,
-                  ],
-                  period: _period,
-                  customStart: _customStart,
-                  customEnd: _customEnd,
-                  matchTabIndex: true,
-                ),
+                exportBtn,
                 periodPill,
               ],
             ),
@@ -19321,7 +19514,7 @@ class _FinancialReportsScreenState extends State<FinancialReportsScreen> {
             AppUI.shellTopBar(
               context,
               tabBar: reportTabBar,
-              trailing: [periodPill],
+              trailing: [exportBtn, periodPill],
             ),
           Expanded(
             child: _loading
@@ -19558,14 +19751,15 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
   double _totalExpense = 0.0, _totalRevenue = 0.0;
-  double _cashBalance = 0.0, _bankBalance = 0.0;
+  double _cashBalance = 0.0, _bankBalance = 0.0, _upiBalance = 0.0, _totalLiquidBalance = 0.0;
   List<Map<String, dynamic>> _customAccounts = const [];
   String _openingDate = '';
   int _fyStartMonth = 4;
 
   String _sortMode = 'Date (Newest)';
   String _filterMode = 'All'; // All, Expenses, Revenues, Transfers
-  String _filterAccount = 'All'; // All, Cash, Bank
+  String _filterAccount = 'All'; // All, Cash, Bank, UPI
+  int? _filterAccountId; // When non-null, filters to a specific cash_accounts row
   String _filterCategory = '';
   String _filterSubcategory = '';
   String _filterVendor = '';
@@ -19591,7 +19785,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
   int get _activeFilterCount {
     int c = 0;
     if (_filterMode != 'All') c++;
-    if (_filterAccount != 'All') c++;
+    if (_filterAccount != 'All' || _filterAccountId != null) c++;
     if (_filterCategory.isNotEmpty) c++;
     if (_filterSubcategory.isNotEmpty) c++;
     if (_filterVendor.isNotEmpty) c++;
@@ -19671,6 +19865,42 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
 
   String _acctLabel(String acct) => acct.toLowerCase() == 'bank' ? 'Bank' : 'Cash';
 
+  /// Matches `PaymentHistoryScreen` by merging the payment method with the
+  /// configured Cash/Bank/UPI sub-account name into a single compact label.
+  String _expensePaymentLabel(Map<String, dynamic> e, {required bool isTransfer}) {
+    String nameFor(dynamic rawId, String fallbackType) {
+      if (rawId is int) {
+        for (final a in _customAccounts) {
+          if (a['id'] == rawId) {
+            final n = (a['name'] as String? ?? '').trim();
+            if (n.isNotEmpty) return n;
+          }
+        }
+      }
+      return _acctLabel(fallbackType);
+    }
+
+    final mth = (e['paymentMethod'] as String? ?? '').trim();
+    final fromAcct = DatabaseHelper.normalizeAccountType(
+      (e['accountType'] as String?) ?? '',
+      fallbackMethod: mth,
+    );
+    if (isTransfer) {
+      final toAcct = ((e['toAccountType'] as String?) ?? '').trim().toLowerCase();
+      return '${nameFor(e['cashAccountId'], fromAcct)} → ${nameFor(e['toCashAccountId'], toAcct)}';
+    }
+    final acctId = e['cashAccountId'];
+    if (acctId is int) {
+      for (final a in _customAccounts) {
+        if (a['id'] == acctId) {
+          final n = (a['name'] as String? ?? '').trim();
+          if (n.isNotEmpty) return n;
+        }
+      }
+    }
+    return mth;
+  }
+
   @override
   void initState() { super.initState(); _load(); }
   @override
@@ -19698,20 +19928,39 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       data = data.where((e) => (e['type'] as String? ?? 'Expense') == 'Transfer').toList();
     }
 
-    // Filter by account
-    if (_filterAccount != 'All') {
+    final loadedAccounts = List<Map<String, dynamic>>.from(balances['accounts'] as List? ?? const []);
+    final acctSubtypeById = <int, String>{
+      for (final a in loadedAccounts)
+        if (a['id'] is int)
+          a['id'] as int: (a['accountSubtype'] as String? ?? a['baseType'] as String? ?? 'bank').toLowerCase(),
+    };
+
+    // Filter by specific account chip or subtype/baseType bucket
+    if (_filterAccountId != null) {
+      final targetId = _filterAccountId!;
+      data = data.where((e) {
+        final t = (e['type'] as String? ?? 'Expense');
+        if (t == 'Transfer') {
+          return e['cashAccountId'] == targetId || e['toCashAccountId'] == targetId;
+        }
+        return e['cashAccountId'] == targetId;
+      }).toList();
+    } else if (_filterAccount != 'All') {
       final target = _filterAccount.toLowerCase();
       data = data.where((e) {
         final t = (e['type'] as String? ?? 'Expense');
-        final fromA = DatabaseHelper.normalizeAccountType(
-          (e['accountType'] as String?) ?? '',
-          fallbackMethod: (e['paymentMethod'] as String?) ?? '',
-        );
-        if (t == 'Transfer') {
-          final toA = ((e['toAccountType'] as String?) ?? '').toLowerCase();
-          return fromA == target || toA == target;
+        String resolveSub(dynamic acctId, String rawType, String method) {
+          if (acctId is int && acctSubtypeById.containsKey(acctId)) {
+            return acctSubtypeById[acctId]!;
+          }
+          return DatabaseHelper.normalizeAccountType(rawType, fallbackMethod: method);
         }
-        return fromA == target;
+        final fromSub = resolveSub(e['cashAccountId'], (e['accountType'] as String?) ?? '', (e['paymentMethod'] as String?) ?? '');
+        if (t == 'Transfer') {
+          final toSub = resolveSub(e['toCashAccountId'], (e['toAccountType'] as String?) ?? '', '');
+          return fromSub == target || toSub == target;
+        }
+        return fromSub == target;
       }).toList();
     }
 
@@ -19777,7 +20026,9 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       _totalExpense = tExp;
       _cashBalance = (balances['cash'] as num?)?.toDouble() ?? 0.0;
       _bankBalance = (balances['bank'] as num?)?.toDouble() ?? 0.0;
-      _customAccounts = List<Map<String, dynamic>>.from(balances['accounts'] as List? ?? const []);
+      _upiBalance = (balances['upi'] as num?)?.toDouble() ?? 0.0;
+      _totalLiquidBalance = (balances['total'] as num?)?.toDouble() ?? (_cashBalance + _bankBalance + _upiBalance);
+      _customAccounts = loadedAccounts;
       _openingDate = (balances['openingDate'] as String?) ?? '';
       _fyStartMonth = fyMonth;
       _expenseCatTree = expTree;
@@ -19834,7 +20085,9 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
           AppUI.filterChipGroup(
             context,
             label: l10n.filterAccount,
-            options: const ['All', 'Cash', 'Bank'],
+            options: (_upiBalance.abs() > 0.005 || _customAccounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi'))
+                ? const ['All', 'Cash', 'Bank', 'UPI']
+                : const ['All', 'Cash', 'Bank'],
             selected: tmpAcct,
             onSelected: (v) => ctxSetSt(() => tmpAcct = v),
           ),
@@ -19920,6 +20173,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
         setState(() {
           _filterMode = 'All';
           _filterAccount = 'All';
+          _filterAccountId = null;
           _filterCategory = '';
           _filterSubcategory = '';
           _filterVendor = '';
@@ -19932,6 +20186,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       onApply: () {
         setState(() {
           _filterMode = tmpType;
+          if (tmpAcct != _filterAccount) _filterAccountId = null;
           _filterAccount = tmpAcct;
           _filterCategory = tmpCat;
           _filterSubcategory = tmpSub;
@@ -20197,8 +20452,9 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       toAccountType = accountType == 'cash' ? 'bank' : 'cash';
     }
     final cashAccounts = await DatabaseHelper.getCashAccounts();
+    final lastAcctId = await DatabaseHelper.getLastUsedCashAccountId();
     int? selectedCashAccountId = existing?['cashAccountId'] as int? ??
-        DatabaseHelper.pickDefaultCashAccountId(cashAccounts, accountType);
+        DatabaseHelper.pickDefaultCashAccountId(cashAccounts, accountType, preferredId: isEdit ? null : lastAcctId);
     int? selectedToCashAccountId = existing?['toCashAccountId'] as int? ??
         DatabaseHelper.pickDefaultCashAccountId(cashAccounts, toAccountType);
     if (selectedCashAccountId != null && !cashAccounts.any((a) => a['id'] == selectedCashAccountId)) {
@@ -20207,7 +20463,29 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
     if (selectedToCashAccountId != null && !cashAccounts.any((a) => a['id'] == selectedToCashAccountId)) {
       selectedToCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, toAccountType);
     }
+    if (entryType == 'Transfer' && cashAccounts.length >= 2 && selectedCashAccountId == selectedToCashAccountId) {
+      final alt = cashAccounts.firstWhere((a) => a['id'] != selectedCashAccountId, orElse: () => cashAccounts.first);
+      selectedToCashAccountId = alt['id'] as int?;
+    }
     if (!mounted) return;
+    String baseTypeForAcct(int? id, String fallback) {
+      if (id == null) return fallback;
+      for (final a in cashAccounts) {
+        if (a['id'] == id) return (a['baseType'] as String? ?? fallback).toLowerCase() == 'cash' ? 'cash' : 'bank';
+      }
+      return fallback;
+    }
+    String nameForAcct(int? id, String fallbackType) {
+      if (id != null) {
+        for (final a in cashAccounts) {
+          if (a['id'] == id) {
+            final n = (a['name'] as String? ?? '').trim();
+            if (n.isNotEmpty) return n;
+          }
+        }
+      }
+      return _acctLabel(fallbackType);
+    }
     bool isReimbursement = (existing?['isReimbursement'] as int? ?? 0) == 1;
     DateTime dt = DateTime.tryParse(existing?['date'] as String? ?? '') ?? DateTime.now();
     final stagedFiles = <({String name, Uint8List bytes})>[];
@@ -20219,8 +20497,12 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       onSave: () async {
         final dateIso = DatabaseHelper.isoDate(dt);
         final parsedAmt = double.parse(amtC.text);
+        final effFromBase = cashAccounts.isNotEmpty ? baseTypeForAcct(selectedCashAccountId, accountType) : accountType;
+        final effToBase = cashAccounts.isNotEmpty ? baseTypeForAcct(selectedToCashAccountId, toAccountType) : toAccountType;
         final effectiveCat = entryType == 'Transfer'
-            ? '${_acctLabel(accountType)} → ${_acctLabel(toAccountType)}'
+            ? (cashAccounts.length >= 2
+                ? '${nameForAcct(selectedCashAccountId, effFromBase)} → ${nameForAcct(selectedToCashAccountId, effToBase)}'
+                : '${_acctLabel(effFromBase)} → ${_acctLabel(effToBase)}')
             : cat;
         final effectiveSub = entryType == 'Transfer' ? '' : subcat.trim();
         if (isEdit) {
@@ -20234,8 +20516,8 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
             entryType == 'Transfer' ? '' : vendor.trim(),
             noteC.text.trim(),
             subcategory: effectiveSub,
-            accountType: accountType,
-            toAccountType: entryType == 'Transfer' ? toAccountType : '',
+            accountType: effFromBase,
+            toAccountType: entryType == 'Transfer' ? effToBase : '',
             isReimbursement: (entryType == 'Expense' && isReimbursement) ? 1 : 0,
             cashAccountId: cashAccounts.isNotEmpty ? selectedCashAccountId : null,
             toCashAccountId: (cashAccounts.isNotEmpty && entryType == 'Transfer') ? selectedToCashAccountId : null,
@@ -20250,12 +20532,15 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
             entryType == 'Transfer' ? '' : vendor.trim(),
             noteC.text.trim(),
             subcategory: effectiveSub,
-            accountType: accountType,
-            toAccountType: entryType == 'Transfer' ? toAccountType : '',
+            accountType: effFromBase,
+            toAccountType: entryType == 'Transfer' ? effToBase : '',
             isReimbursement: (entryType == 'Expense' && isReimbursement) ? 1 : 0,
             cashAccountId: cashAccounts.isNotEmpty ? selectedCashAccountId : null,
             toCashAccountId: (cashAccounts.isNotEmpty && entryType == 'Transfer') ? selectedToCashAccountId : null,
           );
+          if (cashAccounts.isNotEmpty) {
+            await DatabaseHelper.setLastUsedCashAccountId(selectedCashAccountId);
+          }
           for (final f in stagedFiles) {
             try {
               await DatabaseHelper.saveVerifiedAttachment(
@@ -20321,30 +20606,12 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
               },
             ),
             if (isTransfer) ...[
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text('Transfer Direction', style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color, fontWeight: FontWeight.w600)),
-              ),
-              const SizedBox(height: 6),
-              AppUI.pillToggle<String>(
-                ctx,
-                selected: accountType,
-                expand: true,
-                onChanged: (v) => setSt(() {
-                  accountType = v;
-                  toAccountType = v == 'cash' ? 'bank' : 'cash';
-                  if (cashAccounts.isNotEmpty) {
-                    selectedCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, accountType);
-                    selectedToCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, toAccountType);
-                  }
-                }),
-                options: const [
-                  (value: 'cash', label: 'Cash → Bank', icon: Icons.account_balance_outlined, activeColor: Colors.blueAccent, tooltip: null),
-                  (value: 'bank', label: 'Bank → Cash', icon: Icons.payments_outlined, activeColor: Colors.blueAccent, tooltip: null),
-                ],
-              ),
-              if (cashAccounts.isNotEmpty) ...[
-                const SizedBox(height: 10),
+              if (cashAccounts.length >= 2) ...[
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Transfer Accounts', style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color, fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     Expanded(
@@ -20360,7 +20627,15 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                               child: Text((a['name'] as String? ?? '').trim(), overflow: TextOverflow.ellipsis),
                             ),
                         ],
-                        onChanged: (v) => setSt(() => selectedCashAccountId = v),
+                        onChanged: (v) => setSt(() {
+                          selectedCashAccountId = v;
+                          accountType = baseTypeForAcct(v, accountType);
+                          if (selectedToCashAccountId == v) {
+                            final alt = cashAccounts.firstWhere((a) => a['id'] != v, orElse: () => cashAccounts.first);
+                            selectedToCashAccountId = alt['id'] as int?;
+                            toAccountType = baseTypeForAcct(selectedToCashAccountId, toAccountType);
+                          }
+                        }),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -20377,9 +20652,40 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                               child: Text((a['name'] as String? ?? '').trim(), overflow: TextOverflow.ellipsis),
                             ),
                         ],
-                        onChanged: (v) => setSt(() => selectedToCashAccountId = v),
+                        onChanged: (v) => setSt(() {
+                          selectedToCashAccountId = v;
+                          toAccountType = baseTypeForAcct(v, toAccountType);
+                          if (selectedCashAccountId == v) {
+                            final alt = cashAccounts.firstWhere((a) => a['id'] != v, orElse: () => cashAccounts.first);
+                            selectedCashAccountId = alt['id'] as int?;
+                            accountType = baseTypeForAcct(selectedCashAccountId, accountType);
+                          }
+                        }),
                       ),
                     ),
+                  ],
+                ),
+              ] else ...[
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Transfer Direction', style: TextStyle(fontSize: 12, color: Theme.of(ctx).textTheme.bodySmall?.color, fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(height: 6),
+                AppUI.pillToggle<String>(
+                  ctx,
+                  selected: accountType,
+                  expand: true,
+                  onChanged: (v) => setSt(() {
+                    accountType = v;
+                    toAccountType = v == 'cash' ? 'bank' : 'cash';
+                    if (cashAccounts.isNotEmpty) {
+                      selectedCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, accountType);
+                      selectedToCashAccountId = DatabaseHelper.pickDefaultCashAccountId(cashAccounts, toAccountType);
+                    }
+                  }),
+                  options: const [
+                    (value: 'cash', label: 'Cash → Bank', icon: Icons.account_balance_outlined, activeColor: Colors.blueAccent, tooltip: null),
+                    (value: 'bank', label: 'Bank → Cash', icon: Icons.payments_outlined, activeColor: Colors.blueAccent, tooltip: null),
                   ],
                 ),
               ],
@@ -20724,6 +21030,14 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
       onPressed: _showFilterSheet,
       tooltip: 'Filter & Sort entries',
     );
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      tooltip: 'Export Expense & Revenue',
+      reports: const [ExportReportType.expenseRevenue],
+      period: exportPeriod,
+      customStart: _customDateRange?.start,
+      customEnd: _customDateRange?.end,
+    );
     return Scaffold(
       appBar: hideShellChrome
           ? null
@@ -20738,14 +21052,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                     tooltip: 'Log Entry',
                     onPressed: () => _showEntryDialog(),
                   ),
-                AppUI.exportIconButton(
-                  context,
-                  tooltip: 'Export Expense & Revenue',
-                  reports: const [ExportReportType.expenseRevenue],
-                  period: exportPeriod,
-                  customStart: _customDateRange?.start,
-                  customEnd: _customDateRange?.end,
-                ),
+                exportBtn,
                 IconButton(
                   icon: const Icon(Icons.category_outlined, size: 21),
                   tooltip: 'Manage Categories',
@@ -20771,6 +21078,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                         tooltip: 'Log Entry',
                         onPressed: () => _showEntryDialog(),
                       ),
+                    exportBtn,
                     filterBtn,
                     IconButton(
                       icon: const Icon(Icons.category_outlined, size: 20),
@@ -20806,6 +21114,12 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                         Icon(Icons.account_balance_outlined, size: 13, color: cs.primary),
                         const SizedBox(width: 4),
                         Text(formatMoney(_bankBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                        if (_upiBalance.abs() > 0.005 || _customAccounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi')) ...[
+                          const SizedBox(width: 12),
+                          Icon(Icons.qr_code_2, size: 13, color: cs.primary),
+                          const SizedBox(width: 4),
+                          Text(formatMoney(_upiBalance), style: kTabularStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                        ],
                         const SizedBox(width: 12),
                         Text('${_entries.length} txn', style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color)),
                       ],
@@ -20853,72 +21167,140 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                   ],
                 ),
                 const Divider(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Icon(Icons.payments_outlined, size: 15, color: cs.primary),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              'Cash: ${formatMoney(_cashBalance)}',
-                              overflow: TextOverflow.ellipsis,
-                              style: kTabularStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w600),
+                Builder(builder: (chipCtx) {
+                  final hasUpi = _upiBalance.abs() > 0.005 ||
+                      _customAccounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi');
+                  Widget balChip({
+                    required String label,
+                    required bool selected,
+                    required VoidCallback onTap,
+                    IconData? icon,
+                  }) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: onTap,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: selected ? cs.primaryContainer : cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: selected ? cs.primary : cs.outlineVariant,
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Icon(Icons.account_balance_outlined, size: 15, color: cs.primary),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              'Bank: ${formatMoney(_bankBalance)}',
-                              overflow: TextOverflow.ellipsis,
-                              style: kTabularStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_openingDate.isNotEmpty)
-                      Tooltip(
-                        message: 'Balances calculated from ${DatabaseHelper.formatDateString(_openingDate)}',
-                        child: Icon(Icons.info_outline, size: 14, color: Theme.of(context).textTheme.bodySmall?.color),
-                      ),
-                  ],
-                ),
-                if (_customAccounts.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final a in _customAccounts)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: () async {
-                                await ErpAdvancedSheets.showCashAccountsSheet(context);
-                                if (mounted) _load();
-                              },
-                              child: AppUI.tag(
-                                '${(a['name'] as String? ?? '').trim()}: ${formatMoney((a['balance'] as num?)?.toDouble() ?? 0.0)}',
-                                cs.onSurfaceVariant,
-                                fontSize: 10.5,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (icon != null) ...[
+                                Icon(icon, size: 13, color: selected ? cs.onPrimaryContainer : cs.onSurfaceVariant),
+                                const SizedBox(width: 4),
+                              ],
+                              Text(
+                                label,
+                                style: kTabularStyle.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                  color: selected ? cs.onPrimaryContainer : cs.onSurface,
+                                ),
                               ),
-                            ),
+                            ],
                           ),
-                      ],
-                    ),
-                  ),
-                ],
+                        ),
+                      ),
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              balChip(
+                                label: 'All · ${formatMoney(_totalLiquidBalance)}',
+                                selected: _filterAccount == 'All' && _filterAccountId == null,
+                                onTap: () {
+                                  setState(() { _filterAccount = 'All'; _filterAccountId = null; });
+                                  _load();
+                                },
+                              ),
+                              balChip(
+                                label: 'Cash · ${formatMoney(_cashBalance)}',
+                                icon: Icons.payments_outlined,
+                                selected: _filterAccount == 'Cash' && _filterAccountId == null,
+                                onTap: () {
+                                  setState(() {
+                                    final next = (_filterAccount == 'Cash' && _filterAccountId == null) ? 'All' : 'Cash';
+                                    _filterAccount = next;
+                                    _filterAccountId = null;
+                                  });
+                                  _load();
+                                },
+                              ),
+                              balChip(
+                                label: 'Bank · ${formatMoney(_bankBalance)}',
+                                icon: Icons.account_balance_outlined,
+                                selected: _filterAccount == 'Bank' && _filterAccountId == null,
+                                onTap: () {
+                                  setState(() {
+                                    final next = (_filterAccount == 'Bank' && _filterAccountId == null) ? 'All' : 'Bank';
+                                    _filterAccount = next;
+                                    _filterAccountId = null;
+                                  });
+                                  _load();
+                                },
+                              ),
+                              if (hasUpi)
+                                balChip(
+                                  label: 'UPI · ${formatMoney(_upiBalance)}',
+                                  icon: Icons.qr_code_2,
+                                  selected: _filterAccount == 'UPI' && _filterAccountId == null,
+                                  onTap: () {
+                                    setState(() {
+                                      final next = (_filterAccount == 'UPI' && _filterAccountId == null) ? 'All' : 'UPI';
+                                      _filterAccount = next;
+                                      _filterAccountId = null;
+                                    });
+                                    _load();
+                                  },
+                                ),
+                              for (final a in _customAccounts)
+                                if (a['id'] is int)
+                                  balChip(
+                                    label: '${(a['name'] as String? ?? '').trim()} · ${formatMoney((a['balance'] as num?)?.toDouble() ?? 0.0)}',
+                                    selected: _filterAccountId == a['id'],
+                                    onTap: () {
+                                      final id = a['id'] as int;
+                                      setState(() {
+                                        if (_filterAccountId == id) {
+                                          _filterAccountId = null;
+                                          _filterAccount = 'All';
+                                        } else {
+                                          _filterAccountId = id;
+                                          _filterAccount = 'All';
+                                        }
+                                      });
+                                      _load();
+                                    },
+                                  ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (_openingDate.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: Tooltip(
+                            message: 'Legacy balances calculated from ${DatabaseHelper.formatDateString(_openingDate)}',
+                            child: Icon(Icons.info_outline, size: 14, color: Theme.of(context).textTheme.bodySmall?.color),
+                          ),
+                        ),
+                    ],
+                  );
+                }),
               ],
             ),
           ),
@@ -20939,6 +21321,7 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                             setState(() {
                               _filterMode = 'All';
                               _filterAccount = 'All';
+                              _filterAccountId = null;
                               _filterCategory = '';
                               _filterVendor = '';
                               _filterDatePreset = 'All Time';
@@ -20981,13 +21364,9 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                           final vNo = (e['voucherNo'] as String? ?? '').trim();
                           final vendor = (e['vendor'] as String? ?? '').trim();
                           final note = (e['notes'] as String? ?? '').trim();
-                          final mth = (e['paymentMethod'] as String? ?? '').trim();
-                          final fromAcct = DatabaseHelper.normalizeAccountType((e['accountType'] as String?) ?? '', fallbackMethod: mth);
-                          final toAcct = ((e['toAccountType'] as String?) ?? '').trim().toLowerCase();
                           final dateStr = DatabaseHelper.formatDateString(e['date']);
-                          final methodLabel = isTransfer
-                              ? '${_acctLabel(fromAcct)} → ${_acctLabel(toAcct)}'
-                              : (mth.isNotEmpty ? mth : rawType);
+                          final resolvedMethod = _expensePaymentLabel(e, isTransfer: isTransfer);
+                          final methodLabel = resolvedMethod.isNotEmpty ? resolvedMethod : rawType;
                           final amtText = '${isTransfer ? '' : ((isRev || isReimb) ? '+' : '- ')}${formatMoney(amount)}';
                           if (!isWide) {
                             final meta = [
@@ -21056,12 +21435,6 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
               final col = isTransfer
                   ? Colors.blueAccent
                   : ((isRev || isReimb) ? Colors.green : Colors.redAccent);
-              final mth = (e['paymentMethod'] as String? ?? '').trim();
-              final fromAcct = DatabaseHelper.normalizeAccountType(
-                (e['accountType'] as String?) ?? '',
-                fallbackMethod: mth,
-              );
-              final toAcct = ((e['toAccountType'] as String?) ?? '').trim().toLowerCase();
 
               final tagType = isTransfer
                   ? 'Transfer'
@@ -21217,10 +21590,8 @@ class _ExpenseRevenueLedgerScreenState extends State<ExpenseRevenueLedgerScreen>
                               copyValue: (e['voucherNo'] as String).trim(),
                               copyLabel: 'Voucher ID',
                             ),
-                          if (isTransfer)
-                            AppUI.tag('${_acctLabel(fromAcct)} → ${_acctLabel(toAcct)}', Colors.blueGrey)
-                          else if (mth.isNotEmpty)
-                            AppUI.tag('Method: $mth', Colors.blueGrey),
+                          if (_expensePaymentLabel(e, isTransfer: isTransfer).isNotEmpty)
+                            AppUI.tag(_expensePaymentLabel(e, isTransfer: isTransfer), Colors.blueGrey),
                           if (attCount > 0)
                             GestureDetector(
                               onTap: () async {
@@ -22055,6 +22426,11 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
         Tab(text: '${l10n.badDebtTabRecovered} (${_recoveries.length})'),
       ],
     );
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      tooltip: 'Export Bad Debt Report',
+      reports: const [ExportReportType.lossesBadDebt],
+    );
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -22064,13 +22440,7 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
                 toolbarHeight: isShort ? 40 : null,
                 centerTitle: !AdaptiveLayout.of(context).isLargeShell,
                 title: Text(l10n.badDebtTitle),
-                actions: [
-                  AppUI.exportIconButton(
-                    context,
-                    tooltip: 'Export Bad Debt Report',
-                    reports: const [ExportReportType.lossesBadDebt],
-                  ),
-                ],
+                actions: [exportBtn],
                 bottom: PreferredSize(
                   preferredSize: Size.fromHeight(isShort ? 36 : (s.isCompact ? 48 : 54)),
                   child: Padding(
@@ -22082,7 +22452,7 @@ class _LossesAndBadDebtScreenState extends State<LossesAndBadDebtScreen> {
         body: AdaptivePageFrame(
           maxWidth: 1440,
           child: Column(children: [
-          if (hideShellChrome) AppUI.shellTopBar(context, tabBar: lossTabs),
+          if (hideShellChrome) AppUI.shellTopBar(context, tabBar: lossTabs, trailing: [exportBtn]),
           _SearchBar(
             controller: _searchCtrl,
             hint: 'Search customer, invoice, PO or ref...',
@@ -23557,6 +23927,13 @@ class VendorOrdersManagerScreen extends StatelessWidget {
       context,
       [Tab(text: l10n.tabPurchaseOrder), Tab(text: l10n.tabVendorBill)],
     );
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      title: 'Export POs & Bills',
+      tooltip: 'Export POs & Bills',
+      reports: const [ExportReportType.apPendingPos, ExportReportType.apOpenBills, ExportReportType.apAllBills],
+      matchTabIndex: true,
+    );
     return DefaultTabController(
     length: 2,
     initialIndex: initialIndex,
@@ -23571,15 +23948,7 @@ class VendorOrdersManagerScreen extends StatelessWidget {
                 padding: const EdgeInsets.only(left: 16.0),
                 child: Text(l10n.posAndBillsTitle, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
               ),
-              actions: [
-                AppUI.exportIconButton(
-                  context,
-                  title: 'Export POs & Bills',
-                  tooltip: 'Export POs & Bills',
-                  reports: const [ExportReportType.apPendingPos, ExportReportType.apOpenBills, ExportReportType.apAllBills],
-                  matchTabIndex: true,
-                ),
-              ],
+              actions: [exportBtn],
               bottom: isShort
                   ? PreferredSize(
                       preferredSize: const Size.fromHeight(36),
@@ -23591,7 +23960,7 @@ class VendorOrdersManagerScreen extends StatelessWidget {
         maxWidth: 1440,
         child: Column(
           children: [
-            if (hideShellChrome) AppUI.shellTopBar(context, tabBar: poTabs),
+            if (hideShellChrome) AppUI.shellTopBar(context, tabBar: poTabs, trailing: [exportBtn]),
             const Expanded(
               child: TabBarView(
                 children: [
@@ -23889,6 +24258,11 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
         ),
       ),
     );
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      tooltip: isAP ? 'Export Debit Notes' : 'Export Credit Notes',
+      reports: isAP ? const [ExportReportType.dnRegister] : const [ExportReportType.cnRegister],
+    );
     return DefaultTabController(
       key: ValueKey('cndn_$_side'),
       length: 3,
@@ -23900,11 +24274,7 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
                 centerTitle: false,
                 title: Text(isAP ? l10n.cndnDebitNotesTitle : l10n.cndnCreditNotesTitle, overflow: TextOverflow.ellipsis),
                 actions: [
-                  AppUI.exportIconButton(
-                    context,
-                    tooltip: isAP ? 'Export Debit Notes' : 'Export Credit Notes',
-                    reports: isAP ? const [ExportReportType.dnRegister] : const [ExportReportType.cnRegister],
-                  ),
+                  exportBtn,
                   cndnSwitch,
                 ],
                 bottom: PreferredSize(
@@ -23921,7 +24291,7 @@ class _CreditDebitNotesScreenState extends State<CreditDebitNotesScreen> {
               AppUI.shellTopBar(
                 context,
                 tabBar: cndnTabs,
-                trailing: [cndnSwitch],
+                trailing: [exportBtn, cndnSwitch],
               ),
             _SearchBar(
               controller: _searchCtrl,
@@ -25678,6 +26048,14 @@ class _DocumentCenterScreenState extends State<DocumentCenterScreen> {
       ),
     );
 
+    final exportBtn = AppUI.exportIconButton(
+      context,
+      title: isAP ? 'Export Purchase Docs' : 'Export Sales Docs',
+      reports: isAP
+          ? const [ExportReportType.apPendingPos, ExportReportType.apOpenBills, ExportReportType.apAllBills, ExportReportType.dnRegister]
+          : const [ExportReportType.arProformas, ExportReportType.arOpenInvoices, ExportReportType.arAllInvoices, ExportReportType.cnRegister],
+      initialReport: isAP ? ExportReportType.apOpenBills : ExportReportType.arOpenInvoices,
+    );
     return DefaultTabController(
       key: ValueKey('doc_mgr_$dropdownVal'),
       length: 3,
@@ -25689,14 +26067,7 @@ class _DocumentCenterScreenState extends State<DocumentCenterScreen> {
                 centerTitle: false,
                 title: Text(isAP ? l10n.docsPurchase : l10n.docsSales, overflow: TextOverflow.ellipsis),
                 actions: [
-                  AppUI.exportIconButton(
-                    context,
-                    title: isAP ? 'Export Purchase Docs' : 'Export Sales Docs',
-                    reports: isAP
-                        ? const [ExportReportType.apPendingPos, ExportReportType.apOpenBills, ExportReportType.apAllBills, ExportReportType.dnRegister]
-                        : const [ExportReportType.arProformas, ExportReportType.arOpenInvoices, ExportReportType.arAllInvoices, ExportReportType.cnRegister],
-                    initialReport: isAP ? ExportReportType.apOpenBills : ExportReportType.arOpenInvoices,
-                  ),
+                  exportBtn,
                   docSwitch,
                 ],
                 bottom: AdaptiveLayout.of(context).isPhoneLandscape
@@ -25714,7 +26085,7 @@ class _DocumentCenterScreenState extends State<DocumentCenterScreen> {
                 AppUI.shellTopBar(
                   context,
                   tabBar: docTabs,
-                  trailing: [docSwitch],
+                  trailing: [exportBtn, docSwitch],
                 ),
               Expanded(
                 child: TabBarView(

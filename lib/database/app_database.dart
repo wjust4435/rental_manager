@@ -1,5 +1,5 @@
 //---------------------------------------------------------------------
-// Rental Manager — Drift AppDatabase & Legacy Migration Bridge (v53)
+// Rental Manager — Drift AppDatabase & Migration Bridge (v55+ / v3.0.0+)
 // Copyright (C) 2026 wjust4435
 // License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 //---------------------------------------------------------------------
@@ -59,7 +59,8 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  static const int currentSchemaVersion = 62;
+  static const int currentSchemaVersion = 63;
+  static const int minSupportedSchemaVersion = 55; // v3.0.0
 
   AppDatabase(super.e);
 
@@ -96,7 +97,7 @@ class AppDatabase extends _$AppDatabase {
 
   static void _sqliteSetup(sqlite.Database rawDb) {
     rawDb.execute('PRAGMA busy_timeout = 5000;');
-    rawDb.execute('PRAGMA foreign_keys = OFF;');
+    rawDb.execute('PRAGMA foreign_keys = ON;');
   }
 
   @override
@@ -113,168 +114,88 @@ class AppDatabase extends _$AppDatabase {
           );
         },
         onUpgrade: (Migrator m, int oldV, int newV) async {
-          if (oldV < 53) {
-            await _runLegacyUpgrades(oldV);
+          if (oldV < minSupportedSchemaVersion) {
+            throw UnsupportedError(
+              'Database schema v$oldV is older than the minimum supported '
+              'v$minSupportedSchemaVersion (v3.0.0). Update through v3.5.0 first.',
+            );
           }
-          if (newV > 53) {
-            final stepFrom = oldV < 53 ? 53 : oldV;
-            await stepByStep(
-              from53To54: (m, schema) async {
-                Future<void> safeAddDriftCol(TableInfo<Table, dynamic> table, GeneratedColumn col) async {
-                  final tblExists = await rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    [table.actualTableName],
-                  );
-                  if (tblExists.isEmpty) return; // healSchema() will create the table with all v54 columns
-                  final cols = await rawQuery('PRAGMA table_info("${table.actualTableName}")');
-                  if (cols.any((c) => c['name'] == col.name)) return;
-                  await m.addColumn(table, col);
-                }
-
-                await safeAddDriftCol(schema.businessInfo, schema.businessInfo.openingCashBalance);
-                await safeAddDriftCol(schema.businessInfo, schema.businessInfo.openingBankBalance);
-                await safeAddDriftCol(schema.businessInfo, schema.businessInfo.openingBalanceDate);
-                await safeAddDriftCol(schema.expenses, schema.expenses.accountType);
-                await safeAddDriftCol(schema.expenses, schema.expenses.toAccountType);
-                await safeAddDriftCol(schema.expenses, schema.expenses.isReimbursement);
-              },
-              from54To55: (m, schema) async {
-                await m.createTable(schema.creditDebitNotes);
-                await m.createTable(schema.noteAllocations);
-                await m.createTable(schema.creditDebitNoteItems);
-              },
-              from55To56: (m, schema) async {
-                final tblExists = await rawQuery(
-                  "SELECT name FROM sqlite_master WHERE type='table' AND name='expenses'",
-                );
-                if (tblExists.isNotEmpty) {
-                  final expCols = await rawQuery('PRAGMA table_info("expenses")');
-                  if (!expCols.any((c) => c['name'] == 'subcategory')) {
-                    await m.addColumn(schema.expenses, schema.expenses.subcategory);
-                  }
-                }
-                final itemsExists = await rawQuery(
-                  "SELECT name FROM sqlite_master WHERE type='table' AND name='items'",
-                );
-                if (itemsExists.isNotEmpty) {
-                  final itemCols = await rawQuery('PRAGMA table_info("items")');
-                  if (!itemCols.any((c) => c['name'] == 'unit')) {
-                    await m.addColumn(schema.items, schema.items.unit);
-                  }
-                }
-                await m.createTable(schema.expenseCategories);
-              },
-              from56To57: (m, schema) async {
-                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
-                  final tblExists = await rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    [tbl],
-                  );
-                  if (tblExists.isEmpty) return;
-                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
-                  if (cols.any((c) => c['name'] == col.name)) return;
-                  await m.addColumn(table, col);
-                }
-
-                await safeAddCol('customers', schema.customers, schema.customers.stateCode);
-                await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.stateCode);
-              },
-              from57To58: (m, schema) async {
-                final tblExists = await rawQuery(
-                  "SELECT name FROM sqlite_master WHERE type='table' AND name='expenses'",
-                );
-                if (tblExists.isNotEmpty) {
-                  final cols = await rawQuery('PRAGMA table_info("expenses")');
-                  if (!cols.any((c) => c['name'] == 'voucherNo')) {
-                    await m.addColumn(schema.expenses, schema.expenses.voucherNo);
-                  }
-                }
-              },
-              from58To59: (m, schema) async {
-                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
-                  final tblExists = await rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    [tbl],
-                  );
-                  if (tblExists.isEmpty) return;
-                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
-                  if (cols.any((c) => c['name'] == col.name)) return;
-                  await m.addColumn(table, col);
-                }
-
-                await safeAddCol('rentals', schema.rentals, schema.rentals.costBasis);
-                await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.kind);
-                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.kind);
-              },
-              from59To60: (m, schema) async {
-                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
-                  final tblExists = await rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    [tbl],
-                  );
-                  if (tblExists.isEmpty) return;
-                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
-                  if (cols.any((c) => c['name'] == col.name)) return;
-                  await m.addColumn(table, col);
-                }
-
-                await safeAddCol('items', schema.items, schema.items.underRepairQty);
-                await safeAddCol('items', schema.items, schema.items.trackSerials);
-                await safeAddCol('customers', schema.customers, schema.customers.taxExempt);
-                await safeAddCol('customers', schema.customers, schema.customers.exemptionCertNo);
-                await safeAddCol('orders', schema.orders, schema.orders.isReverseCharge);
-                await safeAddCol('purchase_orders', schema.purchaseOrders, schema.purchaseOrders.isReverseCharge);
-                await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.cashAccountId);
-                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.isCleared);
-                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.cashAccountId);
-                await safeAddCol('expenses', schema.expenses, schema.expenses.cashAccountId);
-                await safeAddCol('expenses', schema.expenses, schema.expenses.toCashAccountId);
-                await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.enableRcm);
-                await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.b2clThreshold);
-                await m.createTable(schema.assetUnits);
-                await m.createTable(schema.cashAccounts);
-                await m.createTable(schema.auditLogs);
-                await m.createTable(schema.chartOfAccounts);
-                await m.createTable(schema.journalEntries);
-                await m.createTable(schema.journalLines);
-              },
-              from60To61: (m, schema) async {
-                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
-                  final tblExists = await rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    [tbl],
-                  );
-                  if (tblExists.isEmpty) return;
-                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
-                  if (cols.any((c) => c['name'] == col.name)) return;
-                  await m.addColumn(table, col);
-                }
-
-                await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.notes);
-                await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.notes);
-                await safeAddCol('orders', schema.orders, schema.orders.vendorOrderRef);
-                await safeAddCol('purchase_orders', schema.purchaseOrders, schema.purchaseOrders.vendorOrderRef);
-              },
-              from61To62: (m, schema) async {
-                Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
-                  final tblExists = await rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    [tbl],
-                  );
-                  if (tblExists.isEmpty) return;
-                  final cols = await rawQuery('PRAGMA table_info("$tbl")');
-                  if (cols.any((c) => c['name'] == col.name)) return;
-                  await m.addColumn(table, col);
-                }
-
-                await safeAddCol('items', schema.items, schema.items.itemType);
-                await safeAddCol('items', schema.items, schema.items.rentalTaxCode);
-              },
-            )(m, stepFrom, newV);
+          Future<void> safeAddCol(String tbl, TableInfo<Table, dynamic> table, GeneratedColumn col) async {
+            final tblExists = await rawQuery(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+              [tbl],
+            );
+            if (tblExists.isEmpty) return;
+            final cols = await rawQuery('PRAGMA table_info("$tbl")');
+            if (cols.any((c) => c['name'] == col.name)) return;
+            await m.addColumn(table, col);
           }
+
+          await stepByStep(
+            from55To56: (m, schema) async {
+              await safeAddCol('expenses', schema.expenses, schema.expenses.subcategory);
+              await safeAddCol('items', schema.items, schema.items.unit);
+              await m.createTable(schema.expenseCategories);
+            },
+            from56To57: (m, schema) async {
+              await safeAddCol('customers', schema.customers, schema.customers.stateCode);
+              await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.stateCode);
+            },
+            from57To58: (m, schema) async {
+              await safeAddCol('expenses', schema.expenses, schema.expenses.voucherNo);
+            },
+            from58To59: (m, schema) async {
+              await safeAddCol('rentals', schema.rentals, schema.rentals.costBasis);
+              await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.kind);
+              await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.kind);
+            },
+            from59To60: (m, schema) async {
+              await safeAddCol('items', schema.items, schema.items.underRepairQty);
+              await safeAddCol('items', schema.items, schema.items.trackSerials);
+              await safeAddCol('customers', schema.customers, schema.customers.taxExempt);
+              await safeAddCol('customers', schema.customers, schema.customers.exemptionCertNo);
+              await safeAddCol('orders', schema.orders, schema.orders.isReverseCharge);
+              await safeAddCol('purchase_orders', schema.purchaseOrders, schema.purchaseOrders.isReverseCharge);
+              await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.cashAccountId);
+              await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.isCleared);
+              await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.cashAccountId);
+              await safeAddCol('expenses', schema.expenses, schema.expenses.cashAccountId);
+              await safeAddCol('expenses', schema.expenses, schema.expenses.toCashAccountId);
+              await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.enableRcm);
+              await safeAddCol('business_info', schema.businessInfo, schema.businessInfo.b2clThreshold);
+              await m.createTable(schema.assetUnits);
+              await m.createTable(schema.cashAccounts);
+              await m.createTable(schema.auditLogs);
+              await m.createTable(schema.chartOfAccounts);
+              await m.createTable(schema.journalEntries);
+              await m.createTable(schema.journalLines);
+            },
+            from60To61: (m, schema) async {
+              await safeAddCol('payment_logs', schema.paymentLogs, schema.paymentLogs.notes);
+              await safeAddCol('vendor_payment_logs', schema.vendorPaymentLogs, schema.vendorPaymentLogs.notes);
+              await safeAddCol('orders', schema.orders, schema.orders.vendorOrderRef);
+              await safeAddCol('purchase_orders', schema.purchaseOrders, schema.purchaseOrders.vendorOrderRef);
+            },
+            from61To62: (m, schema) async {
+              await safeAddCol('items', schema.items, schema.items.itemType);
+              await safeAddCol('items', schema.items, schema.items.rentalTaxCode);
+            },
+            from62To63: (m, schema) async {
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.accountSubtype);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.openingBalanceDate);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.bankName);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.bankAccountName);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.bankAccountNo);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.bankCode);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.bankExtra);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.upiId);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.upiName);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.paymentLink);
+              await safeAddCol('cash_accounts', schema.cashAccounts, schema.cashAccounts.showOnPdf);
+            },
+          )(m, oldV, newV);
         },
         beforeOpen: (OpeningDetails details) async {
-          await customStatement('PRAGMA foreign_keys = OFF;');
           try {
             await customStatement('PRAGMA journal_mode = WAL;');
             await customStatement('PRAGMA synchronous = NORMAL;');
@@ -282,6 +203,14 @@ class AppDatabase extends _$AppDatabase {
           } catch (_) {}
           await healSchema();
           await _createIndexes();
+          // One-time orphan cleanup before enforcing SQLite foreign key constraints.
+          try {
+            await customStatement('PRAGMA foreign_keys = OFF;');
+            await execute("DELETE FROM maintenance_logs WHERE itemId NOT IN (SELECT id FROM items)");
+            await execute("DELETE FROM asset_units WHERE itemId NOT IN (SELECT id FROM items)");
+            await execute("DELETE FROM journal_lines WHERE journalEntryId NOT IN (SELECT id FROM journal_entries)");
+          } catch (_) {}
+          await customStatement('PRAGMA foreign_keys = ON;');
           await into(businessInfos).insert(
             BusinessInfosCompanion.insert(id: const Value(1)),
             mode: InsertMode.insertOrIgnore,
@@ -331,318 +260,14 @@ class AppDatabase extends _$AppDatabase {
     await execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_date ON journal_entries(entryDate)");
     await execute("CREATE INDEX IF NOT EXISTS idx_journal_lines_entry ON journal_lines(journalEntryId)");
     await execute("CREATE INDEX IF NOT EXISTS idx_journal_lines_acct ON journal_lines(accountCode)");
-  }
-
-  Future<void> _runLegacyUpgrades(int oldV) async {
-    if (oldV < 29) {
-      try {
-        await execute(
-          "CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)",
-        );
-        await execute("ALTER TABLE items ADD COLUMN supplierId INTEGER DEFAULT NULL");
-      } catch (e, st) {
-        debugPrint('Migration v29 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 30) {
-      try {
-        await execute(
-          "CREATE TABLE purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, orderDate TEXT, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT)",
-        );
-        await execute(
-          "CREATE TABLE purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, unitCost REAL, lineTotal REAL)",
-        );
-      } catch (e, st) {
-        debugPrint('Migration v30 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 31) {
-      try {
-        await execute("ALTER TABLE purchase_orders ADD COLUMN billNumber TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v31 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 32) {
-      try {
-        await execute("ALTER TABLE purchase_orders ADD COLUMN isCancelled INTEGER DEFAULT 0");
-      } catch (e, st) {
-        debugPrint('Migration v32 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 33) {
-      try {
-        await execute("CREATE TABLE IF NOT EXISTS sequences(seqKey TEXT PRIMARY KEY, seqValue INTEGER)");
-        await execute("CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, paymentMethod TEXT, vendor TEXT, receiptPath TEXT, notes TEXT)");
-        await execute("CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)");
-        await execute("CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0)");
-        await execute("CREATE TABLE IF NOT EXISTS purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, unitCost REAL, lineTotal REAL)");
-        await execute("CREATE TABLE IF NOT EXISTS vendor_payment_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER NOT NULL, amount REAL NOT NULL, method TEXT NOT NULL, paidAt TEXT NOT NULL)");
-        await execute("CREATE TABLE IF NOT EXISTS maintenance_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, itemId INTEGER NOT NULL, description TEXT NOT NULL, cost REAL NOT NULL, logDate TEXT NOT NULL, FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE)");
-
-        await _safeAddColumnNoCache("items", "supplierId INTEGER DEFAULT NULL");
-        await _safeAddColumnNoCache("purchase_orders", "billNumber TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("purchase_orders", "isCancelled INTEGER DEFAULT 0");
-        await _safeAddColumnNoCache("rentals", "isCancelled INTEGER DEFAULT 0");
-        await _safeAddColumnNoCache("rentals", "invoiceNumber TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("rentals", "voidedAt TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("orders", "invoiceNumber TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("orders", "voidedAt TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "partyType TEXT DEFAULT 'Customer'");
-        await _safeAddColumnNoCache("customers", "taxRegNo TEXT DEFAULT ''");
-
-        await _safeAddColumnNoCache("business_info", "taxProfile TEXT DEFAULT 'No Tax'");
-        await _safeAddColumnNoCache("business_info", "taxType TEXT DEFAULT 'none'");
-        await _safeAddColumnNoCache("business_info", "taxRate REAL DEFAULT 0");
-        await _safeAddColumnNoCache("business_info", "taxMode TEXT DEFAULT 'exclusive'");
-        await _safeAddColumnNoCache("business_info", "taxRegNo TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "fyStartMonth INTEGER DEFAULT 4");
-      } catch (e, st) {
-        debugPrint('Critical Migration v33 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 34) {
-      try {
-        await _safeAddColumnNoCache("expenses", "type TEXT DEFAULT 'Expense'");
-      } catch (e, st) {
-        debugPrint('Migration v34 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 35) {
-      try {
-        await _safeAddColumnNoCache("orders", "taxType TEXT DEFAULT 'none'");
-        await _safeAddColumnNoCache("orders", "taxRate REAL DEFAULT 0");
-        await _safeAddColumnNoCache("orders", "taxMode TEXT DEFAULT 'exclusive'");
-        await _safeAddColumnNoCache("orders", "taxRegNo TEXT DEFAULT ''");
-
-        final bizRows = await queryRows('business_info', where: 'id=1');
-        if (bizRows.isNotEmpty) {
-          final biz = bizRows.first;
-          await updateRows(
-            'orders',
-            {
-              'taxType': biz['taxType'] ?? 'none',
-              'taxRate': biz['taxRate'] ?? 0.0,
-              'taxMode': biz['taxMode'] ?? 'exclusive',
-              'taxRegNo': biz['taxRegNo'] ?? '',
-            },
-            where: "taxType = 'none' OR taxType IS NULL",
-          );
-        }
-      } catch (e, st) {
-        debugPrint('Migration v35 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 36) {
-      try {
-        await rawUpdate("UPDATE orders SET taxType = 'none', taxRate = 0, taxRegNo = ''");
-      } catch (e, st) {
-        debugPrint('Migration v36 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 37) {
-      try {
-        await rawUpdate('''
-          UPDATE rentals 
-          SET discount = (
-            (qty * rentalRate * MAX(1, CAST(julianday(date(IFNULL(NULLIF(returnDate, ''), date('now', 'localtime')))) - julianday(date(checkoutDate)) AS INTEGER))) 
-            + penaltyFee - advanceDeposit - badDebt
-          )
-          WHERE isSettled = 1 AND isCancelled = 0
-        ''');
-      } catch (e, st) {
-        debugPrint('Migration v37 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 38) {
-      try {
-        await _safeAddColumnNoCache("customers", "customerNumber TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("suppliers", "vendorNumber TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v38 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 39) {
-      try {
-        await _safeAddColumnNoCache("business_info", "logoPath TEXT DEFAULT ''");
-        await execute("CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)");
-        await execute("CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entityType, entityId)");
-      } catch (e, st) {
-        debugPrint('Migration v39 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 40) {
-      try {
-        await _safeAddColumnNoCache("items", "defaultTaxRate REAL DEFAULT NULL");
-        await _safeAddColumnNoCache("items", "taxCode TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("items", "billingUnit TEXT DEFAULT 'day'");
-
-        await _safeAddColumnNoCache("rentals", "taxRate REAL DEFAULT NULL");
-        await _safeAddColumnNoCache("rentals", "taxType TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("rentals", "taxMode TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("rentals", "taxCode TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("rentals", "billingUnit TEXT DEFAULT 'day'");
-
-        await _safeAddColumnNoCache("purchase_orders", "taxType TEXT DEFAULT 'none'");
-        await _safeAddColumnNoCache("purchase_orders", "taxMode TEXT DEFAULT 'exclusive'");
-        await _safeAddColumnNoCache("purchase_order_items", "taxRate REAL DEFAULT 0");
-        await _safeAddColumnNoCache("purchase_order_items", "taxAmount REAL DEFAULT 0");
-        await _safeAddColumnNoCache("purchase_order_items", "taxCode TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v40 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 41) {
-      try {
-        await _safeAddColumnNoCache("purchase_orders", "isReceived INTEGER DEFAULT 1");
-        await _safeAddColumnNoCache("purchase_orders", "receivedDate TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("purchase_order_items", "receivedQty INTEGER DEFAULT 0");
-        await rawUpdate(
-          "UPDATE purchase_order_items SET receivedQty = qty WHERE poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)",
-        );
-      } catch (e, st) {
-        debugPrint('Migration v41 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 42) {
-      try {
-        await _safeAddColumnNoCache("business_info", "countryCode TEXT DEFAULT 'IN'");
-        await _safeAddColumnNoCache("business_info", "currencySymbol TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "bankName TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "bankAccountName TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "bankAccountNo TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "bankCode TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "bankExtra TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("business_info", "paymentLink TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v42 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 43) {
-      try {
-        await ensureVendorPaymentLogsTableExists();
-        await _safeAddColumnNoCache("payment_logs", "batchId TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("payment_logs", "referenceNo TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("vendor_payment_logs", "batchId TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v43 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 44) {
-      try {
-        await _safeAddColumnNoCache("items", "defaultRentalRate REAL DEFAULT NULL");
-        await _safeAddColumnNoCache("rentals", "expectedReturnDate TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v44 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 45) {
-      try {
-        await execute("ALTER TABLE purchase_orders ADD COLUMN expectedDeliveryDate TEXT DEFAULT ''");
-      } catch (_) {}
-    }
-
-    if (oldV < 46) {
-      try {
-        await _safeAddColumnNoCache("customers", "bankName TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "bankAccountName TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "bankAccountNo TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "bankCode TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "bankExtra TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "upiId TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "upiName TEXT DEFAULT ''");
-        await _safeAddColumnNoCache("customers", "paymentLink TEXT DEFAULT ''");
-      } catch (e, st) {
-        debugPrint('Migration v46 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 47) {
-      try {
-        await execute("ALTER TABLE purchase_order_items ADD COLUMN receivedDate TEXT DEFAULT ''");
-      } catch (_) {}
-      try {
-        await migrateSplitPoItems(wrapTransaction: false);
-      } catch (e, st) {
-        debugPrint('Migration v47 error: $e\n$st');
-      }
-    }
-
-    if (oldV < 48) {
-      try {
-        await execute("ALTER TABLE orders ADD COLUMN customerRefNo TEXT DEFAULT ''");
-      } catch (_) {}
-    }
-
-    if (oldV < 49) {
-      try {
-        await execute("ALTER TABLE payment_logs ADD COLUMN discount REAL DEFAULT 0");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE vendor_payment_logs ADD COLUMN discount REAL DEFAULT 0");
-      } catch (_) {}
-    }
-
-    if (oldV < 51) {
-      try {
-        await execute("ALTER TABLE rentals ADD COLUMN roundOff REAL DEFAULT 0");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE purchase_orders ADD COLUMN roundOff REAL DEFAULT 0");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE payment_logs ADD COLUMN roundOff REAL DEFAULT 0");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE vendor_payment_logs ADD COLUMN roundOff REAL DEFAULT 0");
-      } catch (_) {}
-    }
-
-    if (oldV < 52) {
-      try {
-        await execute("ALTER TABLE items ADD COLUMN defaultSalePrice REAL DEFAULT NULL");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE orders ADD COLUMN orderType TEXT DEFAULT 'rental'");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE rentals ADD COLUMN orderType TEXT DEFAULT 'rental'");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE purchase_orders ADD COLUMN orderType TEXT DEFAULT 'purchase'");
-      } catch (_) {}
-      try {
-        await execute("ALTER TABLE purchase_order_items ADD COLUMN billingUnit TEXT DEFAULT 'day'");
-      } catch (_) {}
-    }
-
-    if (oldV < 53) {
-      try {
-        await execute("ALTER TABLE rentals ADD COLUMN deduction REAL DEFAULT 0");
-      } catch (_) {}
-    }
-  }
-
-  Future<void> _safeAddColumnNoCache(String table, String definition) async {
     try {
-      await execute("ALTER TABLE $table ADD COLUMN $definition");
+      await execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_units_item_serial ON asset_units(itemId, serialNo)");
+    } catch (_) {}
+    try {
+      await execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_invoice_num_uniq ON orders(invoiceNumber) WHERE COALESCE(invoiceNumber, '') != ''");
+    } catch (_) {}
+    try {
+      await execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_po_number_uniq ON purchase_orders(poNumber) WHERE COALESCE(poNumber, '') != ''");
     } catch (_) {}
   }
 
@@ -657,7 +282,11 @@ class AppDatabase extends _$AppDatabase {
         batchId TEXT DEFAULT '',
         referenceNo TEXT DEFAULT '',
         discount REAL DEFAULT 0,
-        roundOff REAL DEFAULT 0
+        roundOff REAL DEFAULT 0,
+        isCleared INTEGER DEFAULT 0,
+        cashAccountId INTEGER,
+        kind TEXT DEFAULT 'payment',
+        notes TEXT DEFAULT ''
       )
     ''');
   }
@@ -673,93 +302,6 @@ class AppDatabase extends _$AppDatabase {
         FOREIGN KEY (itemId) REFERENCES items (id) ON DELETE CASCADE
       )
     ''');
-  }
-
-  Future<void> migrateSplitPoItems({bool wrapTransaction = true}) async {
-    Future<void> body() async {
-      final legacyPartial = await rawQuery('''
-        SELECT poi.*, po.receivedDate AS poReceivedDate, po.orderDate AS poOrderDate
-        FROM purchase_order_items poi
-        JOIN purchase_orders po ON po.id = poi.poId
-        WHERE (COALESCE(poi.receivedQty, 0) + COALESCE(poi.damagedQty, 0)) > 0
-          AND (COALESCE(poi.receivedQty, 0) + COALESCE(poi.damagedQty, 0)) < COALESCE(poi.qty, 0)
-      ''');
-
-      for (final row in legacyPartial) {
-        final rowId = row['id'] as int;
-        final qty = row['qty'] as int? ?? 0;
-        final rec = row['receivedQty'] as int? ?? 0;
-        final dmg = row['damagedQty'] as int? ?? 0;
-        final doneQty = rec + dmg;
-        final remQty = qty - doneQty;
-        if (doneQty <= 0 || remQty <= 0) continue;
-
-        final lineTotal = (row['lineTotal'] as num?)?.toDouble() ?? 0.0;
-        final taxAmount = (row['taxAmount'] as num?)?.toDouble() ?? 0.0;
-        final recLineTotal = qty > 0
-            ? double.parse((lineTotal * doneQty / qty).toStringAsFixed(2))
-            : 0.0;
-        final remLineTotal = double.parse((lineTotal - recLineTotal).toStringAsFixed(2));
-        final recTaxAmount = qty > 0
-            ? double.parse((taxAmount * doneQty / qty).toStringAsFixed(2))
-            : 0.0;
-        final remTaxAmount = double.parse((taxAmount - recTaxAmount).toStringAsFixed(2));
-
-        final lineRecDate = (row['receivedDate'] as String? ?? '').trim();
-        final poRecDate = (row['poReceivedDate'] as String? ?? '').trim();
-        final poOrdDate = (row['poOrderDate'] as String? ?? '').trim();
-        final effRecDate = lineRecDate.isNotEmpty
-            ? lineRecDate
-            : (poRecDate.isNotEmpty ? poRecDate : poOrdDate);
-
-        await insertRow('purchase_order_items', {
-          'poId': row['poId'],
-          'itemId': row['itemId'],
-          'qty': doneQty,
-          'receivedQty': rec,
-          'damagedQty': dmg,
-          'unitCost': row['unitCost'],
-          'lineTotal': recLineTotal,
-          'taxRate': row['taxRate'] ?? 0.0,
-          'taxAmount': recTaxAmount,
-          'taxCode': row['taxCode'] ?? '',
-          'receivedDate': effRecDate,
-        });
-
-        await updateRows(
-          'purchase_order_items',
-          {
-            'qty': remQty,
-            'receivedQty': 0,
-            'damagedQty': 0,
-            'lineTotal': remLineTotal,
-            'taxAmount': remTaxAmount,
-            'receivedDate': '',
-          },
-          where: 'id = ?',
-          whereArgs: [rowId],
-        );
-      }
-
-      await rawUpdate('''
-        UPDATE purchase_order_items
-        SET receivedDate = COALESCE(
-          (SELECT CASE WHEN COALESCE(receivedDate, '') != '' THEN receivedDate ELSE orderDate END FROM purchase_orders WHERE id = purchase_order_items.poId),
-          ''
-        )
-        WHERE COALESCE(receivedDate, '') = ''
-          AND (
-            (COALESCE(receivedQty, 0) + COALESCE(damagedQty, 0)) >= COALESCE(qty, 0)
-            OR poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)
-          )
-      ''');
-    }
-
-    if (wrapTransaction) {
-      await transaction(() => body());
-    } else {
-      await body();
-    }
   }
 
   Future<void> healSchema() async {
@@ -782,136 +324,14 @@ class AppDatabase extends _$AppDatabase {
       } catch (_) {}
     }
 
-    await execute("CREATE TABLE IF NOT EXISTS sequences(seqKey TEXT PRIMARY KEY, seqValue INTEGER)");
-    await execute("CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, paymentMethod TEXT, vendor TEXT, receiptPath TEXT, notes TEXT, type TEXT DEFAULT 'Expense')");
-    await execute("CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT, vendorNumber TEXT DEFAULT '', name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, taxRegNo TEXT, notes TEXT, joinedDate TEXT)");
-    await execute("CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '', orderDate TEXT, receivedDate TEXT DEFAULT '', expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1, subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0, discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0, grandTotal REAL DEFAULT 0, amountPaid REAL DEFAULT 0, notes TEXT, isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none', taxMode TEXT DEFAULT 'exclusive')");
-    await execute("CREATE TABLE IF NOT EXISTS purchase_order_items(id INTEGER PRIMARY KEY AUTOINCREMENT, poId INTEGER, itemId INTEGER, qty INTEGER, receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0, unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0, taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '', receivedDate TEXT DEFAULT '')");
-    await ensureVendorPaymentLogsTableExists();
-    await ensureMaintenanceTableExists();
-    await execute("CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT, entityType TEXT NOT NULL, entityId INTEGER NOT NULL, attachmentUuid TEXT NOT NULL, storedRelPath TEXT NOT NULL, originalName TEXT NOT NULL, mimeType TEXT DEFAULT '', byteSize INTEGER DEFAULT 0, sha256 TEXT DEFAULT '', notes TEXT DEFAULT '', createdAt TEXT NOT NULL)");
-
-    await safeAddColumn("items", "supplierId INTEGER DEFAULT NULL");
-    await safeAddColumn("items", "defaultTaxRate REAL DEFAULT NULL");
-    await safeAddColumn("items", "taxCode TEXT DEFAULT ''");
-    await safeAddColumn("items", "billingUnit TEXT DEFAULT 'day'");
+    // v55+ (v3.0.0+) schema self-heal only — pre-v3.0.0 legacy upgrades were retired.
     await safeAddColumn("items", "unit TEXT DEFAULT ''");
-    await safeAddColumn("items", "defaultRentalRate REAL DEFAULT NULL");
-    await safeAddColumn("items", "defaultSalePrice REAL DEFAULT NULL");
-
-    await safeAddColumn("customers", "customerNumber TEXT DEFAULT ''");
-    await safeAddColumn("customers", "phone2 TEXT DEFAULT ''");
-    await safeAddColumn("customers", "partyType TEXT DEFAULT 'Customer'");
-    await safeAddColumn("customers", "taxRegNo TEXT DEFAULT ''");
     await safeAddColumn("customers", "stateCode TEXT DEFAULT ''");
-    await safeAddColumn("customers", "isBlacklisted INTEGER DEFAULT 0");
-    await safeAddColumn("customers", "bankName TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankAccountName TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankAccountNo TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankCode TEXT DEFAULT ''");
-    await safeAddColumn("customers", "bankExtra TEXT DEFAULT ''");
-    await safeAddColumn("customers", "upiId TEXT DEFAULT ''");
-    await safeAddColumn("customers", "upiName TEXT DEFAULT ''");
-    await safeAddColumn("customers", "paymentLink TEXT DEFAULT ''");
-    await safeAddColumn("customers", "paymentTermDays INTEGER DEFAULT NULL");
-
-    await safeAddColumn("suppliers", "vendorNumber TEXT DEFAULT ''");
-    await safeAddColumn("suppliers", "taxRegNo TEXT DEFAULT ''");
-
-    await safeAddColumn("rentals", "phone2 TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "isCancelled INTEGER DEFAULT 0");
-    await safeAddColumn("rentals", "invoiceNumber TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "voidedAt TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "taxRate REAL DEFAULT NULL");
-    await safeAddColumn("rentals", "taxType TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "taxMode TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "taxCode TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "billingUnit TEXT DEFAULT 'day'");
-    await safeAddColumn("rentals", "expectedReturnDate TEXT DEFAULT ''");
-    await safeAddColumn("rentals", "roundOff REAL DEFAULT 0");
-    await safeAddColumn("rentals", "orderType TEXT DEFAULT 'rental'");
-    await safeAddColumn("rentals", "deduction REAL DEFAULT 0");
     await safeAddColumn("rentals", "costBasis REAL DEFAULT 0");
-
-    await safeAddColumn("orders", "proformaNumber TEXT DEFAULT ''");
-    await safeAddColumn("orders", "invoiceNumber TEXT DEFAULT ''");
-    await safeAddColumn("orders", "customerRefNo TEXT DEFAULT ''");
-    await safeAddColumn("orders", "paymentTermDays INTEGER DEFAULT NULL");
-    await safeAddColumn("orders", "dueDate TEXT DEFAULT ''");
-    await safeAddColumn("orders", "voidedAt TEXT DEFAULT ''");
-    await safeAddColumn("orders", "taxType TEXT DEFAULT 'none'");
-    await safeAddColumn("orders", "taxRate REAL DEFAULT 0");
-    await safeAddColumn("orders", "taxMode TEXT DEFAULT 'exclusive'");
-    await safeAddColumn("orders", "taxRegNo TEXT DEFAULT ''");
-    await safeAddColumn("orders", "orderType TEXT DEFAULT 'rental'");
-
-    await safeAddColumn("purchase_orders", "billNumber TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "receivedDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "expectedDeliveryDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "paymentTermDays INTEGER DEFAULT NULL");
-    await safeAddColumn("purchase_orders", "dueDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_orders", "isReceived INTEGER DEFAULT 1");
-    await safeAddColumn("purchase_orders", "discount REAL DEFAULT 0");
-    await safeAddColumn("purchase_orders", "penaltyFee REAL DEFAULT 0");
-    await safeAddColumn("purchase_orders", "roundOff REAL DEFAULT 0");
-    await safeAddColumn("purchase_orders", "isCancelled INTEGER DEFAULT 0");
-    await safeAddColumn("purchase_orders", "taxType TEXT DEFAULT 'none'");
-    await safeAddColumn("purchase_orders", "taxMode TEXT DEFAULT 'exclusive'");
-    await safeAddColumn("purchase_orders", "orderType TEXT DEFAULT 'purchase'");
-
-    await safeAddColumn("purchase_order_items", "receivedQty INTEGER DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "damagedQty INTEGER DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "taxRate REAL DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "taxAmount REAL DEFAULT 0");
-    await safeAddColumn("purchase_order_items", "taxCode TEXT DEFAULT ''");
-    await safeAddColumn("purchase_order_items", "receivedDate TEXT DEFAULT ''");
-    await safeAddColumn("purchase_order_items", "billingUnit TEXT DEFAULT 'day'");
-
-    try {
-      await rawUpdate(
-        "UPDATE purchase_order_items SET receivedQty = qty WHERE COALESCE(receivedQty, 0) = 0 AND COALESCE(damagedQty, 0) = 0 AND poId IN (SELECT id FROM purchase_orders WHERE COALESCE(isReceived, 1) = 1)",
-      );
-      await migrateSplitPoItems(wrapTransaction: false);
-    } catch (_) {}
-
-    await safeAddColumn("business_info", "phone2 TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "taxProfile TEXT DEFAULT 'No Tax'");
-    await safeAddColumn("business_info", "taxType TEXT DEFAULT 'none'");
-    await safeAddColumn("business_info", "taxRate REAL DEFAULT 0");
-    await safeAddColumn("business_info", "taxMode TEXT DEFAULT 'exclusive'");
-    await safeAddColumn("business_info", "taxRegNo TEXT DEFAULT ''");
     await safeAddColumn("business_info", "stateCode TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "fyStartMonth INTEGER DEFAULT 4");
-    await safeAddColumn("business_info", "logoPath TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "countryCode TEXT DEFAULT 'IN'");
-    await safeAddColumn("business_info", "currencySymbol TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankName TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankAccountName TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankAccountNo TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankCode TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "bankExtra TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "paymentLink TEXT DEFAULT ''");
-    await safeAddColumn("business_info", "openingCashBalance REAL DEFAULT 0");
-    await safeAddColumn("business_info", "openingBankBalance REAL DEFAULT 0");
-    await safeAddColumn("business_info", "openingBalanceDate TEXT DEFAULT ''");
-
-    await safeAddColumn("expenses", "type TEXT DEFAULT 'Expense'");
     await safeAddColumn("expenses", "subcategory TEXT DEFAULT ''");
-    await safeAddColumn("expenses", "accountType TEXT DEFAULT ''");
-    await safeAddColumn("expenses", "toAccountType TEXT DEFAULT ''");
-    await safeAddColumn("expenses", "isReimbursement INTEGER DEFAULT 0");
     await safeAddColumn("expenses", "voucherNo TEXT DEFAULT ''");
-
-    await safeAddColumn("payment_logs", "batchId TEXT DEFAULT ''");
-    await safeAddColumn("payment_logs", "referenceNo TEXT DEFAULT ''");
-    await safeAddColumn("payment_logs", "discount REAL DEFAULT 0");
-    await safeAddColumn("payment_logs", "roundOff REAL DEFAULT 0");
-    await safeAddColumn("payment_logs", "isRecovery INTEGER DEFAULT 0");
     await safeAddColumn("payment_logs", "kind TEXT DEFAULT 'payment'");
-    await safeAddColumn("vendor_payment_logs", "batchId TEXT DEFAULT ''");
-    await safeAddColumn("vendor_payment_logs", "referenceNo TEXT DEFAULT ''");
-    await safeAddColumn("vendor_payment_logs", "discount REAL DEFAULT 0");
-    await safeAddColumn("vendor_payment_logs", "roundOff REAL DEFAULT 0");
     await safeAddColumn("vendor_payment_logs", "kind TEXT DEFAULT 'payment'");
 
     await execute('''
@@ -1009,11 +429,34 @@ class AppDatabase extends _$AppDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         baseType TEXT NOT NULL DEFAULT 'bank',
+        accountSubtype TEXT DEFAULT 'bank',
         openingBalance REAL DEFAULT 0,
+        openingBalanceDate TEXT DEFAULT '',
+        bankName TEXT DEFAULT '',
+        bankAccountName TEXT DEFAULT '',
+        bankAccountNo TEXT DEFAULT '',
+        bankCode TEXT DEFAULT '',
+        bankExtra TEXT DEFAULT '',
+        upiId TEXT DEFAULT '',
+        upiName TEXT DEFAULT '',
+        paymentLink TEXT DEFAULT '',
+        showOnPdf INTEGER DEFAULT 0,
         isActive INTEGER DEFAULT 1,
         notes TEXT DEFAULT ''
       )
     ''');
+    await safeAddColumn("cash_accounts", "accountSubtype TEXT DEFAULT 'bank'");
+    await safeAddColumn("cash_accounts", "openingBalanceDate TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "bankName TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "bankAccountName TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "bankAccountNo TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "bankCode TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "bankExtra TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "upiId TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "upiName TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "paymentLink TEXT DEFAULT ''");
+    await safeAddColumn("cash_accounts", "showOnPdf INTEGER DEFAULT 0");
+    await _migrateLegacyBusinessAccounts();
     await execute('''
       CREATE TABLE IF NOT EXISTS audit_logs(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1056,6 +499,145 @@ class AppDatabase extends _$AppDatabase {
         FOREIGN KEY (journalEntryId) REFERENCES journal_entries (id) ON DELETE CASCADE
       )
     ''');
+  }
+
+  /// Idempotently backfills `cash_accounts.accountSubtype` and migrates any legacy
+  /// `business_info` opening balances / bank / UPI fields into unified `cash_accounts`
+  /// rows once, zeroing legacy opening balances to prevent double-counting.
+  Future<void> _migrateLegacyBusinessAccounts() async {
+    try {
+      await rawUpdate(
+        "UPDATE cash_accounts SET accountSubtype = baseType "
+        "WHERE COALESCE(TRIM(accountSubtype), '') = ''",
+      );
+      final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
+      if (biz == null) return;
+      final openCash = biz.openingCashBalance ?? 0.0;
+      final openBank = biz.openingBankBalance ?? 0.0;
+      final openDate = (biz.openingBalanceDate ?? '').trim();
+      final bName = (biz.bankName ?? '').trim();
+      final bAcctName = (biz.bankAccountName ?? '').trim();
+      final bAcctNo = (biz.bankAccountNo ?? '').trim();
+      final bCode = (biz.bankCode ?? '').trim();
+      final bExtra = (biz.bankExtra ?? '').trim();
+      final upiId = (biz.upiId ?? '').trim();
+      final upiName = (biz.upiName ?? '').trim();
+      final pLink = (biz.paymentLink ?? '').trim();
+
+      final hasLegacyOpening = openCash.abs() > 0.005 || openBank.abs() > 0.005;
+      final hasLegacyBank = bName.isNotEmpty || bAcctNo.isNotEmpty || bCode.isNotEmpty;
+      final hasLegacyUpi = upiId.isNotEmpty || pLink.isNotEmpty;
+      if (!hasLegacyOpening && !hasLegacyBank && !hasLegacyUpi) return;
+
+      final existing = await select(cashAccounts).get();
+      if (hasLegacyOpening && existing.isEmpty) {
+        if (openCash.abs() > 0.005) {
+          await into(cashAccounts).insert(
+            CashAccountsCompanion.insert(
+              name: 'Cash on Hand',
+              baseType: const Value('cash'),
+              accountSubtype: const Value('cash'),
+              openingBalance: Value(openCash),
+              openingBalanceDate: Value(openDate),
+              showOnPdf: const Value(0),
+              isActive: const Value(1),
+            ),
+          );
+        }
+        if (openBank.abs() > 0.005 || hasLegacyBank) {
+          final hasBankPdf = existing.any((a) => (a.accountSubtype ?? a.baseType) == 'bank' && (a.showOnPdf ?? 0) == 1);
+          await into(cashAccounts).insert(
+            CashAccountsCompanion.insert(
+              name: bName.isNotEmpty ? bName : 'Primary Bank',
+              baseType: const Value('bank'),
+              accountSubtype: const Value('bank'),
+              openingBalance: Value(openBank),
+              openingBalanceDate: Value(openDate),
+              bankName: Value(bName),
+              bankAccountName: Value(bAcctName),
+              bankAccountNo: Value(bAcctNo),
+              bankCode: Value(bCode),
+              bankExtra: Value(bExtra),
+              showOnPdf: Value(hasLegacyBank && !hasBankPdf ? 1 : 0),
+              isActive: const Value(1),
+            ),
+          );
+        }
+        if (hasLegacyUpi) {
+          final hasUpiPdf = existing.any((a) => (a.accountSubtype ?? a.baseType) == 'upi' && (a.showOnPdf ?? 0) == 1);
+          await into(cashAccounts).insert(
+            CashAccountsCompanion.insert(
+              name: upiName.isNotEmpty ? upiName : 'UPI / Digital Wallet',
+              baseType: const Value('bank'),
+              accountSubtype: const Value('upi'),
+              openingBalance: const Value(0.0),
+              openingBalanceDate: Value(openDate),
+              upiId: Value(upiId),
+              upiName: Value(upiName),
+              paymentLink: Value(pLink),
+              showOnPdf: Value(!hasUpiPdf ? 1 : 0),
+              isActive: const Value(1),
+            ),
+          );
+        }
+        await (update(businessInfos)..where((b) => b.id.equals(1))).write(
+          const BusinessInfosCompanion(
+            openingCashBalance: Value(0.0),
+            openingBankBalance: Value(0.0),
+            openingBalanceDate: Value(''),
+          ),
+        );
+      } else if (hasLegacyOpening && existing.isNotEmpty) {
+        // Carry over legacy opening balances into first matching cash/bank row only if unmigrated.
+        if (openCash.abs() > 0.005) {
+          final hasCash = existing.any((a) => a.baseType == 'cash' && a.name == 'Cash on Hand');
+          if (!hasCash) {
+            await into(cashAccounts).insert(
+              CashAccountsCompanion.insert(
+                name: 'Cash on Hand',
+                baseType: const Value('cash'),
+                accountSubtype: const Value('cash'),
+                openingBalance: Value(openCash),
+                openingBalanceDate: Value(openDate),
+                showOnPdf: const Value(0),
+                isActive: const Value(1),
+              ),
+            );
+          }
+        }
+        if (openBank.abs() > 0.005) {
+          final hasBank = existing.any((a) => a.baseType == 'bank' && a.name == (bName.isNotEmpty ? bName : 'Primary Bank'));
+          if (!hasBank) {
+            final hasBankPdf = existing.any((a) => (a.accountSubtype ?? a.baseType) == 'bank' && (a.showOnPdf ?? 0) == 1);
+            await into(cashAccounts).insert(
+              CashAccountsCompanion.insert(
+                name: bName.isNotEmpty ? bName : 'Primary Bank',
+                baseType: const Value('bank'),
+                accountSubtype: const Value('bank'),
+                openingBalance: Value(openBank),
+                openingBalanceDate: Value(openDate),
+                bankName: Value(bName),
+                bankAccountName: Value(bAcctName),
+                bankAccountNo: Value(bAcctNo),
+                bankCode: Value(bCode),
+                bankExtra: Value(bExtra),
+                showOnPdf: Value(hasLegacyBank && !hasBankPdf ? 1 : 0),
+                isActive: const Value(1),
+              ),
+            );
+          }
+        }
+        await (update(businessInfos)..where((b) => b.id.equals(1))).write(
+          const BusinessInfosCompanion(
+            openingCashBalance: Value(0.0),
+            openingBankBalance: Value(0.0),
+            openingBalanceDate: Value(''),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Legacy account migration skipped: $e');
+    }
   }
 
   // ------------------------------------------

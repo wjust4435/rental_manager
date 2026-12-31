@@ -288,6 +288,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     String createdDate, {
     String? taxModeOverride,
     String customerRefNo = '',
+    String vendorOrderRef = '',
     String orderType = 'rental',
     bool isReverseCharge = false,
   }) {
@@ -296,7 +297,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       final biz = await (select(businessInfos)..where((b) => b.id.equals(1)))
           .getSingleOrNull();
       final fyStartMonth = biz?.fyStartMonth ?? 4;
-      final dt = DateTime.parse(createdDate);
+      final dt = dbSafeParseDate(createdDate) ?? DateTime.now();
       final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
       final proformaNum = await generateNextSequence('ORD', fyPrefix);
 
@@ -307,6 +308,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
           createdDate: Value(createdDate),
           proformaNumber: Value(proformaNum),
           customerRefNo: Value(customerRefNo.trim()),
+          vendorOrderRef: Value(vendorOrderRef.trim()),
           taxType: Value(biz?.taxType ?? 'none'),
           taxRate: Value(biz?.taxRate ?? 0.0),
           taxMode: Value(taxModeOverride ?? (biz?.taxMode ?? 'exclusive')),
@@ -340,17 +342,22 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       for (final it in itemsData) {
         final itemId = it['itemId'] as int;
         final qty = it['qty'] as int;
+        if (qty <= 0) {
+          throw Exception('Line quantity must be greater than zero.');
+        }
         final rate = (it['rate'] as num?)?.toDouble() ?? 0.0;
         final advance = (it['advanceDeposit'] as num?)?.toDouble() ?? 0.0;
         final lineDate = (it['checkoutDate'] as String? ?? '').trim().isNotEmpty
             ? (it['checkoutDate'] as String)
             : dbIsoNow();
 
-        if (initialAdvance.abs() < 0.0001 && advance.abs() > 0.0001) {
-          initialAdvance = advance;
-          initialMethod = (it['paymentMethod'] as String? ?? '').trim();
-          initialPaidAt = lineDate;
-          initialCashAccountId = it['cashAccountId'] as int?;
+        if (advance.abs() > 0.0001) {
+          if (initialMethod.isEmpty) {
+            initialMethod = (it['paymentMethod'] as String? ?? '').trim();
+            initialPaidAt = lineDate;
+            initialCashAccountId = it['cashAccountId'] as int?;
+          }
+          initialAdvance += advance;
         }
 
         final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
@@ -612,7 +619,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       final biz = await (select(businessInfos)..where((b) => b.id.equals(1)))
           .getSingleOrNull();
       final fyStartMonth = biz?.fyStartMonth ?? 4;
-      final dt = DateTime.parse(returnDate);
+      final dt = dbSafeParseDate(returnDate) ?? DateTime.now();
       final fyPrefix = dbGetFiscalYear(dt, fyStartMonth);
       newInv = await generateNextSequence('INV', fyPrefix);
     }
@@ -706,7 +713,8 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
         final activeRows = await (select(rentals)
               ..where((r) =>
                   r.orderId.equals(orderId) &
-                  (r.returned.equals(0) | r.returned.isNull())))
+                  (r.returned.equals(0) | r.returned.isNull()) &
+                  (r.isCancelled.equals(0) | r.isCancelled.isNull())))
             .get();
         if (activeRows.isEmpty) {
           await _finalizeOrderInvoice(orderId, returnDate);
@@ -730,7 +738,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     required bool Function(List<Map<String, dynamic>> lines, int? orderId, int? rentalId) isSettledFn,
   }) {
     return attachedDatabase.transaction(() async {
-      int? orderId;
+      final Set<int> touchedOrderIds = {};
       final Set<int> touchedStandaloneIds = {};
       double commercialSaleDiscount = 0.0;
       int? firstTouchedRentalId;
@@ -738,7 +746,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       for (final ret in returns) {
         final rental = ret['rental'] as Map<String, dynamic>;
         int? lineOrderId = rental['orderId'] as int?;
-        orderId ??= lineOrderId;
+        if (lineOrderId != null) touchedOrderIds.add(lineOrderId);
         final goodQty = ret['goodQty'] as int;
         final damagedQty = ret['damagedQty'] as int;
         final penalty = (ret['penalty'] as num?)?.toDouble() ?? 0.0;
@@ -864,7 +872,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
               ),
             );
             lineOrderId = newOrderId;
-            orderId ??= newOrderId;
+            touchedOrderIds.add(newOrderId);
           }
 
           await into(rentals).insert(
@@ -907,9 +915,10 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
 
       if (commercialSaleDiscount > 0.0001) {
         int? discHeadId;
-        if (orderId != null) {
+        if (touchedOrderIds.isNotEmpty) {
+          final firstOid = touchedOrderIds.first;
           final head = await (select(rentals)
-                ..where((r) => r.orderId.equals(orderId!))
+                ..where((r) => r.orderId.equals(firstOid))
                 ..orderBy([(r) => OrderingTerm.asc(r.id)])
                 ..limit(1))
               .getSingleOrNull();
@@ -930,21 +939,22 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
         }
       }
 
-      if (orderId != null) {
+      for (final oid in touchedOrderIds) {
         if (customerRefNo != null) {
-          await (update(orders)..where((o) => o.id.equals(orderId!))).write(
+          await (update(orders)..where((o) => o.id.equals(oid))).write(
             OrdersCompanion(customerRefNo: Value(customerRefNo.trim())),
           );
         }
         final activeRows = await (select(rentals)
               ..where((r) =>
-                  r.orderId.equals(orderId!) &
-                  (r.returned.equals(0) | r.returned.isNull())))
+                  r.orderId.equals(oid) &
+                  (r.returned.equals(0) | r.returned.isNull()) &
+                  (r.isCancelled.equals(0) | r.isCancelled.isNull())))
             .get();
         if (activeRows.isEmpty) {
-          await _finalizeOrderInvoice(orderId, returnDate);
+          await _finalizeOrderInvoice(oid, returnDate);
         }
-        await syncGroupSettlement(orderId: orderId, isSettledFn: isSettledFn);
+        await syncGroupSettlement(orderId: oid, isSettledFn: isSettledFn);
       }
       for (final rid in touchedStandaloneIds) {
         await syncGroupSettlement(rentalId: rid, isSettledFn: isSettledFn);
@@ -963,13 +973,13 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
             .getSingleOrNull();
         if (rental == null) continue;
 
-        final int itemId = rental.itemId!;
+        final int? itemId = rental.itemId;
         final int qty = rental.qty ?? 0;
         final int returned = rental.returned ?? 0;
         final int wasCancelled = rental.isCancelled ?? 0;
         final int? orderId = rental.orderId;
 
-        if (wasCancelled == 0) {
+        if (wasCancelled == 0 && itemId != null) {
           final isSale = (rental.orderType ?? 'rental').toLowerCase() == 'sale';
           final itemRow = await (select(items)..where((i) => i.id.equals(itemId)))
               .getSingleOrNull();
@@ -985,6 +995,16 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
                       : const Value.absent(),
                 ),
               );
+            } else if (!isSale && returned == 1) {
+              final int dmg = (rental.damagedQty ?? 0).clamp(0, qty);
+              if (dmg > 0) {
+                final curLost = itemRow.lostQty ?? 0;
+                await (update(items)..where((i) => i.id.equals(itemId))).write(
+                  ItemsCompanion(
+                    lostQty: Value((curLost - dmg).clamp(0, curLost)),
+                  ),
+                );
+              }
             } else if (returned == 0) {
               final curRented = itemRow.rented ?? 0;
               await (update(items)..where((i) => i.id.equals(itemId))).write(
@@ -992,6 +1012,10 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
               );
             }
           }
+          await (update(rentals)..where((r) => r.id.equals(id))).write(
+            RentalsCompanion(isCancelled: const Value(1), voidedAt: Value(nowIso)),
+          );
+        } else if (wasCancelled == 0) {
           await (update(rentals)..where((r) => r.id.equals(id))).write(
             RentalsCompanion(isCancelled: const Value(1), voidedAt: Value(nowIso)),
           );
@@ -1020,10 +1044,17 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
         await (attachedDatabase.delete(attachedDatabase.paymentLogs)
               ..where((p) => p.orderId.equals(oid) & p.method.equals('Credit Note')))
             .go();
+        final payLogs = await (attachedDatabase.select(attachedDatabase.paymentLogs)
+              ..where((p) => p.orderId.equals(oid)))
+            .get();
+        final netCashPaid = payLogs
+            .where((p) => !dbIsNonCashNoteMethod(p.method))
+            .fold<double>(0.0, (s, p) => s + p.amount);
         final rows = await (select(rentals)..where((r) => r.orderId.equals(oid))).get();
         final totalAdv = rows.fold<double>(0.0, (s, r) => s + (r.advanceDeposit ?? 0.0));
+        final refundDue = netCashPaid.abs() > 0.01 ? netCashPaid > 0.01 : totalAdv > 0.01;
         await (update(rentals)..where((r) => r.orderId.equals(oid))).write(
-          RentalsCompanion(isSettled: Value(totalAdv > 0.01 ? 0 : 1)),
+          RentalsCompanion(isSettled: Value(refundDue ? 0 : 1)),
         );
         final ord = await (select(orders)..where((o) => o.id.equals(oid))).getSingleOrNull();
         if (ord != null && (ord.voidedAt ?? '').trim().isEmpty) {
@@ -1034,10 +1065,17 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
       }
 
       for (final rid in touchedStandalone) {
+        final payLogs = await (attachedDatabase.select(attachedDatabase.paymentLogs)
+              ..where((p) => p.fallbackRentalId.equals(rid)))
+            .get();
+        final netCashPaid = payLogs
+            .where((p) => !dbIsNonCashNoteMethod(p.method))
+            .fold<double>(0.0, (s, p) => s + p.amount);
         final rows = await (select(rentals)..where((r) => r.id.equals(rid))).get();
         final totalAdv = rows.fold<double>(0.0, (s, r) => s + (r.advanceDeposit ?? 0.0));
+        final refundDue = netCashPaid.abs() > 0.01 ? netCashPaid > 0.01 : totalAdv > 0.01;
         await (update(rentals)..where((r) => r.id.equals(rid))).write(
-          RentalsCompanion(isSettled: Value(totalAdv > 0.01 ? 0 : 1)),
+          RentalsCompanion(isSettled: Value(refundDue ? 0 : 1)),
         );
       }
     });

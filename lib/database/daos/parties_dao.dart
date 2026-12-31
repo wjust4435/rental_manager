@@ -9,6 +9,7 @@ import 'package:drift/drift.dart';
 import '../app_database.dart';
 import '../db_utils.dart';
 import '../tables.dart';
+import 'purchase_orders_dao.dart';
 
 part 'parties_dao.g.dart';
 
@@ -18,11 +19,7 @@ part 'parties_dao.g.dart';
 class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
   PartiesDao(super.attachedDatabase);
 
-  static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, ''), '^') 
-                FROM purchase_order_items poi 
-                LEFT JOIN items i ON poi.itemId = i.id 
-                WHERE poi.poId = po.id) as itemsSummary''';
+  static const String _poItemsSummarySql = PurchaseOrdersDao.poItemsSummarySql;
 
   Future<List<Map<String, dynamic>>> getCustomers({
     String? search,
@@ -256,6 +253,9 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
         await (update(rentals)..where((r) => r.customerId.equals(id))).write(
           RentalsCompanion(contractor: Value(name)),
         );
+        await (update(attachedDatabase.creditDebitNotes)
+              ..where((n) => n.partyId.equals(id)))
+            .write(CreditDebitNotesCompanion(partyName: Value(name)));
       }
     });
   }
@@ -297,7 +297,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
       SELECT po.id, po.grandTotal, po.roundOff, po.amountPaid, po.isCancelled, po.isReceived,
              COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount
       FROM purchase_orders po
-      LEFT JOIN customers c ON po.supplierId = c.id
+      LEFT JOIN customers c ON po.supplierId = c.id AND c.partyType = 'Supplier'
       WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
       ''',
       variables: [

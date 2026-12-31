@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
-import 'package:drift/drift.dart' show OrderingTerm, Value;
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:drift_dev/api/migrations_native.dart';
 import 'package:flutter/material.dart';
@@ -1156,168 +1156,18 @@ void main() {
   });
 
   group('Drift Migration & DatabaseHelper Accounting Integrity', () {
-    test('Upgrades real legacy v52 SQLite DB to v53 with zero data loss and splits partial PO items', () async {
-      final tmpDir = await Directory.systemTemp.createTemp('rm_v52_mig_');
-      final dbFile = File('${tmpDir.path}/legacy_v52.db');
-
-      // 1. Seed a real legacy v52 SQLite file (without rentals.deduction)
+    test('Rejects pre-v3.0.0 (schema < v55) databases with a clear UnsupportedError', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('rm_v54_reject_');
+      final dbFile = File('${tmpDir.path}/legacy_v54.db');
       final rawDb = sqlite.sqlite3.open(dbFile.path);
-      try {
-        rawDb.execute('PRAGMA user_version = 52;');
-        rawDb.execute('''
-          CREATE TABLE business_info(
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            name TEXT, phone TEXT, phone2 TEXT DEFAULT '', email TEXT, address TEXT,
-            upiId TEXT, upiName TEXT,
-            taxProfile TEXT DEFAULT 'No Tax', taxType TEXT DEFAULT 'none',
-            taxRate REAL DEFAULT 0, taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '',
-            fyStartMonth INTEGER DEFAULT 4, logoPath TEXT DEFAULT '',
-            countryCode TEXT DEFAULT 'IN', currencySymbol TEXT DEFAULT '',
-            bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '',
-            bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '',
-            bankExtra TEXT DEFAULT '', paymentLink TEXT DEFAULT ''
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE items(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL, total INTEGER NOT NULL, rented INTEGER NOT NULL,
-            lostQty INTEGER DEFAULT 0, dailyRate REAL NOT NULL, purchasePrice REAL DEFAULT 0,
-            purchaseDate TEXT DEFAULT '', expectedLifeMonths INTEGER DEFAULT 0,
-            supplierId INTEGER DEFAULT NULL, defaultTaxRate REAL DEFAULT NULL,
-            taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day',
-            defaultRentalRate REAL DEFAULT NULL, defaultSalePrice REAL DEFAULT NULL
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE customers(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            customerNumber TEXT DEFAULT '', name TEXT NOT NULL,
-            phone TEXT, phone2 TEXT DEFAULT '', address TEXT, notes TEXT,
-            joinedDate TEXT, partyType TEXT DEFAULT 'Customer',
-            taxRegNo TEXT DEFAULT '', isBlacklisted INTEGER DEFAULT 0,
-            bankName TEXT DEFAULT '', bankAccountName TEXT DEFAULT '',
-            bankAccountNo TEXT DEFAULT '', bankCode TEXT DEFAULT '',
-            bankExtra TEXT DEFAULT '', upiId TEXT DEFAULT '',
-            upiName TEXT DEFAULT '', paymentLink TEXT DEFAULT '',
-            paymentTermDays INTEGER DEFAULT NULL
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE orders(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            customerId INTEGER, customerName TEXT,
-            proformaNumber TEXT DEFAULT '', invoiceNumber TEXT DEFAULT '',
-            customerRefNo TEXT DEFAULT '', paymentTermDays INTEGER DEFAULT NULL,
-            dueDate TEXT DEFAULT '', voidedAt TEXT DEFAULT '',
-            createdDate TEXT, notes TEXT,
-            taxType TEXT DEFAULT 'none', taxRate REAL DEFAULT 0,
-            taxMode TEXT DEFAULT 'exclusive', taxRegNo TEXT DEFAULT '',
-            orderType TEXT DEFAULT 'rental'
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE rentals(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            itemId INTEGER, itemName TEXT, contractor TEXT, phone TEXT,
-            phone2 TEXT DEFAULT '', address TEXT, qty INTEGER,
-            rentalRate REAL DEFAULT 0, advanceDeposit REAL DEFAULT 0,
-            discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0,
-            badDebt REAL DEFAULT 0, isSettled INTEGER DEFAULT 0,
-            checkoutDate TEXT, returnDate TEXT, returned INTEGER,
-            customerId INTEGER, orderId INTEGER, notes TEXT,
-            isCancelled INTEGER DEFAULT 0, invoiceNumber TEXT DEFAULT '',
-            voidedAt TEXT DEFAULT '', taxRate REAL DEFAULT NULL,
-            taxType TEXT DEFAULT '', taxMode TEXT DEFAULT '',
-            taxCode TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day',
-            expectedReturnDate TEXT DEFAULT '', roundOff REAL DEFAULT 0,
-            orderType TEXT DEFAULT 'rental'
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE payment_logs(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            orderId INTEGER, fallbackRentalId INTEGER, amount REAL,
-            method TEXT, paidAt TEXT, batchId TEXT DEFAULT '',
-            referenceNo TEXT DEFAULT '', discount REAL DEFAULT 0,
-            roundOff REAL DEFAULT 0, isRecovery INTEGER DEFAULT 0
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE purchase_orders(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            supplierId INTEGER, poNumber TEXT, billNumber TEXT DEFAULT '',
-            orderDate TEXT, receivedDate TEXT DEFAULT '',
-            expectedDeliveryDate TEXT DEFAULT '', isReceived INTEGER DEFAULT 1,
-            subtotal REAL DEFAULT 0, taxAmount REAL DEFAULT 0,
-            discount REAL DEFAULT 0, penaltyFee REAL DEFAULT 0,
-            roundOff REAL DEFAULT 0, grandTotal REAL DEFAULT 0,
-            amountPaid REAL DEFAULT 0, notes TEXT,
-            isCancelled INTEGER DEFAULT 0, taxType TEXT DEFAULT 'none',
-            taxMode TEXT DEFAULT 'exclusive', orderType TEXT DEFAULT 'purchase'
-          );
-        ''');
-        rawDb.execute('''
-          CREATE TABLE purchase_order_items(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            poId INTEGER, itemId INTEGER, qty INTEGER,
-            receivedQty INTEGER DEFAULT 0, damagedQty INTEGER DEFAULT 0,
-            unitCost REAL, lineTotal REAL, taxRate REAL DEFAULT 0,
-            taxAmount REAL DEFAULT 0, taxCode TEXT DEFAULT '',
-            receivedDate TEXT DEFAULT '', billingUnit TEXT DEFAULT 'day'
-          );
-        ''');
-
-        rawDb.execute("INSERT INTO business_info(id, name, currencySymbol, countryCode) VALUES (1, 'Legacy Rentals Co', 'INR', 'IN');");
-        rawDb.execute("INSERT INTO items(id, name, total, rented, dailyRate, purchasePrice) VALUES (1, 'Acrow Span', 25, 4, 15.0, 1200.0);");
-        rawDb.execute("INSERT INTO customers(id, customerNumber, name, phone, partyType) VALUES (1, 'CUST-01', 'Legacy Builders', '9876543210', 'Customer');");
-        rawDb.execute("INSERT INTO customers(id, customerNumber, name, phone, partyType) VALUES (2, 'SUP-01', 'Metro Steel', '9123456789', 'Supplier');");
-        rawDb.execute("INSERT INTO orders(id, customerId, customerName, proformaNumber, createdDate, orderType) VALUES (1, 1, 'Legacy Builders', 'ORD-2025-1', '2026-03-01T10:00:00', 'rental');");
-        rawDb.execute("INSERT INTO rentals(id, itemId, itemName, contractor, qty, rentalRate, checkoutDate, returned, customerId, orderId, orderType) VALUES (1, 1, 'Acrow Span', 'Legacy Builders', 4, 15.0, '2026-03-01T10:00:00', 0, 1, 1, 'rental');");
-        rawDb.execute("INSERT INTO payment_logs(id, orderId, amount, method, paidAt) VALUES (1, 1, 250.0, 'Cash', '2026-03-01T10:00:00');");
-        rawDb.execute("INSERT INTO purchase_orders(id, supplierId, poNumber, orderDate, receivedDate, isReceived, subtotal, taxAmount, grandTotal, orderType) VALUES (1, 2, 'PO-2025-1', '2026-03-02T09:00:00', '2026-03-03T12:00:00', 0, 1000.0, 180.0, 1180.0, 'purchase');");
-        rawDb.execute("INSERT INTO purchase_order_items(id, poId, itemId, qty, receivedQty, damagedQty, unitCost, lineTotal, taxRate, taxAmount) VALUES (1, 1, 1, 10, 4, 2, 100.0, 1000.0, 18.0, 180.0);");
-      } finally {
-        rawDb.close();
-      }
-
-      // 2. Open with Drift AppDatabase -> upgrades v52 -> v53 & runs healSchema()
+      rawDb.execute('PRAGMA user_version = 54;');
+      rawDb.close();
       final driftDb = AppDatabase.openSyncFile(dbFile);
       try {
-        final ver = AppDatabase.firstIntValue(await driftDb.rawQuery('PRAGMA user_version'));
-        expect(ver, AppDatabase.currentSchemaVersion);
-
-        // Verify v53 column rentals.deduction was added cleanly
-        final rentalCols = await driftDb.rawQuery('PRAGMA table_info(rentals)');
-        expect(rentalCols.any((c) => c['name'] == 'deduction'), isTrue);
-
-        // Verify existing rows remained completely intact via typed Drift queries
-        final biz = await (driftDb.select(driftDb.businessInfos)..where((b) => b.id.equals(1))).getSingle();
-        expect(biz.name, 'Legacy Rentals Co');
-
-        final item = await (driftDb.select(driftDb.items)..where((i) => i.id.equals(1))).getSingle();
-        expect(item.name, 'Acrow Span');
-        expect(item.total, 25);
-        expect(item.rented, 4);
-
-        final rental = await (driftDb.select(driftDb.rentals)..where((r) => r.id.equals(1))).getSingle();
-        expect(rental.deduction, 0.0);
-        expect(rental.contractor, 'Legacy Builders');
-
-        final pLog = await (driftDb.select(driftDb.paymentLogs)..where((p) => p.id.equals(1))).getSingle();
-        expect(pLog.amount, 250.0);
-
-        // Verify partial PO split migration preserved totals (done 6 @ 600+108, remaining 4 @ 400+72)
-        final poItems = await (driftDb.select(driftDb.purchaseOrderItems)
-              ..where((p) => p.poId.equals(1))
-              ..orderBy([(p) => OrderingTerm.asc(p.id)]))
-            .get();
-        expect(poItems.length, 2);
-        expect(poItems.fold<int>(0, (s, r) => s + (r.qty ?? 0)), 10);
-        expect(poItems.fold<double>(0.0, (s, r) => s + (r.lineTotal ?? 0.0)), closeTo(1000.0, 0.01));
-        expect(poItems.fold<double>(0.0, (s, r) => s + (r.taxAmount ?? 0.0)), closeTo(180.0, 0.01));
-        expect(poItems.any((r) => r.receivedQty == 4 && r.damagedQty == 2 && r.qty == 6), isTrue);
-        expect(poItems.any((r) => r.receivedQty == 0 && r.damagedQty == 0 && r.qty == 4), isTrue);
+        await expectLater(
+          () => driftDb.customSelect('SELECT 1').get(),
+          throwsA(isA<UnsupportedError>()),
+        );
       } finally {
         await driftDb.close();
         try { await tmpDir.delete(recursive: true); } catch (_) {}
@@ -1415,11 +1265,12 @@ void main() {
       }
     });
 
-    test('Drift SchemaVerifier validates v53 to v55 migration matches AppDatabase', () async {
+    test('Drift SchemaVerifier validates v55 to v63 migration matches AppDatabase', () async {
       final verifier = SchemaVerifier(GeneratedHelper());
-      final conn = await verifier.startAt(53);
+      final conn = await verifier.startAt(55);
       final db = AppDatabase(conn);
       try {
+        await db.customSelect('SELECT 1').get();
         await db.healSchema();
       } finally {
         await db.close();

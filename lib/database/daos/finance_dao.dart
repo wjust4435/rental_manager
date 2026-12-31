@@ -494,226 +494,353 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     );
   }
 
-  /// Computes CPA Cash-in-Hand and Bank balances starting from business_info opening balances.
+  /// Computes CPA Cash-in-Hand (GL 1010), Bank & UPI (GL 1020), and per-account
+  /// live balances using each account's own `openingBalanceDate` (falling back to
+  /// legacy `business_info` opening values only if not yet migrated).
   Future<Map<String, dynamic>> getCashBankBalances() async {
     final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
     final double openingCash = biz?.openingCashBalance ?? 0.0;
     final double openingBank = biz?.openingBankBalance ?? 0.0;
-    final String openingDateRaw = (biz?.openingBalanceDate ?? '').trim();
-    final String openingDate = openingDateRaw.length >= 10
-        ? openingDateRaw.substring(0, 10)
-        : openingDateRaw;
+    final String legacyOpenDateRaw = (biz?.openingBalanceDate ?? '').trim();
+    final String legacyOpenDate = legacyOpenDateRaw.length >= 10
+        ? legacyOpenDateRaw.substring(0, 10)
+        : legacyOpenDateRaw;
 
-    bool isOnOrAfterOpening(String? iso) {
-      if (openingDate.isEmpty) return true;
+    bool onOrAfterDate(String? iso, String openDay) {
+      if (openDay.isEmpty) return true;
       final d = (iso ?? '').trim();
       if (d.isEmpty) return false;
       final day = d.length >= 10 ? d.substring(0, 10) : d;
-      return day.compareTo(openingDate) >= 0;
+      return day.compareTo(openDay) >= 0;
     }
+
+    String normDay(String? raw) {
+      final t = (raw ?? '').trim();
+      return t.length >= 10 ? t.substring(0, 10) : t;
+    }
+
+    final arLogs = await select(paymentLogs).get();
+    await attachedDatabase.ensureVendorPaymentLogsTableExists();
+    final apLogs = await select(vendorPaymentLogs).get();
+    final expRows = await select(expenses).get();
+
+    // Include ALL custom account opening balances in global totals so
+    // deactivating an account never orphans its historical balance; display only active rows.
+    final allCustomAcctRows = await (select(cashAccounts)
+          ..orderBy([(a) => OrderingTerm.asc(a.id)]))
+        .get();
+    final customAcctRows = allCustomAcctRows.where((a) => (a.isActive ?? 1) == 1).toList();
+    final acctOpenDays = <int, String>{
+      for (final a in allCustomAcctRows) a.id: normDay(a.openingBalanceDate),
+    };
+    final customBalances = <int, double>{
+      for (final a in allCustomAcctRows) a.id: a.openingBalance ?? 0.0,
+    };
 
     double cash = openingCash;
     double bank = openingBank;
+    double upi = 0.0;
+
+    for (final a in allCustomAcctRows) {
+      final sub = _normAccountSubtype(a.accountSubtype, a.baseType);
+      final ob = a.openingBalance ?? 0.0;
+      if (sub == 'cash') {
+        cash += ob;
+      } else if (sub == 'upi') {
+        upi += ob;
+      } else {
+        bank += ob;
+      }
+    }
+
+    final acctById = <int, CashAccount>{for (final a in allCustomAcctRows) a.id: a};
+    void applyDelta(int? acctId, String fallbackBaseType, String? dateIso, double delta) {
+      final acct = acctId != null ? acctById[acctId] : null;
+      final openDay = acct != null ? (acctOpenDays[acct.id] ?? '') : legacyOpenDate;
+      if (!onOrAfterDate(dateIso, openDay)) return;
+      if (acct != null) {
+        customBalances[acct.id] = (customBalances[acct.id] ?? 0.0) + delta;
+        final sub = _normAccountSubtype(acct.accountSubtype, acct.baseType);
+        if (sub == 'cash') {
+          cash += delta;
+        } else if (sub == 'upi') {
+          upi += delta;
+        } else {
+          bank += delta;
+        }
+      } else {
+        if (fallbackBaseType == 'cash') {
+          cash += delta;
+        } else {
+          bank += delta;
+        }
+      }
+    }
 
     // 1. A/R customer payment_logs (positive = inflow, negative = refund outflow; skip non-cash CN applications)
-    final arLogs = await select(paymentLogs).get();
     for (final p in arLogs) {
-      if (!isOnOrAfterOpening(p.paidAt)) continue;
-      final methodStr = (p.method ?? '').trim();
-      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
-      final acct = inferAccountType(methodStr);
-      if (acct == 'cash') {
-        cash += p.amount;
-      } else {
-        bank += p.amount;
-      }
+      if (dbIsNonCashNoteMethod(p.method)) continue;
+      applyDelta(p.cashAccountId, inferAccountType((p.method ?? '').trim()), p.paidAt, p.amount);
     }
 
     // 2. A/P vendor_payment_logs (positive = outflow, negative = vendor refund inflow; skip non-cash DN applications)
-    await attachedDatabase.ensureVendorPaymentLogsTableExists();
-    final apLogs = await select(vendorPaymentLogs).get();
     for (final v in apLogs) {
-      if (!isOnOrAfterOpening(v.paidAt)) continue;
-      final methodStr = v.method.trim();
-      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
-      final acct = inferAccountType(methodStr);
-      if (acct == 'cash') {
-        cash -= v.amount;
-      } else {
-        bank -= v.amount;
-      }
+      if (dbIsNonCashNoteMethod(v.method)) continue;
+      applyDelta(v.cashAccountId, inferAccountType(v.method.trim()), v.paidAt, -v.amount);
     }
 
     // 3. Expenses, Non-operational Revenue, Reimbursements & Transfers
-    final expRows = await select(expenses).get();
     for (final e in expRows) {
       if (e.category == 'Asset Procurement (PO)') continue;
-      if (!isOnOrAfterOpening(e.date)) continue;
-      final t = (e.type ?? 'Expense');
+      final t = (e.type ?? 'Expense').trim();
       final fromAcct = normalizeAccountType(e.accountType ?? '', fallbackMethod: e.paymentMethod ?? '');
       if (t == 'Transfer') {
         final toRaw = (e.toAccountType ?? '').trim().toLowerCase();
         final toAcct = (toRaw == 'cash' || toRaw == 'bank')
             ? toRaw
             : (fromAcct == 'cash' ? 'bank' : 'cash');
-        if (fromAcct == toAcct) continue;
-        if (fromAcct == 'cash') {
-          cash -= e.amount;
-          bank += e.amount;
-        } else {
-          bank -= e.amount;
-          cash += e.amount;
-        }
+        applyDelta(e.cashAccountId, fromAcct, e.date, -e.amount);
+        applyDelta(e.toCashAccountId, toAcct, e.date, e.amount);
       } else if (t == 'Revenue') {
-        if (fromAcct == 'cash') {
-          cash += e.amount;
-        } else {
-          bank += e.amount;
-        }
-      } else {
-        // Expense (or reimbursement reducing expense = cash/bank inflow)
-        final signed = (e.isReimbursement ?? 0) == 1 ? e.amount : -e.amount;
-        if (fromAcct == 'cash') {
-          cash += signed;
-        } else {
-          bank += signed;
-        }
-      }
-    }
-
-    final customAcctRows = await (select(cashAccounts)
-          ..where((a) => a.isActive.equals(1))
-          ..orderBy([(a) => OrderingTerm.asc(a.id)]))
-        .get();
-    final customBalances = <int, double>{
-      for (final a in customAcctRows) a.id: a.openingBalance ?? 0.0,
-    };
-    for (final a in customAcctRows) {
-      if (a.baseType == 'cash') {
-        cash += a.openingBalance ?? 0.0;
-      } else {
-        bank += a.openingBalance ?? 0.0;
-      }
-    }
-    for (final p in arLogs) {
-      if (!isOnOrAfterOpening(p.paidAt)) continue;
-      final methodStr = (p.method ?? '').trim();
-      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
-      final acctId = p.cashAccountId;
-      if (acctId != null && customBalances.containsKey(acctId)) {
-        customBalances[acctId] = (customBalances[acctId] ?? 0.0) + p.amount;
-      }
-    }
-    for (final v in apLogs) {
-      if (!isOnOrAfterOpening(v.paidAt)) continue;
-      final methodStr = v.method.trim();
-      if (methodStr == 'Credit Note' || methodStr == 'Debit Note') continue;
-      final acctId = v.cashAccountId;
-      if (acctId != null && customBalances.containsKey(acctId)) {
-        customBalances[acctId] = (customBalances[acctId] ?? 0.0) - v.amount;
-      }
-    }
-    for (final e in expRows) {
-      if (e.category == 'Asset Procurement (PO)') continue;
-      if (!isOnOrAfterOpening(e.date)) continue;
-      final t = (e.type ?? 'Expense').trim();
-      final fromId = e.cashAccountId;
-      final toId = e.toCashAccountId;
-      if (t == 'Transfer') {
-        if (fromId != null && customBalances.containsKey(fromId)) {
-          customBalances[fromId] = (customBalances[fromId] ?? 0.0) - e.amount;
-        }
-        if (toId != null && customBalances.containsKey(toId)) {
-          customBalances[toId] = (customBalances[toId] ?? 0.0) + e.amount;
-        }
-      } else if (t == 'Revenue') {
-        if (fromId != null && customBalances.containsKey(fromId)) {
-          customBalances[fromId] = (customBalances[fromId] ?? 0.0) + e.amount;
-        }
+        applyDelta(e.cashAccountId, fromAcct, e.date, e.amount);
       } else {
         final signed = (e.isReimbursement ?? 0) == 1 ? e.amount : -e.amount;
-        if (fromId != null && customBalances.containsKey(fromId)) {
-          customBalances[fromId] = (customBalances[fromId] ?? 0.0) + signed;
-        }
+        applyDelta(e.cashAccountId, fromAcct, e.date, signed);
       }
     }
 
     return {
       'openingCash': openingCash,
       'openingBank': openingBank,
-      'openingDate': openingDate,
+      'openingDate': legacyOpenDate,
       'cash': cash,
       'bank': bank,
-      'total': cash + bank,
+      'upi': upi,
+      'bankAndUpi': bank + upi,
+      'total': cash + bank + upi,
       'accounts': customAcctRows
           .map((a) => {
                 ...a.toJson(),
-                'balance': double.parse((customBalances[a.id] ?? 0.0).toStringAsFixed(2)),
+                'accountSubtype': _normAccountSubtype(a.accountSubtype, a.baseType),
+                'balance': dbRoundMoney(customBalances[a.id] ?? (a.openingBalance ?? 0.0)),
               })
           .toList(),
     };
   }
 
-  // ---- Opt-In Multi-Account Cash/Bank ----
+  static String _normAccountSubtype(String? subtype, String? baseType) {
+    final s = (subtype ?? '').trim().toLowerCase();
+    if (s == 'cash' || s == 'bank' || s == 'upi') return s;
+    return (baseType ?? '').trim().toLowerCase() == 'cash' ? 'cash' : 'bank';
+  }
+
+  // ---- Unified Cash / Bank / UPI Accounts ----
 
   Future<List<Map<String, dynamic>>> getCashAccounts({bool activeOnly = true}) async {
     final q = select(cashAccounts);
     if (activeOnly) q.where((a) => a.isActive.equals(1));
     q.orderBy([(a) => OrderingTerm.asc(a.id)]);
     final rows = await q.get();
-    return rows.map((r) => r.toJson()).toList();
+    return rows
+        .map((r) => {
+              ...r.toJson(),
+              'accountSubtype': _normAccountSubtype(r.accountSubtype, r.baseType),
+            })
+        .toList();
+  }
+
+  Future<void> _syncPdfPaymentFieldsToBusinessInfo() async {
+    final bankPdf = await (select(cashAccounts)
+          ..where((a) => a.accountSubtype.equals('bank'))
+          ..where((a) => a.showOnPdf.equals(1))
+          ..limit(1))
+        .getSingleOrNull();
+    final upiPdf = await (select(cashAccounts)
+          ..where((a) => a.accountSubtype.equals('upi'))
+          ..where((a) => a.showOnPdf.equals(1))
+          ..limit(1))
+        .getSingleOrNull();
+    await (update(businessInfos)..where((b) => b.id.equals(1))).write(
+      BusinessInfosCompanion(
+        bankName: Value(bankPdf?.bankName ?? ''),
+        bankAccountName: Value(bankPdf?.bankAccountName ?? ''),
+        bankAccountNo: Value(bankPdf?.bankAccountNo ?? ''),
+        bankCode: Value(bankPdf?.bankCode ?? ''),
+        bankExtra: Value(bankPdf?.bankExtra ?? ''),
+        upiId: Value(upiPdf?.upiId ?? ''),
+        upiName: Value(upiPdf?.upiName ?? ''),
+        paymentLink: Value(upiPdf?.paymentLink ?? ''),
+      ),
+    );
+  }
+
+  /// Returns strictly the 1 active PDF Bank account fields and 1 active PDF UPI QR
+  /// account fields (falling back to legacy `business_info` only when no account exists).
+  Future<Map<String, String>> getPdfPaymentDetails() async {
+    final all = await select(cashAccounts).get();
+    final bankPdf = all
+        .where((a) => _normAccountSubtype(a.accountSubtype, a.baseType) == 'bank' && (a.showOnPdf ?? 0) == 1)
+        .firstOrNull;
+    final upiPdf = all
+        .where((a) => _normAccountSubtype(a.accountSubtype, a.baseType) == 'upi' && (a.showOnPdf ?? 0) == 1)
+        .firstOrNull;
+    if (all.isNotEmpty) {
+      return {
+        'bankName': (bankPdf?.bankName ?? '').trim(),
+        'bankAccountName': (bankPdf?.bankAccountName ?? '').trim(),
+        'bankAccountNo': (bankPdf?.bankAccountNo ?? '').trim(),
+        'bankCode': (bankPdf?.bankCode ?? '').trim(),
+        'bankExtra': (bankPdf?.bankExtra ?? '').trim(),
+        'upiId': (upiPdf?.upiId ?? '').trim(),
+        'upiName': (upiPdf?.upiName ?? '').trim(),
+        'paymentLink': (upiPdf?.paymentLink ?? '').trim(),
+      };
+    }
+    final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
+    return {
+      'bankName': (biz?.bankName ?? '').trim(),
+      'bankAccountName': (biz?.bankAccountName ?? '').trim(),
+      'bankAccountNo': (biz?.bankAccountNo ?? '').trim(),
+      'bankCode': (biz?.bankCode ?? '').trim(),
+      'bankExtra': (biz?.bankExtra ?? '').trim(),
+      'upiId': (biz?.upiId ?? '').trim(),
+      'upiName': (biz?.upiName ?? '').trim(),
+      'paymentLink': (biz?.paymentLink ?? '').trim(),
+    };
   }
 
   Future<int> insertCashAccount({
     required String name,
     required String baseType,
+    String? accountSubtype,
     double openingBalance = 0.0,
+    String openingBalanceDate = '',
+    String bankName = '',
+    String bankAccountName = '',
+    String bankAccountNo = '',
+    String bankCode = '',
+    String bankExtra = '',
+    String upiId = '',
+    String upiName = '',
+    String paymentLink = '',
+    bool showOnPdf = false,
     String notes = '',
   }) async {
     final cleanName = name.trim();
     if (cleanName.isEmpty) throw Exception('Account name is required');
-    final normType = baseType.trim().toLowerCase() == 'cash' ? 'cash' : 'bank';
-    final id = await into(cashAccounts).insert(
-      CashAccountsCompanion.insert(
-        name: cleanName,
-        baseType: Value(normType),
-        openingBalance: Value(openingBalance),
-        isActive: const Value(1),
-        notes: Value(notes.trim()),
-      ),
-    );
-    await into(auditLogs).insert(AuditLogsCompanion.insert(
-      entityType: 'account',
-      entityId: Value(id),
-      action: 'create',
-      summary: Value('Created $normType account "$cleanName"'),
-      createdAt: DateTime.now().toIso8601String(),
-    ));
-    return id;
+    final normSub = _normAccountSubtype(accountSubtype, baseType);
+    final normBase = normSub == 'cash' ? 'cash' : 'bank';
+    final effPdf = normSub != 'cash' && showOnPdf;
+    return attachedDatabase.transaction(() async {
+      if (effPdf) {
+        await (update(cashAccounts)..where((a) => a.accountSubtype.equals(normSub)))
+            .write(const CashAccountsCompanion(showOnPdf: Value(0)));
+      }
+      final id = await into(cashAccounts).insert(
+        CashAccountsCompanion.insert(
+          name: cleanName,
+          baseType: Value(normBase),
+          accountSubtype: Value(normSub),
+          openingBalance: Value(openingBalance),
+          openingBalanceDate: Value(openingBalanceDate.trim()),
+          bankName: Value(bankName.trim()),
+          bankAccountName: Value(bankAccountName.trim()),
+          bankAccountNo: Value(bankAccountNo.trim()),
+          bankCode: Value(bankCode.trim()),
+          bankExtra: Value(bankExtra.trim()),
+          upiId: Value(upiId.trim()),
+          upiName: Value(upiName.trim()),
+          paymentLink: Value(paymentLink.trim()),
+          showOnPdf: Value(effPdf ? 1 : 0),
+          isActive: const Value(1),
+          notes: Value(notes.trim()),
+        ),
+      );
+      if (effPdf) await _syncPdfPaymentFieldsToBusinessInfo();
+      await into(auditLogs).insert(AuditLogsCompanion.insert(
+        entityType: 'account',
+        entityId: Value(id),
+        action: 'create',
+        summary: Value('Created $normSub account "$cleanName"'),
+        createdAt: DateTime.now().toIso8601String(),
+      ));
+      return id;
+    });
   }
 
   Future<void> updateCashAccount({
     required int id,
     required String name,
     required String baseType,
+    String? accountSubtype,
     required double openingBalance,
+    String openingBalanceDate = '',
+    String bankName = '',
+    String bankAccountName = '',
+    String bankAccountNo = '',
+    String bankCode = '',
+    String bankExtra = '',
+    String upiId = '',
+    String upiName = '',
+    String paymentLink = '',
+    bool showOnPdf = false,
     bool isActive = true,
     String notes = '',
   }) async {
-    final normType = baseType.trim().toLowerCase() == 'cash' ? 'cash' : 'bank';
-    await (update(cashAccounts)..where((a) => a.id.equals(id))).write(
-      CashAccountsCompanion(
-        name: Value(name.trim()),
-        baseType: Value(normType),
-        openingBalance: Value(openingBalance),
-        isActive: Value(isActive ? 1 : 0),
-        notes: Value(notes.trim()),
-      ),
-    );
+    final normSub = _normAccountSubtype(accountSubtype, baseType);
+    final normBase = normSub == 'cash' ? 'cash' : 'bank';
+    final effPdf = normSub != 'cash' && showOnPdf;
+    await attachedDatabase.transaction(() async {
+      if (effPdf) {
+        await (update(cashAccounts)..where((a) => a.accountSubtype.equals(normSub)))
+            .write(const CashAccountsCompanion(showOnPdf: Value(0)));
+      }
+      await (update(cashAccounts)..where((a) => a.id.equals(id))).write(
+        CashAccountsCompanion(
+          name: Value(name.trim()),
+          baseType: Value(normBase),
+          accountSubtype: Value(normSub),
+          openingBalance: Value(openingBalance),
+          openingBalanceDate: Value(openingBalanceDate.trim()),
+          bankName: Value(bankName.trim()),
+          bankAccountName: Value(bankAccountName.trim()),
+          bankAccountNo: Value(bankAccountNo.trim()),
+          bankCode: Value(bankCode.trim()),
+          bankExtra: Value(bankExtra.trim()),
+          upiId: Value(upiId.trim()),
+          upiName: Value(upiName.trim()),
+          paymentLink: Value(paymentLink.trim()),
+          showOnPdf: Value(effPdf ? 1 : 0),
+          isActive: Value(isActive ? 1 : 0),
+          notes: Value(notes.trim()),
+        ),
+      );
+      await _syncPdfPaymentFieldsToBusinessInfo();
+    });
+  }
+
+  /// Atomically toggles `showOnPdf` for a Bank or UPI account (max 1 Bank + max 1 UPI).
+  Future<void> setAccountShowOnPdf(int accountId, bool show) async {
+    await attachedDatabase.transaction(() async {
+      final row = await (select(cashAccounts)..where((a) => a.id.equals(accountId))).getSingleOrNull();
+      if (row == null) return;
+      final normSub = _normAccountSubtype(row.accountSubtype, row.baseType);
+      if (normSub == 'cash') return;
+      if (show) {
+        await (update(cashAccounts)..where((a) => a.accountSubtype.equals(normSub)))
+            .write(const CashAccountsCompanion(showOnPdf: Value(0)));
+      }
+      await (update(cashAccounts)..where((a) => a.id.equals(accountId)))
+          .write(CashAccountsCompanion(showOnPdf: Value(show ? 1 : 0)));
+      await _syncPdfPaymentFieldsToBusinessInfo();
+    });
   }
 
   Future<void> deleteCashAccount(int id) async {
-    await (delete(cashAccounts)..where((a) => a.id.equals(id))).go();
+    await attachedDatabase.transaction(() async {
+      await (delete(cashAccounts)..where((a) => a.id.equals(id))).go();
+      await _syncPdfPaymentFieldsToBusinessInfo();
+    });
   }
 
   /// Current Liability (A/R): net refundable customer security deposits held
@@ -1206,16 +1333,19 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     });
   }
 
-  Future<void> writeOffBadDebt(int firstId, double amount, List<int> allIds) {
+  Future<void> writeOffBadDebt(int firstId, double amount, List<int> allIds, {bool markSettled = true}) {
+    if (amount <= 0.009) {
+      throw ArgumentError.value(amount, 'amount', 'Write-off amount must be greater than zero.');
+    }
     return attachedDatabase.transaction(() async {
       final head = await (select(rentals)..where((r) => r.id.equals(firstId)))
           .getSingleOrNull();
       if (head != null) {
         await (update(rentals)..where((r) => r.id.equals(firstId))).write(
-          RentalsCompanion(badDebt: Value((head.badDebt ?? 0.0) + amount)),
+          RentalsCompanion(badDebt: Value(dbRoundMoney((head.badDebt ?? 0.0) + amount))),
         );
       }
-      if (allIds.isNotEmpty) {
+      if (markSettled && allIds.isNotEmpty) {
         await (update(rentals)..where((r) => r.id.isIn(allIds))).write(
           const RentalsCompanion(isSettled: Value(1)),
         );
@@ -1731,18 +1861,113 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
   // CREDIT NOTES (A/R), DEBIT NOTES (A/P) & DEDUCTION CLAIMS
   // ------------------------------------------
 
+  Future<String> _noteFiscalYear(String issueDate) async {
+    final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
+    final fyStartMonth = (biz?.fyStartMonth ?? 4).clamp(1, 12);
+    final dt = dbSafeParseDate(issueDate) ?? DateTime.now();
+    return dbGetFiscalYear(dt, fyStartMonth);
+  }
+
+  Future<void> _insertNonCashNotePaymentLog({
+    required String side,
+    required int targetDocId,
+    required double amount,
+    required String noteNumber,
+    required String effectiveDate,
+    String batchId = '',
+  }) async {
+    final amt = dbRoundMoney(amount);
+    if (amt <= 0.009) return;
+    final fyPrefix = await _noteFiscalYear(effectiveDate);
+    final resolvedBatchId = batchId.trim().isNotEmpty
+        ? batchId.trim()
+        : await attachedDatabase.ordersDao.generateNextSequence(
+            side == 'AP' ? 'SPAY' : 'CPAY',
+            fyPrefix,
+          );
+    if (side == 'AP') {
+      await attachedDatabase.ensureVendorPaymentLogsTableExists();
+      await into(vendorPaymentLogs).insert(
+        VendorPaymentLogsCompanion.insert(
+          poId: targetDocId,
+          amount: -amt,
+          method: 'Debit Note',
+          paidAt: effectiveDate,
+          batchId: Value(resolvedBatchId),
+          referenceNo: Value(noteNumber),
+        ),
+      );
+    } else {
+      await into(paymentLogs).insert(
+        PaymentLogsCompanion.insert(
+          amount: -amt,
+          orderId: Value(targetDocId),
+          method: const Value('Credit Note'),
+          paidAt: Value(effectiveDate),
+          batchId: Value(resolvedBatchId),
+          referenceNo: Value(noteNumber),
+        ),
+      );
+    }
+  }
+
+  Future<void> _reconcileNoteItems({
+    required int noteId,
+    required double targetSub,
+    required double targetTax,
+    required bool affectsTax,
+    double? targetTaxRate,
+  }) async {
+    final noteItems = await (select(creditDebitNoteItems)
+          ..where((i) => i.noteId.equals(noteId))
+          ..orderBy([(i) => OrderingTerm.asc(i.id)]))
+        .get();
+    if (noteItems.isEmpty) return;
+    final oldBaseSum = noteItems.fold<double>(
+      0.0,
+      (s, i) => s + (i.lineTotal - (affectsTax ? (i.taxAmount ?? 0.0) : 0.0)).clamp(0.0, double.infinity),
+    );
+    double runningSub = 0.0;
+    double runningTax = 0.0;
+    for (var idx = 0; idx < noteItems.length; idx++) {
+      final item = noteItems[idx];
+      final isLast = idx == noteItems.length - 1;
+      final itemOldBase = (item.lineTotal - (affectsTax ? (item.taxAmount ?? 0.0) : 0.0)).clamp(0.0, double.infinity);
+      final weight = oldBaseSum > 0.0001 ? (itemOldBase / oldBaseSum) : (1.0 / noteItems.length);
+      final newLineBase = isLast
+          ? dbRoundMoney(targetSub - runningSub)
+          : dbRoundMoney(targetSub * weight);
+      final newLineTax = !affectsTax
+          ? 0.0
+          : (isLast ? dbRoundMoney(targetTax - runningTax) : dbRoundMoney(targetTax * weight));
+      runningSub += newLineBase;
+      runningTax += newLineTax;
+      final qty = item.qty;
+      final newUnitRate = qty.abs() > 0.0001 ? dbRoundMoney(newLineBase / qty) : newLineBase;
+      final newLineTotal = dbRoundMoney(newLineBase + newLineTax);
+      await (update(creditDebitNoteItems)..where((i) => i.id.equals(item.id))).write(
+        CreditDebitNoteItemsCompanion(
+          unitRate: Value(newUnitRate),
+          lineTotal: Value(newLineTotal),
+          taxRate: Value(affectsTax ? (targetTaxRate ?? item.taxRate) : 0.0),
+          taxAmount: Value(newLineTax),
+        ),
+      );
+    }
+  }
+
   Future<String> peekNextCreditDebitNoteNumber(String side, String issueDate) async {
     final prefix = side == 'AP' ? 'DN' : 'CN';
-    final year = issueDate.length >= 4 ? issueDate.substring(0, 4) : '${DateTime.now().year}';
-    final seqKey = '${prefix}_$year';
+    final fy = await _noteFiscalYear(issueDate);
+    final seqKey = '${prefix}_$fy';
     final existing = await (select(sequences)..where((s) => s.seqKey.equals(seqKey))).getSingleOrNull();
-    return '$prefix-$year-${(existing?.seqValue ?? 0) + 1}';
+    return '$prefix-$fy-${(existing?.seqValue ?? 0) + 1}';
   }
 
   Future<String> _nextNoteNumber(String side, String issueDate) async {
     final prefix = side == 'AP' ? 'DN' : 'CN';
-    final year = issueDate.length >= 4 ? issueDate.substring(0, 4) : '${DateTime.now().year}';
-    final seqKey = '${prefix}_$year';
+    final fy = await _noteFiscalYear(issueDate);
+    final seqKey = '${prefix}_$fy';
     final existing = await (select(sequences)..where((s) => s.seqKey.equals(seqKey))).getSingleOrNull();
     final nextVal = (existing?.seqValue ?? 0) + 1;
     await into(sequences).insertOnConflictUpdate(
@@ -1751,7 +1976,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         seqValue: Value(nextVal),
       ),
     );
-    return '$prefix-$year-$nextVal';
+    return '$prefix-$fy-$nextVal';
   }
 
   Future<int> createCreditDebitNote({
@@ -1832,18 +2057,24 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       }
 
       if (normStatus == 'issued' && autoAllocateCap > 0.009) {
-        final allocAmt = double.parse(
-          (grandTotal < autoAllocateCap ? grandTotal : autoAllocateCap).toStringAsFixed(2),
-        );
+        final allocAmt = dbRoundMoney(grandTotal < autoAllocateCap ? grandTotal : autoAllocateCap);
         if (allocAmt > 0.009) {
+          final allocAt = issueDate;
           await into(noteAllocations).insert(
             NoteAllocationsCompanion.insert(
               noteId: noteId,
               targetDocType: Value(normSourceType),
               targetDocId: sourceDocId,
               amount: allocAmt,
-              allocatedAt: dbIsoNow(),
+              allocatedAt: allocAt,
             ),
+          );
+          await _insertNonCashNotePaymentLog(
+            side: normSide,
+            targetDocId: sourceDocId,
+            amount: allocAmt,
+            noteNumber: noteNum,
+            effectiveDate: allocAt,
           );
         }
       }
@@ -1900,15 +2131,22 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           subtotal: Value(sub),
           taxRate: Value(affectsTax ? taxRate : 0.0),
           taxAmount: Value(taxAmt),
-          grandTotal: Value(double.parse(approvedAmount.toStringAsFixed(2))),
+          grandTotal: Value(dbRoundMoney(approvedAmount)),
           notes: Value(parts.join(' | ')),
         ),
       );
 
+      // Keep child credit_debit_note_items aligned with approved header totals.
+      await _reconcileNoteItems(
+        noteId: noteId,
+        targetSub: sub,
+        targetTax: taxAmt,
+        affectsTax: affectsTax,
+        targetTaxRate: affectsTax ? taxRate : 0.0,
+      );
+
       if (autoAllocateCap > 0.009) {
-        final allocAmt = double.parse(
-          (approvedAmount < autoAllocateCap ? approvedAmount : autoAllocateCap).toStringAsFixed(2),
-        );
+        final allocAmt = dbRoundMoney(approvedAmount < autoAllocateCap ? approvedAmount : autoAllocateCap);
         if (allocAmt > 0.009) {
           await into(noteAllocations).insert(
             NoteAllocationsCompanion.insert(
@@ -1916,8 +2154,15 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
               targetDocType: Value(row.sourceDocType),
               targetDocId: row.sourceDocId,
               amount: allocAmt,
-              allocatedAt: dbIsoNow(),
+              allocatedAt: effDate,
             ),
+          );
+          await _insertNonCashNotePaymentLog(
+            side: row.side,
+            targetDocId: row.sourceDocId,
+            amount: allocAmt,
+            noteNumber: noteNum,
+            effectiveDate: effDate,
           );
         }
       }
@@ -1964,67 +2209,37 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         throw Exception('Cannot edit a note with active allocations or refunds. Void or un-allocate first.');
       }
 
+      final affectsTax = row.affectsTax == 1;
+      final effSub = subtotal != null ? dbRoundMoney(subtotal) : row.subtotal;
+      final effTaxRate = affectsTax ? (taxRate ?? row.taxRate ?? 0.0) : 0.0;
+      final effTax = affectsTax
+          ? (taxAmount != null ? dbRoundMoney(taxAmount) : (row.taxAmount ?? 0.0))
+          : 0.0;
+      final effGrand = (subtotal != null || taxAmount != null || grandTotal != null)
+          ? dbRoundMoney(effSub + effTax)
+          : row.grandTotal;
+
       await (update(creditDebitNotes)..where((n) => n.id.equals(noteId))).write(
         CreditDebitNotesCompanion(
           externalRefNo: externalRefNo != null ? Value(externalRefNo) : const Value.absent(),
           notes: notes != null ? Value(notes) : const Value.absent(),
           issueDate: issueDate != null ? Value(issueDate) : const Value.absent(),
-          subtotal: subtotal != null ? Value(subtotal) : const Value.absent(),
-          taxRate: taxRate != null ? Value(taxRate) : const Value.absent(),
-          taxAmount: taxAmount != null ? Value(taxAmount) : const Value.absent(),
-          grandTotal: grandTotal != null ? Value(grandTotal) : const Value.absent(),
+          subtotal: subtotal != null ? Value(effSub) : const Value.absent(),
+          taxRate: Value(effTaxRate),
+          taxAmount: Value(effTax),
+          grandTotal: Value(effGrand),
         ),
       );
 
       // Keep credit_debit_note_items reconciled with updated header totals so Tax/HSN summaries match.
       if (subtotal != null || taxAmount != null || taxRate != null) {
-        final noteItems = await (select(creditDebitNoteItems)
-              ..where((i) => i.noteId.equals(noteId))
-              ..orderBy([(i) => OrderingTerm.asc(i.id)]))
-            .get();
-        if (noteItems.isNotEmpty) {
-          final targetSub = subtotal ?? row.subtotal;
-          final targetTax = taxAmount ?? (row.taxAmount ?? 0.0);
-          final affectsTax = row.affectsTax == 1;
-          final oldBaseSum = noteItems.fold<double>(
-            0.0,
-            (s, i) => s + (i.lineTotal - (affectsTax ? (i.taxAmount ?? 0.0) : 0.0)).clamp(0.0, double.infinity),
-          );
-          double runningSub = 0.0;
-          double runningTax = 0.0;
-          for (var idx = 0; idx < noteItems.length; idx++) {
-            final item = noteItems[idx];
-            final isLast = idx == noteItems.length - 1;
-            final itemOldBase = (item.lineTotal - (affectsTax ? (item.taxAmount ?? 0.0) : 0.0)).clamp(0.0, double.infinity);
-            final weight = oldBaseSum > 0.0001
-                ? (itemOldBase / oldBaseSum)
-                : (1.0 / noteItems.length);
-            final newLineBase = isLast
-                ? double.parse((targetSub - runningSub).toStringAsFixed(2))
-                : double.parse((targetSub * weight).toStringAsFixed(2));
-            final newLineTax = !affectsTax
-                ? 0.0
-                : (isLast
-                    ? double.parse((targetTax - runningTax).toStringAsFixed(2))
-                    : double.parse((targetTax * weight).toStringAsFixed(2)));
-            runningSub += newLineBase;
-            runningTax += newLineTax;
-            final qty = item.qty;
-            final newUnitRate = qty.abs() > 0.0001
-                ? double.parse((newLineBase / qty).toStringAsFixed(2))
-                : newLineBase;
-            // Maintain tax-inclusive lineTotal contract expected by getTaxLiability & ExportService.
-            final newLineTotal = double.parse((newLineBase + newLineTax).toStringAsFixed(2));
-            await (update(creditDebitNoteItems)..where((i) => i.id.equals(item.id))).write(
-              CreditDebitNoteItemsCompanion(
-                unitRate: Value(newUnitRate),
-                lineTotal: Value(newLineTotal),
-                taxRate: Value(affectsTax ? (taxRate ?? item.taxRate) : 0.0),
-                taxAmount: Value(newLineTax),
-              ),
-            );
-          }
-        }
+        await _reconcileNoteItems(
+          noteId: noteId,
+          targetSub: effSub,
+          targetTax: effTax,
+          affectsTax: affectsTax,
+          targetTaxRate: effTaxRate,
+        );
       }
     });
   }
@@ -2090,14 +2305,23 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       if (amount <= 0.009 || amount > available + 0.01) {
         throw Exception('Amount exceeds available credit (${available.toStringAsFixed(2)}).');
       }
+      final allocAmt = dbRoundMoney(amount);
+      final allocAt = dbIsoNow();
       await into(noteAllocations).insert(
         NoteAllocationsCompanion.insert(
           noteId: noteId,
           targetDocType: Value(row.sourceDocType),
           targetDocId: targetDocId,
-          amount: double.parse(amount.toStringAsFixed(2)),
-          allocatedAt: dbIsoNow(),
+          amount: allocAmt,
+          allocatedAt: allocAt,
         ),
+      );
+      await _insertNonCashNotePaymentLog(
+        side: row.side,
+        targetDocId: targetDocId,
+        amount: allocAmt,
+        noteNumber: row.noteNumber ?? '',
+        effectiveDate: allocAt,
       );
     });
   }
@@ -2468,7 +2692,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       SELECT a.*, n.noteNumber, n.side
       FROM note_allocations a
       JOIN credit_debit_notes n ON n.id = a.noteId
-      WHERE a.targetDocType = ? AND a.targetDocId = ?
+      WHERE a.targetDocType = ? AND a.targetDocId = ? AND n.status = 'issued'
       ORDER BY a.id ASC
       ''',
       variables: [Variable.withString(targetDocType), Variable.withInt(targetDocId)],

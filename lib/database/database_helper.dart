@@ -24,6 +24,7 @@ import 'db_utils.dart';
 // ========Database Helper========
 class DatabaseHelper {
   static const int dbVersion = AppDatabase.currentSchemaVersion;
+  static const int minSupportedDbVersion = AppDatabase.minSupportedSchemaVersion;
   static AppDatabase? _db;
   static Future<AppDatabase>? _dbFuture;
   static String _activeDbFile = 'rental_manager_v1.db';
@@ -2907,14 +2908,51 @@ class DatabaseHelper {
     return db.financeDao.getCashAccounts(activeOnly: activeOnly);
   }
 
-  /// Selects the first active sub-account whose `baseType` matches the payment
-  /// method or account type (`'cash'` vs `'bank'`), falling back to the first account.
+  static const String _prefLastCashAccountId = 'last_used_cash_account_id';
+
+  static Future<int?> getLastUsedCashAccountId() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getInt(_prefLastCashAccountId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> setLastUsedCashAccountId(int? id) async {
+    if (id == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefLastCashAccountId, id);
+    } catch (_) {}
+  }
+
+  /// Smart default account picker: prefers [preferredId] (e.g. last-used),
+  /// then the active PDF-default Bank account, then first account matching
+  /// [methodOrType], falling back to the first active account.
   static int? pickDefaultCashAccountId(
     List<Map<String, dynamic>> accounts,
-    String methodOrType,
-  ) {
+    String methodOrType, {
+    int? preferredId,
+  }) {
     if (accounts.isEmpty) return null;
     final target = inferAccountType(methodOrType);
+    if (preferredId != null) {
+      for (final a in accounts) {
+        if (a['id'] == preferredId &&
+            (a['baseType'] as String? ?? 'bank').trim().toLowerCase() == target) {
+          return preferredId;
+        }
+      }
+    }
+    if (target == 'bank') {
+      for (final a in accounts) {
+        if ((a['accountSubtype'] as String? ?? a['baseType'] as String? ?? 'bank').toLowerCase() == 'bank' &&
+            ((a['showOnPdf'] as num?)?.toInt() ?? 0) == 1) {
+          return a['id'] as int?;
+        }
+      }
+    }
     for (final a in accounts) {
       final bt = (a['baseType'] as String? ?? 'bank').trim().toLowerCase();
       if (bt == target) return a['id'] as int?;
@@ -2922,21 +2960,69 @@ class DatabaseHelper {
     return accounts.first['id'] as int?;
   }
 
+  static Future<Map<String, String>> getPdfPaymentDetails() async {
+    final db = await getDatabase();
+    return db.financeDao.getPdfPaymentDetails();
+  }
+
+  static Future<void> setAccountShowOnPdf(int id, bool show) async {
+    final db = await getDatabase();
+    await db.financeDao.setAccountShowOnPdf(id, show);
+  }
+
   static Future<int> insertCashAccount({
     required String name,
     required String baseType,
+    String? accountSubtype,
     double openingBalance = 0.0,
+    String openingBalanceDate = '',
+    String bankName = '',
+    String bankAccountName = '',
+    String bankAccountNo = '',
+    String bankCode = '',
+    String bankExtra = '',
+    String upiId = '',
+    String upiName = '',
+    String paymentLink = '',
+    bool showOnPdf = false,
     String notes = '',
   }) async {
     final db = await getDatabase();
-    return db.financeDao.insertCashAccount(name: name, baseType: baseType, openingBalance: openingBalance, notes: notes);
+    return db.financeDao.insertCashAccount(
+      name: name,
+      baseType: baseType,
+      accountSubtype: accountSubtype,
+      openingBalance: openingBalance,
+      openingBalanceDate: openingBalanceDate,
+      bankName: bankName,
+      bankAccountName: bankAccountName,
+      bankAccountNo: bankAccountNo,
+      bankCode: bankCode,
+      bankExtra: bankExtra,
+      upiId: upiId,
+      upiName: upiName,
+      paymentLink: paymentLink,
+      showOnPdf: showOnPdf,
+      notes: notes,
+    );
   }
 
   static Future<void> updateCashAccount({
     required int id,
     required String name,
     required String baseType,
+    String? accountSubtype,
     required double openingBalance,
+    String openingBalanceDate = '',
+    String bankName = '',
+    String bankAccountName = '',
+    String bankAccountNo = '',
+    String bankCode = '',
+    String bankExtra = '',
+    String upiId = '',
+    String upiName = '',
+    String paymentLink = '',
+    bool showOnPdf = false,
     bool isActive = true,
     String notes = '',
   }) async {
@@ -2945,7 +3031,18 @@ class DatabaseHelper {
       id: id,
       name: name,
       baseType: baseType,
+      accountSubtype: accountSubtype,
       openingBalance: openingBalance,
+      openingBalanceDate: openingBalanceDate,
+      bankName: bankName,
+      bankAccountName: bankAccountName,
+      bankAccountNo: bankAccountNo,
+      bankCode: bankCode,
+      bankExtra: bankExtra,
+      upiId: upiId,
+      upiName: upiName,
+      paymentLink: paymentLink,
+      showOnPdf: showOnPdf,
       isActive: isActive,
       notes: notes,
     );

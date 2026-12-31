@@ -595,7 +595,7 @@ class AssetUnits extends Table {
   TextColumn get notes => text().nullable().withDefault(const Constant(''))();
 }
 
-/// User-defined Cash/Bank/Wallet sub-accounts (opt-in beyond default Cash & Bank).
+/// User-defined Cash/Bank/UPI sub-accounts (unified opening balances & PDF payment details).
 class CashAccounts extends Table {
   @override
   String get tableName => 'cash_accounts';
@@ -603,9 +603,31 @@ class CashAccounts extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get name => text()();
   TextColumn get baseType =>
-      text().named('baseType').withDefault(const Constant('bank'))(); // cash|bank
+      text().named('baseType').withDefault(const Constant('bank'))(); // cash|bank (GL bucket)
+  TextColumn get accountSubtype =>
+      text().named('accountSubtype').nullable().withDefault(const Constant('bank'))(); // cash|bank|upi (UI label)
   RealColumn get openingBalance =>
       real().named('openingBalance').nullable().withDefault(const Constant(0.0))();
+  TextColumn get openingBalanceDate =>
+      text().named('openingBalanceDate').nullable().withDefault(const Constant(''))();
+  TextColumn get bankName =>
+      text().named('bankName').nullable().withDefault(const Constant(''))();
+  TextColumn get bankAccountName =>
+      text().named('bankAccountName').nullable().withDefault(const Constant(''))();
+  TextColumn get bankAccountNo =>
+      text().named('bankAccountNo').nullable().withDefault(const Constant(''))();
+  TextColumn get bankCode =>
+      text().named('bankCode').nullable().withDefault(const Constant(''))();
+  TextColumn get bankExtra =>
+      text().named('bankExtra').nullable().withDefault(const Constant(''))();
+  TextColumn get upiId =>
+      text().named('upiId').nullable().withDefault(const Constant(''))();
+  TextColumn get upiName =>
+      text().named('upiName').nullable().withDefault(const Constant(''))();
+  TextColumn get paymentLink =>
+      text().named('paymentLink').nullable().withDefault(const Constant(''))();
+  IntColumn get showOnPdf =>
+      integer().named('showOnPdf').nullable().withDefault(const Constant(0))(); // max 1 bank + max 1 upi
   IntColumn get isActive =>
       integer().named('isActive').nullable().withDefault(const Constant(1))();
   TextColumn get notes => text().nullable().withDefault(const Constant(''))();

@@ -362,7 +362,7 @@ class AdaptiveDataTable<T> extends StatelessWidget {
 /// Reusable **8-col compact table (left) + 4-col phone-authentic inspector
 /// card (right)** pattern shared across **Orders**, **Invoices**, **POs & Bills**,
 /// and **Credit & Debit Notes** on Tablet Landscape & Windows (`>= 900 dp`).
-class AdaptiveMasterDetail<T> extends StatelessWidget {
+class AdaptiveMasterDetail<T> extends StatefulWidget {
   final List<T> items;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
@@ -391,14 +391,95 @@ class AdaptiveMasterDetail<T> extends StatelessWidget {
   });
 
   @override
+  State<AdaptiveMasterDetail<T>> createState() => _AdaptiveMasterDetailState<T>();
+}
+
+class _AdaptiveMasterDetailState<T> extends State<AdaptiveMasterDetail<T>> {
+  T? _trackedItem;
+  bool _hasTracked = false;
+
+  bool _sameItem(T a, T b) {
+    final fn = widget.rowKeyEquals;
+    if (fn != null) return fn(a, b);
+    if (a is Map && b is Map) {
+      final ai = a['id'];
+      final bi = b['id'];
+      if (ai != null && bi != null) return ai == bi;
+    }
+    return a == b;
+  }
+
+  @override
+  void didUpdateWidget(covariant AdaptiveMasterDetail<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.items.isEmpty) {
+      _hasTracked = false;
+      _trackedItem = null;
+    } else if (widget.selectedIndex != oldWidget.selectedIndex) {
+      final safe = widget.selectedIndex.clamp(0, widget.items.length - 1);
+      _trackedItem = widget.items[safe];
+      _hasTracked = true;
+    }
+  }
+
+  int _resolveSafeIndex() {
+    final items = widget.items;
+    if (items.isEmpty) {
+      _hasTracked = false;
+      _trackedItem = null;
+      return -1;
+    }
+    final clamped = widget.selectedIndex.clamp(0, items.length - 1);
+    if (_hasTracked && _trackedItem != null) {
+      if (_sameItem(items[clamped], _trackedItem as T)) {
+        _trackedItem = items[clamped];
+        return clamped;
+      }
+      final foundIdx = items.indexWhere((it) => _sameItem(it, _trackedItem as T));
+      if (foundIdx >= 0) {
+        _trackedItem = items[foundIdx];
+        if (foundIdx != widget.selectedIndex) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && foundIdx < widget.items.length) {
+              widget.onSelect(foundIdx);
+            }
+          });
+        }
+        return foundIdx;
+      }
+      // Tracked entity was filtered out or deleted — reset cleanly to row 0.
+      _trackedItem = items.first;
+      if (widget.selectedIndex != 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.items.isNotEmpty) {
+            widget.onSelect(0);
+          }
+        });
+      }
+      return 0;
+    }
+    _trackedItem = items[clamped];
+    _hasTracked = true;
+    return clamped;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final safeIdx = items.isEmpty ? -1 : selectedIndex.clamp(0, items.length - 1);
+    final items = widget.items;
+    final columns = widget.columns;
+    final emptyState = widget.emptyState;
+    final topBar = widget.topBar;
+    final bottomFooter = widget.bottomFooter;
+    final scrollController = widget.scrollController;
+    final rowCellsBuilder = widget.rowCellsBuilder;
+    final inspectorBuilder = widget.inspectorBuilder;
+    final safeIdx = _resolveSafeIndex();
 
     final tablePane = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (topBar != null) topBar!,
+        if (topBar != null) topBar,
         if (items.isEmpty)
           Expanded(child: emptyState ?? const Center(child: Text('No records found.')))
         else ...[
@@ -453,7 +534,11 @@ class AdaptiveMasterDetail<T> extends StatelessWidget {
                         ? cs.primary.withValues(alpha: 0.12)
                         : Colors.transparent,
                     child: InkWell(
-                      onTap: () => onSelect(idx),
+                      onTap: () {
+                        _trackedItem = item;
+                        _hasTracked = true;
+                        widget.onSelect(idx);
+                      },
                       hoverColor: cs.onSurface.withValues(alpha: 0.04),
                       child: Container(
                         constraints: const BoxConstraints(minHeight: 50),
@@ -488,7 +573,7 @@ class AdaptiveMasterDetail<T> extends StatelessWidget {
               ),
             ),
           ),
-          if (bottomFooter != null) bottomFooter!,
+          if (bottomFooter != null) bottomFooter,
         ],
       ],
     );
@@ -532,7 +617,7 @@ class AdaptiveMasterDetail<T> extends StatelessWidget {
         Widget buildPortraitTable() => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (topBar != null) topBar!,
+            if (topBar != null) topBar,
             if (items.isEmpty)
               Expanded(
                 child: emptyState ??
@@ -597,7 +682,9 @@ class AdaptiveMasterDetail<T> extends StatelessWidget {
                         color: isSel ? cs.primary.withValues(alpha: 0.08) : Colors.transparent,
                         child: InkWell(
                           onTap: () {
-                            onSelect(idx);
+                            _trackedItem = item;
+                            _hasTracked = true;
+                            widget.onSelect(idx);
                             showDialog<void>(
                               context: rowCtx,
                               builder: (dCtx) => Dialog(
@@ -653,7 +740,7 @@ class AdaptiveMasterDetail<T> extends StatelessWidget {
                   ),
                 ),
               ),
-              if (bottomFooter != null) bottomFooter!,
+              if (bottomFooter != null) bottomFooter,
             ],
           ],
         );

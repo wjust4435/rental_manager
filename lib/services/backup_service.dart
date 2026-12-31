@@ -201,6 +201,9 @@ class BackupService {
       final prefs = await SharedPreferences.getInstance();
       final p = prefs.getString(prefPassword);
       return (p == null || p.isEmpty) ? null : p;
+    } on PlatformException {
+      // OS Keystore / DPAPI unavailable or corrupted — fail gracefully without plaintext fallback.
+      return null;
     }
   }
 
@@ -221,6 +224,12 @@ class BackupService {
         await prefs.remove(prefPassword);
       } else {
         await prefs.setString(prefPassword, password);
+      }
+    } on PlatformException {
+      if (isClear) {
+        await prefs.remove(prefPassword);
+      } else {
+        throw Exception('Secure OS storage is unavailable. Backup password could not be saved safely.');
       }
     }
   }
@@ -278,16 +287,20 @@ class BackupService {
         password: password,
         nonce: salt,
       );
+      final iterBytes = ByteData(4)..setUint32(0, iterations, Endian.big);
+      final aad = (BytesBuilder(copy: false)
+            ..add(_encMagicV2)
+            ..add(iterBytes.buffer.asUint8List())
+            ..add(salt))
+          .toBytes();
       final secretBox = await AesGcm.with256bits().encrypt(
         plainBytes,
         secretKey: secretKey,
         nonce: nonce,
+        aad: aad,
       );
-      final iterBytes = ByteData(4)..setUint32(0, iterations, Endian.big);
       final out = BytesBuilder(copy: false)
-        ..add(_encMagicV2)
-        ..add(iterBytes.buffer.asUint8List())
-        ..add(salt)
+        ..add(aad)
         ..add(nonce)
         ..add(secretBox.cipherText)
         ..add(secretBox.mac.bytes);
@@ -346,13 +359,27 @@ class BackupService {
         password: password,
         nonce: salt,
       );
+      final aad = isV2
+          ? encryptedBytes.sublist(0, _encMagicV2.length + _iterLen + _saltLen)
+          : const <int>[];
       try {
         final clear = await AesGcm.with256bits().decrypt(
           SecretBox(cipherText, nonce: nonce, mac: Mac(macBytes)),
           secretKey: secretKey,
+          aad: aad,
         );
         return Uint8List.fromList(clear);
       } catch (_) {
+        if (isV2) {
+          // Compatibility fallback for older RMENC2 backups written without AAD.
+          try {
+            final clear = await AesGcm.with256bits().decrypt(
+              SecretBox(cipherText, nonce: nonce, mac: Mac(macBytes)),
+              secretKey: secretKey,
+            );
+            return Uint8List.fromList(clear);
+          } catch (_) {}
+        }
         throw const BackupPasswordException('Incorrect backup password or corrupted encrypted file.');
       }
     });
@@ -462,8 +489,7 @@ class BackupService {
     final timeStamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
     final effectivePrefix = filePrefix.isNotEmpty ? '${sanitizeFileName(filePrefix)}_' : '';
 
-    final prefs = await SharedPreferences.getInstance();
-    final currentDbName = prefs.getString('active_db_file') ?? DatabaseHelper.activeDbFile;
+    final currentDbName = DatabaseHelper.activeDbFile;
     final deviceId = await getOrCreateDeviceId();
     final deviceName = await getDeviceName();
 
@@ -796,8 +822,9 @@ class BackupService {
         for (final r in raw) {
           if (r is! Map) continue;
           final name = (r['name'] as String? ?? '').trim();
+          final lowerName = name.toLowerCase();
           final uri = (r['uri'] as String? ?? '').trim();
-          if (uri.isEmpty || !(name.endsWith('.zip') || name.endsWith('.zip.enc'))) continue;
+          if (uri.isEmpty || !(lowerName.endsWith('.zip') || lowerName.endsWith('.zip.enc'))) continue;
           final size = (r['size'] as num?)?.toInt() ?? 0;
           final modMs = (r['lastModified'] as num?)?.toInt() ?? 0;
           entries.add(LocalBackupEntry(
@@ -805,8 +832,8 @@ class BackupService {
             fileName: name,
             modifiedAt: DateTime.fromMillisecondsSinceEpoch(modMs),
             byteSize: size,
-            isEncrypted: name.endsWith('.zip.enc'),
-            isSafetySnapshot: name.startsWith('PreRestore_Safety_'),
+            isEncrypted: lowerName.endsWith('.zip.enc'),
+            isSafetySnapshot: lowerName.startsWith('prerestore_safety_'),
             deviceName: customFolder.name,
           ));
         }
@@ -1033,21 +1060,30 @@ class BackupService {
   static const int maxBackupUncompressedBytes = 500 * 1024 * 1024; // 500 MB ZIP-bomb cap
   static const int maxBackupEntryCount = 5000;
 
-  static Future<File?> _acquireBackupLock() async {
+  static Future<File?> acquireBackupLock() async {
     if (!Platform.isAndroid && !Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) {
       return null;
     }
     final dir = await getLocalBackupsDir();
     final candidate = File('${dir.path}/.autobackup.lock');
-    if (await candidate.exists()) {
-      final age = DateTime.now().difference((await candidate.stat()).modified);
-      if (age < const Duration(minutes: 10)) {
-        throw Exception('A background backup is currently running. Please wait a moment and try restoring again.');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await candidate.create(exclusive: true);
+        final token = '${DateTime.now().toUtc().toIso8601String()}|$pid';
+        await candidate.writeAsString(token, flush: true);
+        return candidate;
+      } on FileSystemException {
+        if (!await candidate.exists()) continue;
+        final age = DateTime.now().difference((await candidate.stat()).modified);
+        if (age < const Duration(minutes: 10)) {
+          throw Exception('A background backup is currently running. Please wait a moment and try restoring again.');
+        }
+        try {
+          await candidate.delete();
+        } catch (_) {}
       }
-      try { await candidate.delete(); } catch (_) {}
     }
-    await candidate.writeAsString(DateTime.now().toUtc().toIso8601String(), flush: true);
-    return candidate;
+    throw Exception('Could not acquire backup lock. Please try again.');
   }
 
   static Future<String> restoreFromBytes(
@@ -1060,7 +1096,7 @@ class BackupService {
     }
     File? lockFile;
     try {
-      lockFile = await _acquireBackupLock();
+      lockFile = await acquireBackupLock();
       return await _restoreFromBytesLocked(
         inputBytes,
         password: password,
@@ -1163,6 +1199,11 @@ class BackupService {
             'This backup requires a newer app version (backup schema v$backupDbVer > installed v${DatabaseHelper.dbVersion}). Update the app first.',
           );
         }
+        if (backupDbVer > 0 && backupDbVer < DatabaseHelper.minSupportedDbVersion) {
+          throw Exception(
+            'This backup is from a pre-v3.0.0 release (schema v$backupDbVer < minimum supported v${DatabaseHelper.minSupportedDbVersion}). Restore it in v3.5.0 first, then create a fresh backup.',
+          );
+        }
         final expectedDbHash = mJson['databaseSha256'] as String? ?? '';
         if (expectedDbHash.isNotEmpty && sha256.convert(dbBytes).toString() != expectedDbHash) {
           throw Exception('database.db checksum mismatch (backup may be corrupted).');
@@ -1200,7 +1241,7 @@ class BackupService {
             .last
             .replaceAll(RegExp(r'[\x00-\x1F\x7F-\x9F]'), '');
         if (relName.isEmpty || relName == '.' || relName == '..') continue;
-        if (!seenMediaNames.add(relName)) {
+        if (!seenMediaNames.add(relName.toLowerCase())) {
           throw Exception('Duplicate attachment filename detected inside backup: $relName');
         }
         final fBytes = entry.readBytes();

@@ -80,6 +80,9 @@ class DesktopGoogleOAuth {
     } on MissingPluginException {
       final prefs = await SharedPreferences.getInstance();
       return (prefs.getString(key) ?? '').trim();
+    } on PlatformException {
+      // OS keychain / DPAPI unavailable or locked — fail gracefully without plaintext fallback.
+      return '';
     }
   }
 
@@ -99,6 +102,13 @@ class DesktopGoogleOAuth {
         await prefs.remove(key);
       } else {
         await prefs.setString(key, v);
+      }
+    } on PlatformException {
+      if (v.isEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(key);
+      } else {
+        throw Exception('Secure OS storage is unavailable. Credential could not be saved safely.');
       }
     }
   }
@@ -208,7 +218,15 @@ class DesktopGoogleOAuth {
         headers: const {'Content-Type': 'application/x-www-form-urlencoded'},
         body: body,
       ).timeout(const Duration(seconds: 25));
-      if (resp.statusCode != 200) return null;
+      if (resp.statusCode != 200) {
+        if (resp.statusCode == 400 && resp.body.contains('invalid_grant')) {
+          final prefs = await SharedPreferences.getInstance();
+          await _writeSecret(prefAccessToken, '');
+          await _writeSecret(prefRefreshToken, '');
+          await prefs.remove(prefExpiresAtUtc);
+        }
+        return null;
+      }
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final newToken = (data['access_token'] as String? ?? '').trim();
       final rotatedRefresh = (data['refresh_token'] as String? ?? '').trim();

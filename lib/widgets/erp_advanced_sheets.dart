@@ -7,7 +7,7 @@
 import 'package:flutter/material.dart';
 
 import '../database/database_helper.dart';
-import '../main.dart' show AppProvider, AppUI, formatMoney, kTabularStyle;
+import '../main.dart' show AppProvider, AppUI, formatMoney, kTabularStyle, regionMeta;
 import '../services/erp_ledger_service.dart';
 import 'adaptive_layout.dart';
 
@@ -35,7 +35,7 @@ class ErpAdvancedSheets {
   }
 
   // -----------------------------------------------------------------
-  // 2. Opt-In Multi-Account Cash/Bank Register
+  // 2. Unified Cash / Bank / UPI Account Manager & Editor
   // -----------------------------------------------------------------
   static Future<void> showCashAccountsSheet(BuildContext context) async {
     await showModalBottomSheet<void>(
@@ -45,6 +45,257 @@ class ErpAdvancedSheets {
       constraints: const BoxConstraints(maxWidth: 640),
       builder: (_) => const _CashAccountsSheet(),
     );
+  }
+
+  /// Opens the unified editor dialog for creating or editing a Cash, Bank,
+  /// or UPI / Digital Wallet account with per-account opening balance date
+  /// and exclusive PDF visibility toggle. Returns `true` if saved.
+  static Future<bool> showAccountEditorDialog(
+    BuildContext context, {
+    Map<String, dynamic>? existing,
+    String countryCode = 'IN',
+  }) async {
+    final isEdit = existing != null;
+    final rMeta = regionMeta(countryCode);
+    final supportsUpi = rMeta['supportsUpi'] == true;
+    final initialBase = (existing?['baseType'] as String? ?? 'bank').trim().toLowerCase();
+    final rawSub = (existing?['accountSubtype'] as String? ?? '').trim().toLowerCase();
+    String subtype = (rawSub == 'cash' || rawSub == 'bank' || rawSub == 'upi')
+        ? rawSub
+        : (initialBase == 'cash' ? 'cash' : 'bank');
+    String openDate = (existing?['openingBalanceDate'] as String? ?? '').trim();
+    bool showOnPdf = subtype != 'cash' && (((existing?['showOnPdf'] as num?)?.toInt() ?? 0) == 1);
+
+    final initOpen = (existing?['openingBalance'] as num?)?.toDouble() ?? 0.0;
+    final nameC = TextEditingController(text: (existing?['name'] as String? ?? '').trim());
+    final openC = TextEditingController(text: initOpen == 0.0 ? '' : initOpen.toStringAsFixed(2));
+    final notesC = TextEditingController(text: (existing?['notes'] as String? ?? '').trim());
+    final bankNameC = TextEditingController(text: (existing?['bankName'] as String? ?? '').trim());
+    final bankAcctNameC = TextEditingController(text: (existing?['bankAccountName'] as String? ?? '').trim());
+    final bankAcctNoC = TextEditingController(text: (existing?['bankAccountNo'] as String? ?? '').trim());
+    final bankCodeC = TextEditingController(text: (existing?['bankCode'] as String? ?? '').trim());
+    final bankExtraC = TextEditingController(text: (existing?['bankExtra'] as String? ?? '').trim());
+    final upiIdC = TextEditingController(text: (existing?['upiId'] as String? ?? '').trim());
+    final upiNameC = TextEditingController(text: (existing?['upiName'] as String? ?? '').trim());
+    final paymentLinkC = TextEditingController(text: (existing?['paymentLink'] as String? ?? '').trim());
+
+    bool saved = false;
+    await AppUI.showFormDialog(
+      context,
+      title: isEdit ? 'Edit Account' : 'Add Account',
+      saveLabel: isEdit ? 'Save' : 'Add Account',
+      onSave: () async {
+        final opening = double.tryParse(openC.text.trim()) ?? 0.0;
+        final baseType = subtype == 'cash' ? 'cash' : 'bank';
+        final effPdf = subtype != 'cash' && showOnPdf;
+        if (!isEdit) {
+          await DatabaseHelper.insertCashAccount(
+            name: nameC.text.trim(),
+            baseType: baseType,
+            accountSubtype: subtype,
+            openingBalance: opening,
+            openingBalanceDate: openDate,
+            bankName: subtype == 'bank' ? bankNameC.text.trim() : '',
+            bankAccountName: subtype == 'bank' ? bankAcctNameC.text.trim() : '',
+            bankAccountNo: subtype == 'bank' ? bankAcctNoC.text.trim() : '',
+            bankCode: subtype == 'bank' ? bankCodeC.text.trim() : '',
+            bankExtra: subtype == 'bank' ? bankExtraC.text.trim() : '',
+            upiId: subtype == 'upi' ? upiIdC.text.trim() : '',
+            upiName: subtype == 'upi' ? upiNameC.text.trim() : '',
+            paymentLink: subtype == 'upi' ? paymentLinkC.text.trim() : '',
+            showOnPdf: effPdf,
+            notes: notesC.text.trim(),
+          );
+        } else {
+          await DatabaseHelper.updateCashAccount(
+            id: existing['id'] as int,
+            name: nameC.text.trim(),
+            baseType: baseType,
+            accountSubtype: subtype,
+            openingBalance: opening,
+            openingBalanceDate: openDate,
+            bankName: subtype == 'bank' ? bankNameC.text.trim() : '',
+            bankAccountName: subtype == 'bank' ? bankAcctNameC.text.trim() : '',
+            bankAccountNo: subtype == 'bank' ? bankAcctNoC.text.trim() : '',
+            bankCode: subtype == 'bank' ? bankCodeC.text.trim() : '',
+            bankExtra: subtype == 'bank' ? bankExtraC.text.trim() : '',
+            upiId: subtype == 'upi' ? upiIdC.text.trim() : '',
+            upiName: subtype == 'upi' ? upiNameC.text.trim() : '',
+            paymentLink: subtype == 'upi' ? paymentLinkC.text.trim() : '',
+            showOnPdf: effPdf,
+            notes: notesC.text.trim(),
+          );
+        }
+        saved = true;
+      },
+      children: [
+        StatefulBuilder(
+          builder: (ctx, setSt) {
+            final cs = Theme.of(ctx).colorScheme;
+            final dateLabel = openDate.isEmpty
+                ? 'All history'
+                : DatabaseHelper.formatDateString(openDate);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AppUI.pillToggle<String>(
+                  ctx,
+                  selected: subtype,
+                  expand: true,
+                  onChanged: (v) => setSt(() {
+                    subtype = v;
+                    if (subtype == 'cash') showOnPdf = false;
+                  }),
+                  options: const [
+                    (value: 'cash', label: 'Cash', icon: Icons.payments_outlined, activeColor: Colors.green, tooltip: null),
+                    (value: 'bank', label: 'Bank', icon: Icons.account_balance_outlined, activeColor: Colors.blueAccent, tooltip: null),
+                    (value: 'upi', label: 'UPI / Wallet', icon: Icons.qr_code_2, activeColor: Colors.deepPurpleAccent, tooltip: null),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                AppUI.buildTextField(
+                  controller: nameC,
+                  label: subtype == 'cash'
+                      ? 'Account Name (e.g. Main Cash) *'
+                      : (subtype == 'upi'
+                          ? 'Account Name (e.g. PhonePe QR) *'
+                          : 'Account Name (e.g. HDFC Current) *'),
+                  icon: subtype == 'cash'
+                      ? Icons.payments_outlined
+                      : (subtype == 'upi' ? Icons.qr_code_2 : Icons.account_balance_outlined),
+                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Account name is required' : null,
+                ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      flex: 5,
+                      child: AppUI.buildTextField(
+                        controller: openC,
+                        label: 'Opening Balance',
+                        type: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                        validator: (v) {
+                          final t = (v ?? '').trim();
+                          if (t.isEmpty) return null;
+                          if (double.tryParse(t) == null) return 'Invalid amount';
+                          return null;
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 5,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () async {
+                          final initial = DateTime.tryParse(openDate) ?? DateTime.now();
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: initial,
+                            firstDate: DateTime(2000),
+                            lastDate: DateTime.now(),
+                          );
+                          if (picked != null) {
+                            setSt(() => openDate = DatabaseHelper.isoDate(picked));
+                          }
+                        },
+                        child: InputDecorator(
+                          decoration: AppUI.inputDecoration('As-Of Date').copyWith(
+                            suffixIcon: openDate.isEmpty
+                                ? const Icon(Icons.calendar_month_outlined, size: 18)
+                                : IconButton(
+                                    icon: const Icon(Icons.clear, size: 16),
+                                    tooltip: 'Clear opening date',
+                                    onPressed: () => setSt(() => openDate = ''),
+                                  ),
+                          ),
+                          child: Text(
+                            dateLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: openDate.isEmpty ? cs.onSurfaceVariant : cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (subtype == 'bank') ...[
+                  AppUI.buildTextField(controller: bankNameC, label: 'Bank Name', icon: Icons.account_balance_outlined),
+                  AppUI.buildTextField(controller: bankAcctNameC, label: 'Account Holder Name', icon: Icons.person_outline),
+                  AppUI.buildTextField(controller: bankAcctNoC, label: rMeta['bankAccountLabel'] as String, icon: Icons.numbers),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: AppUI.buildTextField(controller: bankCodeC, label: rMeta['bankCodeLabel'] as String, icon: Icons.pin_outlined),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: AppUI.buildTextField(controller: bankExtraC, label: rMeta['bankExtraLabel'] as String, icon: Icons.info_outline),
+                      ),
+                    ],
+                  ),
+                ],
+                if (subtype == 'upi') ...[
+                  if (supportsUpi)
+                    AppUI.buildTextField(controller: upiIdC, label: 'UPI ID (e.g. 9999999999@ybl)', icon: Icons.qr_code_2),
+                  AppUI.buildTextField(
+                    controller: upiNameC,
+                    label: supportsUpi ? 'UPI Account Name' : 'Wallet / Merchant Name',
+                    icon: Icons.person_outline,
+                  ),
+                  AppUI.buildTextField(
+                    controller: paymentLinkC,
+                    label: 'Payment Link / QR URL (Optional)',
+                    icon: Icons.link_outlined,
+                    type: TextInputType.url,
+                  ),
+                ],
+                if (subtype != 'cash') ...[
+                  const SizedBox(height: 2),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      subtype == 'upi' ? 'Show QR on PDFs' : 'Show Bank Details on PDFs',
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      subtype == 'upi'
+                          ? 'Only 1 UPI / QR prints on invoices at a time.'
+                          : 'Only 1 Bank account prints on invoices at a time.',
+                      style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                    ),
+                    value: showOnPdf,
+                    onChanged: (v) => setSt(() => showOnPdf = v),
+                  ),
+                ],
+                AppUI.buildTextField(controller: notesC, label: 'Notes (optional)'),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+    AppUI.disposeAfterDialog([
+      nameC,
+      openC,
+      notesC,
+      bankNameC,
+      bankAcctNameC,
+      bankAcctNoC,
+      bankCodeC,
+      bankExtraC,
+      upiIdC,
+      upiNameC,
+      paymentLinkC,
+    ]);
+    return saved;
   }
 
 }
@@ -69,6 +320,7 @@ class _SerializedUnitsSheetState extends State<_SerializedUnitsSheet> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     final rows = await DatabaseHelper.getAssetUnits(widget.itemId);
     if (!mounted) return;
@@ -124,6 +376,14 @@ class _SerializedUnitsSheetState extends State<_SerializedUnitsSheet> {
                 controller: costC,
                 label: 'Unit Cost (optional)',
                 type: const TextInputType.numberWithOptions(decimal: true),
+                validator: (v) {
+                  final t = (v ?? '').trim();
+                  if (t.isEmpty) return null;
+                  final n = double.tryParse(t);
+                  if (n == null) return 'Enter a valid number';
+                  if (n < 0) return 'Cannot be negative';
+                  return null;
+                },
               ),
               AppUI.buildTextField(controller: notesC, label: 'Notes (optional)'),
             ],
@@ -260,7 +520,9 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
   List<Map<String, dynamic>> _accounts = [];
   double _cashTotal = 0.0;
   double _bankTotal = 0.0;
+  double _upiTotal = 0.0;
   double _grandTotal = 0.0;
+  String _countryCode = 'IN';
   bool _loading = true;
 
   @override
@@ -270,87 +532,38 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     final bal = await DatabaseHelper.getCashBankBalances();
+    final biz = await DatabaseHelper.getBusinessInfo();
     if (!mounted) return;
     setState(() {
       _accounts = List<Map<String, dynamic>>.from(bal['accounts'] as List? ?? const []);
       _cashTotal = (bal['cash'] as num?)?.toDouble() ?? 0.0;
       _bankTotal = (bal['bank'] as num?)?.toDouble() ?? 0.0;
-      _grandTotal = (bal['total'] as num?)?.toDouble() ?? (_cashTotal + _bankTotal);
+      _upiTotal = (bal['upi'] as num?)?.toDouble() ?? 0.0;
+      _grandTotal = (bal['total'] as num?)?.toDouble() ?? (_cashTotal + _bankTotal + _upiTotal);
+      _countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
       _loading = false;
     });
   }
 
   Future<void> _showAccountDialog({Map<String, dynamic>? existing}) async {
-    final nameC = TextEditingController(text: existing?['name'] as String? ?? '');
-    final openC = TextEditingController(text: ((existing?['openingBalance'] as num?)?.toDouble() ?? 0.0).toString());
-    final notesC = TextEditingController(text: existing?['notes'] as String? ?? '');
-    String baseType = (existing?['baseType'] as String? ?? 'bank') == 'cash' ? 'cash' : 'bank';
-    await AppUI.showFormDialog(
+    final saved = await ErpAdvancedSheets.showAccountEditorDialog(
       context,
-      title: existing == null ? 'Add Cash / Bank Account' : 'Edit Account',
-      saveLabel: 'Save',
-      onSave: () async {
-        final opening = double.tryParse(openC.text.trim()) ?? 0.0;
-        if (existing == null) {
-          await DatabaseHelper.insertCashAccount(
-            name: nameC.text.trim(),
-            baseType: baseType,
-            openingBalance: opening,
-            notes: notesC.text.trim(),
-          );
-        } else {
-          await DatabaseHelper.updateCashAccount(
-            id: existing['id'] as int,
-            name: nameC.text.trim(),
-            baseType: baseType,
-            openingBalance: opening,
-            notes: notesC.text.trim(),
-          );
-        }
-        await _load();
-      },
-      children: [
-        StatefulBuilder(
-          builder: (ctx, setSt) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AppUI.buildTextField(
-                controller: nameC,
-                label: 'Account Name *',
-                validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
-              ),
-              DropdownButtonFormField<String>(
-                initialValue: baseType,
-                decoration: AppUI.inputDecoration('Account Type'),
-                items: const [
-                  DropdownMenuItem(value: 'bank', child: Text('Bank / Digital / UPI')),
-                  DropdownMenuItem(value: 'cash', child: Text('Cash / Petty Cash')),
-                ],
-                onChanged: (v) => setSt(() => baseType = v ?? 'bank'),
-              ),
-              const SizedBox(height: 10),
-              AppUI.buildTextField(
-                controller: openC,
-                label: 'Opening Balance',
-                type: const TextInputType.numberWithOptions(decimal: true, signed: true),
-              ),
-              AppUI.buildTextField(controller: notesC, label: 'Notes (optional)'),
-            ],
-          ),
-        ),
-      ],
+      existing: existing,
+      countryCode: _countryCode,
     );
-    AppUI.disposeAfterDialog([nameC, openC, notesC]);
+    if (saved && mounted) await _load();
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final s = AppProvider.of(context);
+    final hasUpi = _accounts.any((a) => (a['accountSubtype'] as String? ?? '') == 'upi');
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
       child: Padding(
         padding: EdgeInsets.all(s.pagePadding.left),
         child: Column(
@@ -363,8 +576,8 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Cash & Bank Accounts', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: cs.onSurface)),
-                      Text('Default Cash & Bank stay active automatically.', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                      Text('Accounts & Payments', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: cs.onSurface)),
+                      Text('Max 1 Bank & 1 UPI QR show on PDFs at a time.', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                     ],
                   ),
                 ),
@@ -381,7 +594,8 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                 context,
                 children: [
                   AppUI.finRow('Cash', formatMoney(_cashTotal)),
-                  AppUI.finRow('Bank / Digital', formatMoney(_bankTotal)),
+                  AppUI.finRow('Bank', formatMoney(_bankTotal)),
+                  if (hasUpi) AppUI.finRow('UPI / Wallet', formatMoney(_upiTotal)),
                   AppUI.finRow('Total', formatMoney(_grandTotal), bold: true),
                 ],
               ),
@@ -394,7 +608,7 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                 padding: const EdgeInsets.all(24),
                 child: Center(
                   child: Text(
-                    'No extra sub-accounts yet. Add HDFC, UPI Wallet, or Petty Cash.',
+                    'No accounts yet. Add Cash, Bank Account, or UPI / Wallet.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: cs.onSurfaceVariant),
                   ),
@@ -408,14 +622,30 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                   separatorBuilder: (_, __) => Divider(height: 1, color: cs.outlineVariant),
                   itemBuilder: (_, i) {
                     final a = _accounts[i];
+                    final id = a['id'] as int;
                     final bal = (a['balance'] as num?)?.toDouble() ?? 0.0;
-                    final type = (a['baseType'] as String? ?? 'bank').toUpperCase();
-                    final acctNotes = (a['notes'] as String? ?? '').trim();
+                    final subtype = (a['accountSubtype'] as String? ?? a['baseType'] as String? ?? 'bank').toLowerCase();
+                    final openDate = (a['openingBalanceDate'] as String? ?? '').trim();
+                    final showOnPdf = ((a['showOnPdf'] as num?)?.toInt() ?? 0) == 1;
+                    final subLabel = subtype == 'cash' ? 'CASH' : (subtype == 'upi' ? 'UPI' : 'BANK');
+                    final metaParts = <String>[
+                      if (openDate.isNotEmpty) 'As of ${DatabaseHelper.formatDateString(openDate)}' else 'All history',
+                      if ((a['notes'] as String? ?? '').trim().isNotEmpty) (a['notes'] as String).trim(),
+                    ];
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(a['name'] as String? ?? '', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      title: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        children: [
+                          Text(a['name'] as String? ?? '', style: const TextStyle(fontWeight: FontWeight.w700)),
+                          AppUI.tag(subLabel, cs.onSurfaceVariant, fontSize: 9.5, radius: 5),
+                          if (subtype != 'cash' && showOnPdf)
+                            AppUI.tag('PDF', cs.primary, fontSize: 9.5, radius: 5),
+                        ],
+                      ),
                       subtitle: Text(
-                        acctNotes.isNotEmpty ? '$type • $acctNotes' : type,
+                        metaParts.join(' • '),
                         style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -424,6 +654,21 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(formatMoney(bal), style: kTabularStyle.copyWith(fontWeight: FontWeight.w700)),
+                          if (subtype != 'cash')
+                            Tooltip(
+                              message: showOnPdf ? 'Shown on PDFs' : 'Show on PDFs',
+                              child: IconButton(
+                                icon: Icon(
+                                  showOnPdf ? Icons.picture_as_pdf : Icons.picture_as_pdf_outlined,
+                                  size: 18,
+                                  color: showOnPdf ? cs.primary : cs.onSurfaceVariant,
+                                ),
+                                onPressed: () async {
+                                  await DatabaseHelper.setAccountShowOnPdf(id, !showOnPdf);
+                                  await _load();
+                                },
+                              ),
+                            ),
                           IconButton(
                             tooltip: 'Edit account',
                             icon: const Icon(Icons.edit_outlined, size: 18),
@@ -445,7 +690,7 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                                 ),
                               );
                               if (ok != true) return;
-                              await DatabaseHelper.deleteCashAccount(a['id'] as int);
+                              await DatabaseHelper.deleteCashAccount(id);
                               await _load();
                             },
                           ),

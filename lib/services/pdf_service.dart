@@ -74,14 +74,15 @@ class PdfService {
     final countryCode = (biz['countryCode'] as String? ?? 'IN').trim();
     final meta = regionMeta(countryCode);
     final supportsUpi = meta['supportsUpi'] == true;
-    final upiId = (biz['upiId'] as String? ?? '').trim();
-    final upiName = (biz['upiName'] as String? ?? '').trim();
-    final paymentLink = (biz['paymentLink'] as String? ?? '').trim();
-    final bankName = (biz['bankName'] as String? ?? '').trim();
-    final bankAccountName = (biz['bankAccountName'] as String? ?? '').trim();
-    final bankAccountNo = (biz['bankAccountNo'] as String? ?? '').trim();
-    final bankCode = (biz['bankCode'] as String? ?? '').trim();
-    final bankExtra = (biz['bankExtra'] as String? ?? '').trim();
+    final pdfPay = await DatabaseHelper.getPdfPaymentDetails();
+    final upiId = (pdfPay['upiId'] ?? (biz['upiId'] as String? ?? '')).trim();
+    final upiName = (pdfPay['upiName'] ?? (biz['upiName'] as String? ?? '')).trim();
+    final paymentLink = (pdfPay['paymentLink'] ?? (biz['paymentLink'] as String? ?? '')).trim();
+    final bankName = (pdfPay['bankName'] ?? (biz['bankName'] as String? ?? '')).trim();
+    final bankAccountName = (pdfPay['bankAccountName'] ?? (biz['bankAccountName'] as String? ?? '')).trim();
+    final bankAccountNo = (pdfPay['bankAccountNo'] ?? (biz['bankAccountNo'] as String? ?? '')).trim();
+    final bankCode = (pdfPay['bankCode'] ?? (biz['bankCode'] as String? ?? '')).trim();
+    final bankExtra = (pdfPay['bankExtra'] ?? (biz['bankExtra'] as String? ?? '')).trim();
     final bankCodeLabel = (meta['bankCodeLabel'] as String?) ?? 'Bank Code';
 
     pw.TextStyle ts({num d = 0, bool bold = false, bool italic = false, PdfColor color = PdfColors.black}) =>
@@ -869,7 +870,7 @@ class PdfService {
           final modeTag = isIncl ? ' incl.' : '';
           final valPrefix = isIncl ? '' : '+ ';
           final pctStr = _fmtPct(slRate);
-          if (slType == 'gst' && countryCode == 'IN') {
+          if ((slType.contains('gst') || slType == 'cgst_sgst' || slType == 'igst') && countryCode == 'IN') {
             if (isInterState) {
               taxRows.add(finRow('IGST $pctStr$modeTag:', '$valPrefix${formatMoney(slTax)}'));
             } else {
@@ -1337,7 +1338,7 @@ class PdfService {
           final slTax = _r2(slabMap[rate] ?? 0.0);
           if (slTax <= 0.004) continue;
           final pctStr = _fmtPct(rate);
-          if (effectiveTaxType == 'gst' && countryCode == 'IN') {
+          if ((effectiveTaxType.contains('gst') || effectiveTaxType == 'cgst_sgst' || effectiveTaxType == 'igst') && countryCode == 'IN') {
             if (isInterState) {
               taxRows.add(finRow('IGST $pctStr$modeTag:', '$valPrefix${formatMoney(slTax)}'));
             } else {
@@ -1624,7 +1625,7 @@ class PdfService {
 
     final effectiveBizRegNo = (biz['taxRegNo'] as String? ?? '').trim();
     final effectiveTaxType = ((tax['type'] as String?) ?? 'none').trim().toLowerCase();
-    final bool isGst = effectiveTaxType == 'gst';
+    final bool isGst = effectiveTaxType.contains('gst') || effectiveTaxType == 'cgst_sgst' || effectiveTaxType == 'igst';
     final taxRows = <pw.Widget>[];
 
     if (affectsTax && taxAmount > 0.009) {
@@ -2303,7 +2304,9 @@ class PdfService {
         ? (isRef ? 'REFUND RECEIPT' : 'REMITTANCE ADVICE')
         : (isRef ? 'REFUND VOUCHER' : 'PAYMENT RECEIPT');
     final String partyLabel = isVendor ? 'SUPPLIER' : 'RECEIVED FROM';
-    final double grossApplied = sumCash.abs() + sumCredits + sumDisc - sumRo;
+    final double grossApplied = isRef
+        ? (sumCash.abs() - sumCredits - sumDisc + sumRo)
+        : (sumCash + sumCredits + sumDisc - sumRo);
     final double netCash = isCreditOnly || isDiscOnly ? 0.0 : sumCash.abs();
 
     final theme = await _preparePdfTheme(biz, tax, is57mm ? 7.5 : 10.0, is57mm, showTaxReg: false);

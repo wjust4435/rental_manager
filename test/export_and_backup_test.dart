@@ -70,14 +70,14 @@ void main() {
         expect(report.taxTypeLabel, tc.expectedLabel);
         expect(report.grossOutputTax, 180.0);
         expect(report.grossInputTax, 90.0);
-        expect(
-          report.netPayable,
-          TaxReportFormatter.roundMoney(
-            (report.grossOutputTax - report.outputCnTax) -
-                (report.grossInputTax - report.inputDnTax),
-          ),
-        );
-        expect(report.netPayable, 81.0);
+        final expectedNet = tc.cc == 'US'
+            ? TaxReportFormatter.roundMoney(report.grossOutputTax - report.outputCnTax)
+            : TaxReportFormatter.roundMoney(
+                (report.grossOutputTax - report.outputCnTax) -
+                    (report.grossInputTax - report.inputDnTax),
+              );
+        expect(report.netPayable, expectedNet);
+        expect(report.netPayable, tc.cc == 'US' ? 162.0 : 81.0);
         expect(report.summaryRows, isNotEmpty);
         expect(report.slabRows.length, 3);
       });
@@ -1333,6 +1333,8 @@ void main() {
         await DatabaseHelper.updateAssetUnitStatus(unitId, 'rented', currentOrderId: orderId);
         units = await DatabaseHelper.getAssetUnits(itemId);
         expect(units.first['status'], 'rented');
+        await expectLater(DatabaseHelper.deleteAssetUnit(unitId), throwsA(isA<Exception>()));
+        await DatabaseHelper.updateAssetUnitStatus(unitId, 'available');
         await DatabaseHelper.deleteAssetUnit(unitId);
         expect(await DatabaseHelper.getAssetUnits(itemId), isEmpty);
 

@@ -270,22 +270,12 @@ class AutoBackupScheduler {
     final now = DateTime.now();
     final todayKey = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
-    // Cross-isolate lock file prevents WorkManager + UI isolate overlapping
+    // Cross-isolate atomic lock file prevents WorkManager + UI isolate overlapping
     File? lockFile;
-    if (Platform.isAndroid || Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      try {
-        final dir = await BackupService.getLocalBackupsDir();
-        final candidate = File('${dir.path}/.autobackup.lock');
-        if (await candidate.exists()) {
-          final age = DateTime.now().difference((await candidate.stat()).modified);
-          if (age < const Duration(minutes: 10)) {
-            return const BackupRunOutcome(message: 'Backup already running in background.');
-          }
-          try { await candidate.delete(); } catch (_) {}
-        }
-        await candidate.writeAsString(DateTime.now().toUtc().toIso8601String(), flush: true);
-        lockFile = candidate;
-      } catch (_) {}
+    try {
+      lockFile = await BackupService.acquireBackupLock();
+    } catch (_) {
+      return const BackupRunOutcome(message: 'Backup already running in background.');
     }
 
     try {

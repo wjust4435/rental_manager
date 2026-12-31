@@ -20,6 +20,8 @@ class XlsxStyle {
   static const int integerBold = 6;
   static const int textBold = 7;
   static const int note = 8;
+  static const int percent = 9;
+  static const int percentBold = 10;
 }
 
 class XlsxCell {
@@ -42,6 +44,9 @@ class XlsxCell {
   const XlsxCell.integer(int count, {bool bold = false})
       : value = count,
         style = bold ? XlsxStyle.integerBold : XlsxStyle.integer;
+  const XlsxCell.percent(num rate, {bool bold = false})
+      : value = rate,
+        style = bold ? XlsxStyle.percentBold : XlsxStyle.percent;
 }
 
 class XlsxSheet {
@@ -188,9 +193,10 @@ class XlsxWriter {
       'xl/styles.xml',
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
       '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-      '<numFmts count="2">'
+      '<numFmts count="3">'
       '<numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/>'
       '<numFmt numFmtId="165" formatCode="#,##0;-#,##0;0"/>'
+      '<numFmt numFmtId="166" formatCode="0.00&quot;%&quot;"/>'
       '</numFmts>'
       '<fonts count="4">'
       '<font><sz val="10"/><name val="Calibri"/><color rgb="FF111827"/></font>'
@@ -208,7 +214,7 @@ class XlsxWriter {
       '<border><left/><right/><top style="thin"><color rgb="FF9CA3AF"/></top><bottom style="thin"><color rgb="FF9CA3AF"/></bottom><diagonal/></border>'
       '</borders>'
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-      '<cellXfs count="9">'
+      '<cellXfs count="11">'
       // 0: normal
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
       // 1: header
@@ -227,6 +233,10 @@ class XlsxWriter {
       '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
       // 8: note
       '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+      // 9: percent
+      '<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right"/></xf>'
+      // 10: percentBold
+      '<xf numFmtId="166" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right"/></xf>'
       '</cellXfs>'
       '</styleSheet>',
     );

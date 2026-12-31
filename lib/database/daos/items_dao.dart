@@ -5,7 +5,6 @@
 //---------------------------------------------------------------------
 
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart';
 
 import '../app_database.dart';
 import '../tables.dart';
@@ -180,11 +179,28 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     final isService = normType == 'service';
     final effTotal = isService ? 0 : total;
     final rented = row?.rented ?? 0;
-    final clampedRented = isService ? 0 : (rented > effTotal ? effTotal : rented);
     final currentLost = row?.lostQty ?? 0;
+    final currentRepair = row?.underRepairQty ?? 0;
+    if (isService && (row?.itemType ?? 'goods').toLowerCase() != 'service') {
+      final activeRentals = await (select(rentals)
+            ..where((r) =>
+                r.itemId.equals(id) &
+                (r.returned.equals(0) | r.returned.isNull()) &
+                (r.isCancelled.equals(0) | r.isCancelled.isNull())))
+          .get();
+      if (activeRentals.isNotEmpty || rented > 0 || currentLost > 0 || currentRepair > 0) {
+        throw Exception('Cannot convert item to Service while active rentals, lost, or under-repair units exist.');
+      }
+    }
+    if (!isService) {
+      final minAllowed = rented + (lostQty ?? currentLost) + (underRepairQty ?? currentRepair);
+      if (effTotal < minAllowed) {
+        throw Exception('Total stock ($effTotal) cannot be less than rented + lost + under-repair ($minAllowed).');
+      }
+    }
+    final clampedRented = isService ? 0 : rented;
     final maxLost = (effTotal - clampedRented).clamp(0, effTotal);
     final clampedLost = isService ? 0 : (lostQty ?? currentLost).clamp(0, maxLost);
-    final currentRepair = row?.underRepairQty ?? 0;
     final maxRepair = (effTotal - clampedRented - clampedLost).clamp(0, effTotal);
     final clampedRepair = isService ? 0 : (underRepairQty ?? currentRepair).clamp(0, maxRepair);
 
@@ -247,25 +263,25 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     int outOfServiceQty = 0,
   }) async {
     await attachedDatabase.ensureMaintenanceTableExists();
-    await into(maintenanceLogs).insert(
-      MaintenanceLogsCompanion.insert(
-        itemId: itemId,
-        description: description,
-        cost: cost,
-        logDate: date,
-      ),
-    );
-    if (outOfServiceQty > 0) {
-      final row = await (select(items)..where((i) => i.id.equals(itemId))).getSingleOrNull();
-      if (row != null) {
-        final maxRepair = (row.total - (row.rented ?? 0) - (row.lostQty ?? 0)).clamp(0, row.total);
-        final nextRepair = ((row.underRepairQty ?? 0) + outOfServiceQty).clamp(0, maxRepair);
-        await (update(items)..where((i) => i.id.equals(itemId))).write(
-          ItemsCompanion(underRepairQty: Value(nextRepair)),
-        );
+    await attachedDatabase.transaction(() async {
+      await into(maintenanceLogs).insert(
+        MaintenanceLogsCompanion.insert(
+          itemId: itemId,
+          description: description,
+          cost: cost,
+          logDate: date,
+        ),
+      );
+      if (outOfServiceQty > 0) {
+        final row = await (select(items)..where((i) => i.id.equals(itemId))).getSingleOrNull();
+        if (row != null) {
+          final maxRepair = (row.total - (row.rented ?? 0) - (row.lostQty ?? 0)).clamp(0, row.total);
+          final nextRepair = ((row.underRepairQty ?? 0) + outOfServiceQty).clamp(0, maxRepair);
+          await (update(items)..where((i) => i.id.equals(itemId))).write(
+            ItemsCompanion(underRepairQty: Value(nextRepair)),
+          );
+        }
       }
-    }
-    try {
       await into(expenses).insert(
         ExpensesCompanion.insert(
           date: date,
@@ -276,9 +292,7 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
           type: const Value('Expense'),
         ),
       );
-    } catch (e) {
-      debugPrint('Warning: Expense ledger injection failed. Check expenses table schema. Error: $e');
-    }
+    });
   }
 
   /// Returns units from Under-Repair back into rentable stock.
@@ -325,34 +339,95 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
     if (trimmed.isEmpty) {
       throw Exception('Serial number is required');
     }
-    return into(assetUnits).insert(
-      AssetUnitsCompanion.insert(
-        itemId: itemId,
-        serialNo: trimmed,
-        status: Value(status),
-        purchaseDate: Value(purchaseDate),
-        purchaseCost: Value(purchaseCost),
-        notes: Value(notes.trim()),
-      ),
-    );
+    if (purchaseCost < 0) {
+      throw Exception('Purchase cost cannot be negative');
+    }
+    final item = await (select(items)..where((i) => i.id.equals(itemId))).getSingleOrNull();
+    if (item == null) throw Exception('Item not found');
+    if ((item.itemType ?? 'goods').toLowerCase() == 'service') {
+      throw Exception('Cannot track serial numbers for a Service item.');
+    }
+    final dup = await (select(assetUnits)
+          ..where((u) => u.itemId.equals(itemId) & u.serialNo.equals(trimmed)))
+        .getSingleOrNull();
+    if (dup != null) {
+      throw Exception('Serial number "$trimmed" already exists for this item.');
+    }
+    return attachedDatabase.transaction(() async {
+      final id = await into(assetUnits).insert(
+        AssetUnitsCompanion.insert(
+          itemId: itemId,
+          serialNo: trimmed,
+          status: Value(status),
+          purchaseDate: Value(purchaseDate),
+          purchaseCost: Value(purchaseCost),
+          notes: Value(notes.trim()),
+        ),
+      );
+      if (status == 'repair' || status == 'lost') {
+        final curLost = item.lostQty ?? 0;
+        final curRep = item.underRepairQty ?? 0;
+        await (update(items)..where((i) => i.id.equals(itemId))).write(
+          ItemsCompanion(
+            lostQty: status == 'lost' ? Value((curLost + 1).clamp(0, item.total)) : const Value.absent(),
+            underRepairQty: status == 'repair' ? Value((curRep + 1).clamp(0, item.total)) : const Value.absent(),
+          ),
+        );
+      }
+      return id;
+    });
   }
 
   Future<void> updateAssetUnitStatus(
     int unitId,
     String status, {
     int? currentOrderId,
+    bool clearOrderId = false,
     String? notes,
   }) async {
-    await (update(assetUnits)..where((u) => u.id.equals(unitId))).write(
-      AssetUnitsCompanion(
-        status: Value(status),
-        currentOrderId: currentOrderId != null ? Value(currentOrderId) : const Value.absent(),
-        notes: notes != null ? Value(notes.trim()) : const Value.absent(),
-      ),
-    );
+    await attachedDatabase.transaction(() async {
+      final unit = await (select(assetUnits)..where((u) => u.id.equals(unitId))).getSingleOrNull();
+      if (unit == null) throw Exception('Serialized unit not found');
+      final oldStatus = unit.status;
+      await (update(assetUnits)..where((u) => u.id.equals(unitId))).write(
+        AssetUnitsCompanion(
+          status: Value(status),
+          currentOrderId: clearOrderId
+              ? const Value(null)
+              : (currentOrderId != null ? Value(currentOrderId) : const Value.absent()),
+          notes: notes != null ? Value(notes.trim()) : const Value.absent(),
+        ),
+      );
+      if (oldStatus != status) {
+        final item = await (select(items)..where((i) => i.id.equals(unit.itemId))).getSingleOrNull();
+        if (item != null && (item.itemType ?? 'goods').toLowerCase() != 'service') {
+          int dLost = 0;
+          int dRepair = 0;
+          if (oldStatus == 'lost') dLost--;
+          if (status == 'lost') dLost++;
+          if (oldStatus == 'repair') dRepair--;
+          if (status == 'repair') dRepair++;
+          if (dLost != 0 || dRepair != 0) {
+            final nextLost = ((item.lostQty ?? 0) + dLost).clamp(0, item.total);
+            final nextRep = ((item.underRepairQty ?? 0) + dRepair).clamp(0, item.total);
+            await (update(items)..where((i) => i.id.equals(unit.itemId))).write(
+              ItemsCompanion(
+                lostQty: Value(nextLost),
+                underRepairQty: Value(nextRep),
+              ),
+            );
+          }
+        }
+      }
+    });
   }
 
   Future<void> deleteAssetUnit(int unitId) async {
+    final unit = await (select(assetUnits)..where((u) => u.id.equals(unitId))).getSingleOrNull();
+    if (unit == null) return;
+    if (unit.status == 'rented') {
+      throw Exception('Cannot delete a serialized unit while it is currently rented out.');
+    }
     await (delete(assetUnits)..where((u) => u.id.equals(unitId))).go();
   }
 }

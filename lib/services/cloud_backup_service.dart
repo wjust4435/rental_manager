@@ -383,7 +383,7 @@ class GoogleDriveBackupService implements CloudBackupProvider {
         return (files.first as Map<String, dynamic>)['id'] as String;
       }
     } else {
-      throw Exception('Drive folder lookup failed (${listResp.statusCode}): ${listResp.body}');
+      throw Exception('Drive folder lookup failed (HTTP ${listResp.statusCode}). Please check your connection and Google Drive access.');
     }
 
     final createResp = await _sendWithAuthRetry(
@@ -404,7 +404,7 @@ class GoogleDriveBackupService implements CloudBackupProvider {
       interactive: interactive,
     );
     if (createResp.statusCode < 200 || createResp.statusCode >= 300) {
-      throw Exception('Drive folder creation failed (${createResp.statusCode}): ${createResp.body}');
+      throw Exception('Drive folder creation failed (HTTP ${createResp.statusCode}).');
     }
     final created = jsonDecode(createResp.body) as Map<String, dynamic>;
     return created['id'] as String;
@@ -551,7 +551,7 @@ class GoogleDriveBackupService implements CloudBackupProvider {
     );
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('Drive upload failed (${resp.statusCode}): ${resp.body}');
+      throw Exception('Drive upload failed (HTTP ${resp.statusCode}). Please try again.');
     }
     final uploaded = CloudBackupEntry.fromDriveJson(jsonDecode(resp.body) as Map<String, dynamic>);
 

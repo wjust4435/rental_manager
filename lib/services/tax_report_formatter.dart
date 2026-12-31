@@ -4,6 +4,8 @@
 // License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 //---------------------------------------------------------------------
 
+import '../database/db_utils.dart' show dbRoundMoney;
+
 /// CPA-standard tax filing section model produced from `business_infos` and
 /// `DatabaseHelper.getTaxLiability(...)`.
 class TaxReportRow {
@@ -195,7 +197,7 @@ class TaxReportFormatter {
     if (countryCode.trim().toUpperCase() == 'IN') {
       final reg = taxRegNo.trim().toUpperCase();
       final m = RegExp(r'^(0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z0-9]{10,14}$').firstMatch(reg);
-      if (m != null) return m.group(1)!;
+      if (m != null && indiaGstStates.containsKey(m.group(1)!)) return m.group(1)!;
     }
     return '';
   }
@@ -211,10 +213,7 @@ class TaxReportFormatter {
     return sc;
   }
 
-  static double roundMoney(double value) {
-    final rounded = (value * 100).round() / 100.0;
-    return rounded == 0.0 ? 0.0 : rounded;
-  }
+  static double roundMoney(double value) => dbRoundMoney(value);
 
   static String _resolveRegime(String countryCode, String taxType) {
     final cc = countryCode.trim().toUpperCase();
@@ -271,11 +270,12 @@ class TaxReportFormatter {
     }
   }
 
-  static String _slabBucket(String regimeKey, double rate) {
+  static String _slabBucket(String regimeKey, double rate, {String countryCode = ''}) {
     if (rate <= 0.0) return 'Zero / Exempt';
     switch (regimeKey) {
       case 'VAT_GST':
-        if (rate <= 10.0) return 'Reduced Rate';
+        final stdThreshold = countryCode == 'AU' ? 10.0 : (countryCode == 'SG' ? 9.0 : 10.01);
+        if (rate < stdThreshold) return 'Reduced Rate';
         return 'Standard Rate';
       case 'US_CA_SALES_TAX':
         return 'Taxable (${rate.toStringAsFixed(2)}%)';
@@ -323,10 +323,11 @@ class TaxReportFormatter {
     final grossInputBase = roundMoney(netInputBase + inputDnBase);
     final grossInputTax = roundMoney(netInputTax + inputDnTax);
 
-    // CPA invariant: Output Tax − Input Tax ± CN/DN Adjustments = Net Tax Payable
-    final netPayable = roundMoney(
-      (grossOutputTax - outputCnTax) - (grossInputTax - inputDnTax),
-    );
+    // CPA invariant: US retail sales tax does NOT credit vendor input tax; VAT/GST/Canada ITC regimes do.
+    final isUsRetailSalesTax = countryCode == 'US';
+    final netPayable = isUsRetailSalesTax
+        ? roundMoney(grossOutputTax - outputCnTax)
+        : roundMoney((grossOutputTax - outputCnTax) - (grossInputTax - inputDnTax));
 
     final slabRows = <TaxSlabRow>[];
     for (final s in (taxLiability['slabs'] as List? ?? const [])) {
@@ -338,7 +339,7 @@ class TaxReportFormatter {
         rate: rate,
         taxableBase: roundMoney((s['base'] as num?)?.toDouble() ?? 0.0),
         taxAmount: roundMoney((s['tax'] as num?)?.toDouble() ?? 0.0),
-        bucket: _slabBucket(regimeKey, rate),
+        bucket: _slabBucket(regimeKey, rate, countryCode: countryCode),
       ));
     }
     for (final s in (taxLiability['inputSlabs'] as List? ?? const [])) {
@@ -350,7 +351,7 @@ class TaxReportFormatter {
         rate: rate,
         taxableBase: roundMoney((s['base'] as num?)?.toDouble() ?? 0.0),
         taxAmount: roundMoney((s['tax'] as num?)?.toDouble() ?? 0.0),
-        bucket: _slabBucket(regimeKey, rate),
+        bucket: _slabBucket(regimeKey, rate, countryCode: countryCode),
       ));
     }
     slabRows.sort((a, b) {
@@ -445,7 +446,7 @@ class TaxReportFormatter {
           title = 'Australia BAS — GST Summary (ATO)';
           final taxableSales = roundMoney(netOutputBase - zeroOut);
           summaryRows = [
-            TaxReportRow(label: 'G1: Total sales (excl. GST, net of CN)', taxableBase: netOutputBase, taxAmount: 0.0),
+            TaxReportRow(label: 'G1: Total sales (excl. GST; incl. GST = ${roundMoney(netOutputBase + netOutputTax).toStringAsFixed(2)})', taxableBase: netOutputBase, taxAmount: 0.0),
             TaxReportRow(label: 'G3: Other GST-free / exempt sales', taxableBase: roundMoney(zeroOut), taxAmount: 0.0),
             TaxReportRow(label: 'G9: Taxable sales', taxableBase: taxableSales, taxAmount: netOutputTax),
             TaxReportRow(label: '1A: GST on sales (net of CN)', taxableBase: netOutputBase, taxAmount: netOutputTax, isTotal: true),
@@ -459,6 +460,7 @@ class TaxReportFormatter {
             ),
           ];
           notes = [
+            'ATO G1 is often reported GST-inclusive (shown in label); verify portal setting before lodging.',
             'Split G10 (capital purchases) vs G11 (non-capital operating purchases) in your ATO BAS portal if filing full labels.',
             'Verify GST-free exports (G2) and tax invoices before lodging.',
             'Credit/Debit Notes adjust the BAS period of their issue date.',
@@ -524,7 +526,7 @@ class TaxReportFormatter {
             TaxReportRow(label: 'Net Output Sales Tax', taxableBase: netOutputBase, taxAmount: netOutputTax, isTotal: true),
             TaxReportRow(label: 'Input Tax / Vendor Tax Paid (Memo)', taxableBase: grossInputBase, taxAmount: grossInputTax, note: 'Not credited on standard retail sales tax'),
             TaxReportRow(label: 'Less: Vendor Debit Notes (Memo)', taxableBase: -inputDnBase, taxAmount: -inputDnTax),
-            TaxReportRow(label: 'Net Input Tax Offset', taxableBase: netInputBase, taxAmount: netInputTax, isTotal: true),
+            TaxReportRow(label: 'Net Input Tax (Memo — non-creditable)', taxableBase: netInputBase, taxAmount: netInputTax, note: 'Excluded from US Net Sales Tax Payable'),
             TaxReportRow(
               label: netPayable >= 0 ? 'Net Sales Tax Payable' : 'Net Credit / Refundable',
               taxableBase: 0.0,

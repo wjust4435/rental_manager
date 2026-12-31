@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../database/database_helper.dart';
+import '../database/db_utils.dart' show dbIsNonCashNoteMethod, dbRoundMoney;
 import '../main.dart' show RentalGroup, RentalUtils, formatMoney, groupRentalsByInvoice;
 import 'erp_ledger_service.dart';
 import 'pdf_service.dart';
@@ -124,15 +125,9 @@ class ExportService {
     return cleaned.length > 80 ? cleaned.substring(0, 80) : cleaned;
   }
 
-  static bool isNonCashNoteMethod(String method) {
-    final m = method.trim().toLowerCase();
-    return m == 'credit note' || m == 'debit note';
-  }
+  static bool isNonCashNoteMethod(String method) => dbIsNonCashNoteMethod(method);
 
-  static double _round2(num v) {
-    final r = (v.toDouble() * 100).round() / 100.0;
-    return r == 0.0 ? 0.0 : r;
-  }
+  static double _round2(num v) => dbRoundMoney(v);
 
   static DateTime? _parseIso(dynamic raw) {
     if (raw == null) return null;
@@ -628,6 +623,8 @@ class ExportService {
           for (final po in pos) {
             if (partyId != null && po['supplierId'] != partyId) continue;
             if ((po['isCancelled'] as int? ?? 0) == 1) continue;
+            // Match A/P Open Bills, A/P All Bills, and GL 2000 A/P: only recognize received bills.
+            if ((po['isReceived'] as int? ?? 1) != 1) continue;
             final pid = po['id'] as int?;
             if (pid != null) activePoIds.add(pid);
             final dtRaw = (po['receivedDate'] as String? ?? '').trim().isNotEmpty ? po['receivedDate'] : po['orderDate'];
@@ -836,7 +833,9 @@ class ExportService {
 
         var b2bCount = 0, b2cCount = 0;
         var b2bBase = 0.0, b2cBase = 0.0;
+        double uninvoicedAccrualBase = 0.0, uninvoicedAccrualTax = 0.0;
         double exactCgstOut = 0.0, exactSgstOut = 0.0, exactIgstOut = 0.0, exactUnclOut = 0.0;
+        final b2clLimit = ((biz['b2clThreshold'] as num?)?.toDouble() ?? 100000.0).clamp(0.0, double.infinity);
         // B2B Invoice Schedule: 1 row per (invoiceNumber, taxRate)
         final b2bLinesMap = <String, ({String taxId, String customer, String pos, String invoiceNo, String date, double rate, double base, double cgst, double sgst, double igst, double tax})>{};
         // B2CL (India GSTR-1 Table 5: unregistered inter-state > ₹1,00,000)
@@ -863,20 +862,22 @@ class ExportService {
           final bool isIntraState = isIndiaGst && bizState.isNotEmpty && recState.isNotEmpty && bizState == recState;
           final isB2B = custTaxReg.isNotEmpty;
           final invGrand = (fin['grandTotal'] as num?)?.toDouble() ?? 0.0;
-          final b2clLimit = ((biz['b2clThreshold'] as num?)?.toDouble() ?? 100000.0).clamp(0.0, double.infinity);
           final isB2CL = isIndiaGst && !isB2B && isInterState && invGrand > b2clLimit;
-          if (invNo.isNotEmpty) {
-            final base = (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
-            if (isB2B) {
-              b2bCount++;
-              b2bBase += base;
-            } else {
-              b2cCount++;
-              b2cBase += base;
-            }
+          if (invNo.isEmpty) {
+            uninvoicedAccrualBase += (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
+            uninvoicedAccrualTax += (fin['taxAmount'] as num?)?.toDouble() ?? 0.0;
+            continue;
+          }
+          final base = (fin['taxableBase'] as num?)?.toDouble() ?? 0.0;
+          if (isB2B) {
+            b2bCount++;
+            b2bBase += base;
+          } else {
+            b2cCount++;
+            b2cBase += base;
           }
           final invDateStr = _fmtDate(_groupAccrualDate(g));
-          final invKey = invNo.isNotEmpty ? invNo : 'ORD-${g.orderId ?? g.fallbackId}';
+          final invKey = invNo;
           for (final r in g.items) {
             if ((r['isCancelled'] as int? ?? 0) == 1) continue;
             final rent = RentalUtils.calculateLineRent(r);
@@ -913,7 +914,7 @@ class ExportService {
             if (lineBase > 0.0001 || lineTax > 0.0001 || effectiveQty > 0) {
               addHsn('Output', (r['taxCode'] as String? ?? ''), effectiveRate, effectiveQty, lineBase, lineTax);
             }
-            if (invNo.isNotEmpty && (lineBase > 0.0001 || lineTax > 0.0001)) {
+            if (lineBase > 0.0001 || lineTax > 0.0001) {
               final rKey = effectiveRate.toStringAsFixed(2);
               if (isB2B) {
                 final k = '$invNo|$rKey';
@@ -964,6 +965,7 @@ class ExportService {
         }
 
         // Input lines from received non-cancelled POs matching DatabaseHelper.getTaxLiability
+        // Also builds GSTR-2 / GSTR-2B Inward Supplies (ITC Register) schedule!
         final poRows = await db.reportsDao.getReceivedPoTaxRows();
         final poMetaMap = <int, Map<String, dynamic>>{};
         for (final po in poRows) {
@@ -973,6 +975,8 @@ class ExportService {
           if (!_inRange(dtStr, range)) continue;
           poMetaMap[po['id'] as int] = po;
         }
+        final gstr2LinesMap = <String, ({String taxId, String supplier, String pos, String billNo, String date, String type, bool isRcm, double rate, double base, double cgst, double sgst, double igst, double tax})>{};
+        double rcmInwardBase = 0.0, rcmInwardTax = 0.0;
         if (poMetaMap.isNotEmpty) {
           final poItems = await db.reportsDao.getPoItemsByPoIds(poMetaMap.keys.toList());
           for (final poi in poItems) {
@@ -983,8 +987,57 @@ class ExportService {
             final rawLine = (poi['lineTotal'] as num?)?.toDouble() ?? 0.0;
             final lineBase = isIncl ? (rawLine - tAmt).clamp(0.0, double.infinity) : rawLine;
             final qty = (poi['receivedQty'] as num?)?.toDouble() ?? (poi['qty'] as num?)?.toDouble() ?? 0.0;
+            final isRcm = ((poMeta?['isReverseCharge'] as num?)?.toInt() ?? 0) == 1;
+            if (isRcm) {
+              rcmInwardBase += lineBase;
+              rcmInwardTax += tAmt;
+            }
             if (lineBase > 0.0001 || tAmt > 0.0001 || qty > 0) {
               addHsn('Input', (poi['taxCode'] as String? ?? ''), rate, qty, lineBase, tAmt);
+            }
+            if (poMeta != null && (lineBase > 0.0001 || tAmt > 0.0001)) {
+              final sid = poMeta['supplierId'] as int?;
+              final sMeta = sid != null ? partyMetaMap[sid] : null;
+              final supTaxId = (sMeta?.taxRegNo ?? '').trim();
+              final supName = (poMeta['supplierName'] as String? ?? '').trim();
+              final supState = TaxReportFormatter.resolveStateCode(
+                explicitStateCode: sMeta?.stateCode ?? '',
+                taxRegNo: supTaxId,
+                countryCode: bizCountry,
+              );
+              final supPos = TaxReportFormatter.formatPlaceOfSupply(supState, countryCode: bizCountry);
+              final bool isInter = isIndiaGst && bizState.isNotEmpty && supState.isNotEmpty && bizState != supState;
+              double cAmt = 0.0, sAmt = 0.0, iAmt = 0.0;
+              if (isIndiaGst && tAmt > 0.0001) {
+                if (isInter) {
+                  iAmt = _round2(tAmt);
+                } else {
+                  cAmt = _round2(tAmt / 2.0);
+                  sAmt = _round2(tAmt - cAmt);
+                }
+              }
+              final billNo = (poMeta['billNumber'] as String? ?? '').trim().isNotEmpty
+                  ? (poMeta['billNumber'] as String).trim()
+                  : (poMeta['poNumber'] as String? ?? '#${poMeta['id']}').trim();
+              final bDate = _fmtDate((poMeta['receivedDate'] as String? ?? '').trim().isNotEmpty ? poMeta['receivedDate'] : poMeta['orderDate']);
+              final pType = (poMeta['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental' ? 'Hire-In' : 'Purchase';
+              final k = '$billNo|${rate.toStringAsFixed(2)}';
+              final prev = gstr2LinesMap[k];
+              gstr2LinesMap[k] = (
+                taxId: supTaxId,
+                supplier: supName,
+                pos: supPos,
+                billNo: billNo,
+                date: bDate,
+                type: pType,
+                isRcm: isRcm,
+                rate: rate,
+                base: (prev?.base ?? 0.0) + lineBase,
+                cgst: (prev?.cgst ?? 0.0) + cAmt,
+                sgst: (prev?.sgst ?? 0.0) + sAmt,
+                igst: (prev?.igst ?? 0.0) + iAmt,
+                tax: (prev?.tax ?? 0.0) + tAmt,
+              );
             }
           }
         }
@@ -999,44 +1052,69 @@ class ExportService {
           final isAp = n['side'] == 'AP';
           final dir = isAp ? 'Input' : 'Output';
           final partyTaxReg = (partyMetaMap[n['partyId']]?.taxRegNo ?? '').trim();
-          final noteClass = partyTaxReg.isNotEmpty ? 'B2B (CDNR)' : 'B2C (CDNUR)';
+          final recState = TaxReportFormatter.resolveStateCode(
+            explicitStateCode: partyMetaMap[n['partyId']]?.stateCode ?? '',
+            taxRegNo: partyTaxReg,
+            countryCode: bizCountry,
+          );
+          final bool cnInter = bizState.isNotEmpty && recState.isNotEmpty && bizState != recState;
+          final bool cnIntra = bizState.isNotEmpty && recState.isNotEmpty && bizState == recState;
           final nBase = _round2((n['subtotal'] as num?)?.toDouble() ?? 0.0);
           final nRate = _round2((n['taxRate'] as num?)?.toDouble() ?? 0.0);
           final nTax = _round2((n['taxAmount'] as num?)?.toDouble() ?? 0.0);
           final nTot = _round2((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
-          cdnrBaseSum += nBase;
-          cdnrTaxSum += nTax;
-          cdnrTotSum += nTot;
+          // India GSTR-1 Table 9B: CDNUR is strictly unregistered inter-state B2CL (> threshold);
+          // ordinary unregistered B2C credit notes net directly into B2CS (Table 7).
+          final isCdnur = isIndiaGst && partyTaxReg.isEmpty && !isAp && cnInter && nTot > b2clLimit;
+          final isSmallB2cCn = isIndiaGst && partyTaxReg.isEmpty && !isAp && !isCdnur;
+          final noteClass = partyTaxReg.isNotEmpty
+              ? 'B2B (CDNR)'
+              : (isCdnur ? 'B2CL (CDNUR)' : (isSmallB2cCn ? 'B2CS (Netted)' : 'B2C (CDNUR)'));
+          double cnCgst = 0.0, cnSgst = 0.0, cnIgst = 0.0;
           if (!isAp && isIndiaGst && nTax > 0.0001) {
-            final recState = TaxReportFormatter.resolveStateCode(
-              explicitStateCode: partyMetaMap[n['partyId']]?.stateCode ?? '',
-              taxRegNo: partyTaxReg,
-              countryCode: bizCountry,
-            );
-            final bool cnInter = bizState.isNotEmpty && recState.isNotEmpty && bizState != recState;
-            final bool cnIntra = bizState.isNotEmpty && recState.isNotEmpty && bizState == recState;
             if (cnInter) {
+              cnIgst = nTax;
               exactIgstOut -= nTax;
             } else if (cnIntra) {
-              final cnCgst = _round2(nTax / 2.0);
+              cnCgst = _round2(nTax / 2.0);
+              cnSgst = _round2(nTax - cnCgst);
               exactCgstOut -= cnCgst;
-              exactSgstOut -= _round2(nTax - cnCgst);
+              exactSgstOut -= cnSgst;
             } else {
               exactUnclOut -= nTax;
             }
           }
-          cndnScheduleRows.add([
-            isAp ? 'A/P DN' : 'A/R CN',
-            noteClass,
-            partyTaxReg,
-            (n['partyName'] as String? ?? '').trim(),
-            (n['noteNumber'] as String? ?? '#${n['id']}').trim(),
-            _fmtDate(n['issueDate']),
-            nRate,
-            nBase,
-            nTax,
-            nTot,
-          ]);
+          if (isSmallB2cCn) {
+            final posLabel = TaxReportFormatter.formatPlaceOfSupply(recState, countryCode: bizCountry);
+            final b2cKey = '${posLabel.isEmpty ? 'Unspecified' : posLabel}|${nRate.toStringAsFixed(2)}';
+            final prev = b2cSlabsMap[b2cKey];
+            b2cSlabsMap[b2cKey] = (
+              pos: posLabel,
+              rate: nRate,
+              invoiceKeys: prev?.invoiceKeys ?? <String>{},
+              base: (prev?.base ?? 0.0) - nBase,
+              cgst: (prev?.cgst ?? 0.0) - cnCgst,
+              sgst: (prev?.sgst ?? 0.0) - cnSgst,
+              igst: (prev?.igst ?? 0.0) - cnIgst,
+              tax: (prev?.tax ?? 0.0) - nTax,
+            );
+          } else {
+            cdnrBaseSum += nBase;
+            cdnrTaxSum += nTax;
+            cdnrTotSum += nTot;
+            cndnScheduleRows.add([
+              isAp ? 'A/P DN' : 'A/R CN',
+              noteClass,
+              partyTaxReg,
+              (n['partyName'] as String? ?? '').trim(),
+              (n['noteNumber'] as String? ?? '#${n['id']}').trim(),
+              _fmtDate(n['issueDate']),
+              nRate,
+              nBase,
+              nTax,
+              nTot,
+            ]);
+          }
 
           final noteItems = await db.financeDao.getCreditDebitNoteItems(n['id'] as int);
           if (noteItems.isNotEmpty) {
@@ -1325,6 +1403,77 @@ class ExportService {
             totals: ['Total (${cndnScheduleRows.length})', '', '', '', '', '', '', _round2(cdnrBaseSum), _round2(cdnrTaxSum), _round2(cdnrTotSum)],
           ));
         }
+
+        // GSTR-2 / GSTR-2B Inward Supplies (Purchases & Hire-In Bills ITC Register)
+        final gstr2RowsSorted = gstr2LinesMap.values.toList()
+          ..sort((a, b) => a.billNo.compareTo(b.billNo));
+        double g2BaseSum = 0.0, g2CgstSum = 0.0, g2SgstSum = 0.0, g2IgstSum = 0.0, g2TaxSum = 0.0, g2GrossSum = 0.0;
+        final gstr2TableRows = <List<Object?>>[];
+        for (final r in gstr2RowsSorted) {
+          final b = _round2(r.base);
+          final c = _round2(r.cgst);
+          final s = _round2(r.sgst);
+          final ig = _round2(r.igst);
+          final t = _round2(r.tax);
+          final g = _round2(b + t);
+          g2BaseSum += b;
+          g2CgstSum += c;
+          g2SgstSum += s;
+          g2IgstSum += ig;
+          g2TaxSum += t;
+          g2GrossSum += g;
+          if (isIndiaGst) {
+            gstr2TableRows.add([r.taxId, r.supplier, r.pos, r.billNo, r.date, r.type, r.isRcm ? 'YES' : 'NO', _round2(r.rate), b, c, s, ig, g]);
+          } else {
+            gstr2TableRows.add([r.taxId, r.supplier, r.billNo, r.date, r.type, r.isRcm ? 'YES' : 'NO', _round2(r.rate), b, t, g]);
+          }
+        }
+        tables.add(isIndiaGst
+            ? _ReportTableData(
+                heading: 'GSTR-2 / GSTR-2B Inward Supplies (ITC Register)',
+                headers: const ['Supplier GSTIN', 'Supplier', 'Place of Supply', 'Bill / PO #', 'Date', 'Type', 'RCM', 'Rate %', 'Taxable', 'CGST', 'SGST', 'IGST', 'Gross'],
+                rows: gstr2TableRows,
+                numericCols: const [false, false, false, false, false, false, false, false, true, true, true, true, true],
+                percentCols: const [false, false, false, false, false, false, false, true, false, false, false, false, false],
+                widths: const [15, 16, 14, 11, 10, 9, 6, 7, 10, 9, 9, 9, 10],
+                totals: ['Total (${gstr2TableRows.length} lines)', '', '', '', '', '', '', '', _round2(g2BaseSum), _round2(g2CgstSum), _round2(g2SgstSum), _round2(g2IgstSum), _round2(g2GrossSum)],
+              )
+            : _ReportTableData(
+                heading: 'Inward Supplies / Input Tax Register',
+                headers: const ['Supplier Tax ID', 'Supplier', 'Bill / PO #', 'Date', 'Type', 'RCM', 'Rate %', 'Taxable Value', 'Input Tax', 'Gross Value'],
+                rows: gstr2TableRows,
+                numericCols: const [false, false, false, false, false, false, false, true, true, true],
+                percentCols: const [false, false, false, false, false, false, true, false, false, false],
+                widths: const [15, 18, 12, 11, 9, 6, 8, 13, 12, 13],
+                totals: ['Total (${gstr2TableRows.length} lines)', '', '', '', '', '', '', _round2(g2BaseSum), _round2(g2TaxSum), _round2(g2GrossSum)],
+              ));
+
+        // GSTR-9 Annual Return Consolidated Summary (India GST)
+        if (isIndiaGst) {
+          final hsnOutBase = hsnRows.where((h) => h.direction == 'Output').fold<double>(0.0, (s, h) => s + h.base);
+          final hsnOutTax = hsnRows.where((h) => h.direction == 'Output').fold<double>(0.0, (s, h) => s + h.tax);
+          final hsnInBase = hsnRows.where((h) => h.direction == 'Input').fold<double>(0.0, (s, h) => s + h.base);
+          final hsnInTax = hsnRows.where((h) => h.direction == 'Input').fold<double>(0.0, (s, h) => s + h.tax);
+          tables.add(_ReportTableData(
+            heading: 'GSTR-9 Annual Summary (Consolidated — $periodLabel)',
+            headers: const ['Table Ref', 'Description', 'Taxable Value', 'Tax Amount', 'Notes'],
+            rows: [
+              ['Table 4A/4B', 'Outward Taxable Supplies (B2B + B2CL + B2CS)', _round2(b2bBaseSum + b2clBaseSum + b2cBaseSum), _round2(b2bTaxSum + b2clIgstSum + b2cTaxSum), 'Invoiced supplies only'],
+              ['Table 4G', 'Inward Supplies liable to Reverse Charge (RCM)', _round2(rcmInwardBase), _round2(rcmInwardTax), 'Buyer self-assessed tax'],
+              ['Table 4I', 'Less: Outward Credit Notes (CDNR / CDNUR)', -formatted.outputCnBase, -formatted.outputCnTax, 'By issueDate in period'],
+              ['Table 4N', 'Net Outward Tax Liability (Accrual Basis)', formatted.netOutputBase, formatted.netOutputTax, 'Reconciled with GSTR-3B'],
+              ['Table 6A/6B', 'Gross ITC Availed (Purchases & Hire-In)', formatted.grossInputBase, formatted.grossInputTax, 'Match against GSTR-2B'],
+              ['Table 6/7', 'Less: Input Debit Notes (A/P DNs)', -formatted.inputDnBase, -formatted.inputDnTax, 'By issueDate in period'],
+              ['Table 6O', 'Total Net Eligible ITC', formatted.netInputBase, formatted.netInputTax, 'Net of DNs'],
+              ['Table 9', 'Net Tax Payable / (ITC Carry-Forward)', 0.0, formatted.netPayable, formatted.netPayable >= 0 ? 'Payable' : 'Carry-Forward'],
+              ['Table 17', 'HSN Summary — Outward Supplies', _round2(hsnOutBase), _round2(hsnOutTax), 'Invoiced net of CNs'],
+              ['Table 18', 'HSN Summary — Inward Supplies', _round2(hsnInBase), _round2(hsnInTax), 'Received net of DNs'],
+            ],
+            numericCols: const [false, false, true, true, false],
+            widths: const [12, 34, 15, 14, 24],
+          ));
+        }
+
         tables.add(_ReportTableData(
           heading: 'Tax Slab Breakdown',
           headers: const ['Direction', 'Bucket', 'Type', 'Rate %', 'Taxable Base', 'Tax Amount'],
@@ -1357,6 +1506,12 @@ class ExportService {
         notes.addAll(formatted.complianceNotes);
         notes.add('B2B Invoices are split into one line per Tax Rate % (e.g., an invoice with 18% and 12% items appears as 2 lines).');
         notes.add('Tax Code / HSN Summary is net of issued Credit Notes (Output) and Debit Notes (Input) within the selected period.');
+        if (uninvoicedAccrualBase.abs() > 0.01 || uninvoicedAccrualTax.abs() > 0.01) {
+          notes.add(
+            'Un-invoiced active accruals excluded from GSTR-1/HSN schedules: '
+            'Base ${formatMoney(_round2(uninvoicedAccrualBase))}, Tax ${formatMoney(_round2(uninvoicedAccrualTax))}.',
+          );
+        }
         landscape = true;
         break;
 
@@ -1432,6 +1587,7 @@ class ExportService {
             ['Income', 'Other Non-Operating Revenue', d('otherRevenue')],
             ['Income', 'Supplier Debit Notes (AP)', d('debitNotes')],
             ['Adjustment', 'Round-Off', d('roundOff')],
+            ['Expense', 'Cost of Goods Sold (COGS)', -d('cogs')],
             ['Expense', 'Operating Expenses', -d('expenses')],
             ['Expense', 'Hire-In / Vendor Rentals', -d('vendorRentals')],
             ['Expense', 'Discounts Allowed', -d('discounts')],
@@ -1515,7 +1671,8 @@ class ExportService {
           } else if (t == 'Transfer') {
             totalTrf += amt;
           } else {
-            totalExp += amt;
+            final isReimb = (r['isReimbursement'] as int? ?? 0) == 1;
+            totalExp += isReimb ? -amt : amt;
           }
           dataRows.add([
             _fmtDate(r['date']),
@@ -1625,6 +1782,8 @@ class ExportService {
           final apAlloc = await db.financeDao.getAllocatedCreditByTarget('purchase_order');
           for (final po in pos) {
             if ((po['isCancelled'] as int? ?? 0) == 1) continue;
+            // Match A/P Open Bills, A/P All Bills, and GL 2000 A/P: only recognize received bills.
+            if ((po['isReceived'] as int? ?? 1) != 1) continue;
             final sid = po['supplierId'] as int?;
             if (sid == null) continue;
             final pid = po['id'] as int?;
@@ -1779,6 +1938,40 @@ class ExportService {
           widths: const [10, 22, 13, 13, 13, 11, 13, 12, 12],
           totals: ['Total Write-Off', '', '', '', '', '', _round2(sumTotal), _round2(sumPaid), _round2(sumLoss)],
         ));
+        // Lost Inventory Asset Write-Offs (items.lostQty * purchasePrice)
+        final lostItems = (await db.reportsDao.getAllItemsRows())
+            .where((it) => (it['itemType'] as String? ?? 'goods').toLowerCase() != 'service')
+            .where((it) => ((it['lostQty'] as num?)?.toInt() ?? 0) > 0)
+            .toList();
+        if (lostItems.isNotEmpty) {
+          int sumLostQty = 0;
+          double sumLostVal = 0.0;
+          final lostRows = <List<Object?>>[];
+          for (final it in lostItems) {
+            final lQty = (it['lostQty'] as num?)?.toInt() ?? 0;
+            final uCost = _round2((it['purchasePrice'] as num?)?.toDouble() ?? 0.0);
+            final lVal = _round2(lQty * uCost);
+            sumLostQty += lQty;
+            sumLostVal += lVal;
+            lostRows.add([
+              (it['name'] as String? ?? '').trim(),
+              (it['category'] as String? ?? '').trim(),
+              lQty,
+              uCost,
+              lVal,
+            ]);
+          }
+          metrics.add((label: 'Lost Asset Value', value: formatMoney(_round2(sumLostVal)), bold: true));
+          tables.add(_ReportTableData(
+            heading: 'Lost Inventory Asset Write-Offs',
+            headers: const ['Item', 'Category', 'Lost Qty', 'Unit Cost', 'Write-Off Value'],
+            rows: lostRows,
+            numericCols: const [false, false, false, true, true],
+            integerCols: const [false, false, true, false, false],
+            widths: const [30, 20, 10, 14, 16],
+            totals: ['Total Lost Assets', '', sumLostQty, '', _round2(sumLostVal)],
+          ));
+        }
         landscape = true;
         break;
 
@@ -1990,7 +2183,8 @@ class ExportService {
             ? XlsxCell.integer(d.toInt(), bold: bold)
             : XlsxCell.money(d, bold: bold);
       }
-      if (isMoney || isPercent) return XlsxCell.money(val, bold: bold);
+      if (isPercent) return XlsxCell.percent(val, bold: bold);
+      if (isMoney) return XlsxCell.money(val, bold: bold);
       return XlsxCell(val, style: bold ? XlsxStyle.textBold : XlsxStyle.normal);
     }
     return XlsxCell.text(val?.toString() ?? '', bold: bold);

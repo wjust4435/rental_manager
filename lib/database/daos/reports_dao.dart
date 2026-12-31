@@ -8,6 +8,7 @@ import 'package:drift/drift.dart';
 
 import '../app_database.dart';
 import '../tables.dart';
+import 'purchase_orders_dao.dart';
 
 part 'reports_dao.g.dart';
 
@@ -17,11 +18,7 @@ part 'reports_dao.g.dart';
 class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
   ReportsDao(super.attachedDatabase);
 
-  static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, '') || '|' || COALESCE(i.itemType, 'goods'), '^') 
-                FROM purchase_order_items poi 
-                LEFT JOIN items i ON poi.itemId = i.id 
-                WHERE poi.poId = po.id) as itemsSummary''';
+  static const String _poItemsSummarySql = PurchaseOrdersDao.poItemsSummarySql;
 
   Future<int> getFyStartMonth() async {
     final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
@@ -42,6 +39,7 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
       "COALESCE(NULLIF(orders.orderType, ''), rentals.orderType, 'rental') as orderOrderType, "
       "orders.customerId as orderCustomerId, "
       "COALESCE(orders.proformaNumber, '') as orderProformaNumber, "
+      "COALESCE(NULLIF(orders.invoiceNumber, ''), rentals.invoiceNumber, '') as orderInvoiceNumber, "
       "COALESCE(orders.customerRefNo, '') as customerRefNo, "
       "$dueCols"
       "orders.taxType as orderTaxType, orders.taxRate as orderTaxRate, orders.taxMode as orderTaxMode, orders.taxRegNo, "
@@ -49,10 +47,16 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
       "COALESCE((SELECT itemType FROM items WHERE items.id = rentals.itemId), 'goods') as itemType "
       "FROM rentals $itemJoin"
       "LEFT JOIN orders ON orders.id=rentals.orderId "
-      "WHERE COALESCE(rentals.isCancelled, 0) = 0",
+      "WHERE COALESCE(rentals.isCancelled, 0) = 0 "
+      "AND (orders.id IS NULL OR COALESCE(orders.voidedAt, '') = '')",
       readsFrom: includeItemName ? {rentals, items, orders} : {rentals, orders},
     ).get();
-    return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
+    return rows.map((r) {
+      final m = Map<String, dynamic>.from(r.data);
+      final oInv = (m['orderInvoiceNumber'] as String? ?? '').trim();
+      if (oInv.isNotEmpty) m['invoiceNumber'] = oInv;
+      return m;
+    }).toList();
   }
 
   Future<List<Map<String, dynamic>>> getReceivedActivePurchaseOrders() async {
@@ -90,11 +94,18 @@ class ReportsDao extends DatabaseAccessor<AppDatabase> with _$ReportsDaoMixin {
   }
 
   Future<List<Map<String, dynamic>>> getReceivedPoTaxRows() async {
-    final rows = await (select(purchaseOrders)
-          ..where((p) => p.isCancelled.equals(0) | p.isCancelled.isNull())
-          ..where((p) => p.isReceived.equals(1)))
-        .get();
-    return rows.map((r) => r.toJson()).toList();
+    final rows = await customSelect(
+      '''
+      SELECT po.*,
+             COALESCE(c.name, (SELECT s.name FROM suppliers s WHERE s.id = po.supplierId), '') as supplierName
+      FROM purchase_orders po
+      LEFT JOIN customers c ON c.id = po.supplierId
+      WHERE COALESCE(po.isCancelled, 0) = 0
+        AND COALESCE(po.isReceived, 1) = 1
+      ''',
+      readsFrom: {purchaseOrders},
+    ).get();
+    return rows.map((r) => Map<String, dynamic>.from(r.data)).toList();
   }
 
   Future<List<Map<String, dynamic>>> getPoItemsByPoIds(List<int> poIds) async {

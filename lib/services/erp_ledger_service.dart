@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 
 import '../database/app_database.dart';
 import '../database/database_helper.dart';
+import '../database/db_utils.dart' show dbIsNonCashNoteMethod, dbRoundMoney;
 import '../main.dart' show groupRentalsByInvoice;
 
 class TrialBalanceRow {
@@ -42,7 +43,16 @@ class TrialBalanceReport {
     required this.generatedAt,
   });
 
-  bool get isBalanced => (totalDebits - totalCredits).abs() <= 0.01;
+  bool get isBalanced =>
+      (totalDebits - totalCredits).abs() <= 0.01 &&
+      !rows.any((r) => r.code == '9999' && (r.debit.abs() > 0.01 || r.credit.abs() > 0.01));
+
+  double get unreconciledVariance {
+    for (final r in rows) {
+      if (r.code == '9999') return r.debit - r.credit;
+    }
+    return 0.0;
+  }
 }
 
 class BalanceSheetReport {
@@ -64,7 +74,9 @@ class BalanceSheetReport {
     required this.generatedAt,
   });
 
-  bool get isBalanced => (totalAssets - (totalLiabilities + totalEquity)).abs() <= 0.01;
+  bool get isBalanced =>
+      (totalAssets - (totalLiabilities + totalEquity)).abs() <= 0.01 &&
+      !equity.any((r) => r.code == '9999' && (r.debit.abs() > 0.01 || r.credit.abs() > 0.01));
 }
 
 /// Manages append-only `audit_logs` and an idempotent, CPA-balanced double-entry
@@ -74,7 +86,7 @@ class BalanceSheetReport {
 /// and `rebuildGeneralLedger()` derives balanced postings directly from authoritative
 /// source vouchers so edits/deletions can never cause shadow-table drift.
 class ErpLedgerService {
-  static double _r2(double v) => double.parse(v.toStringAsFixed(2));
+  static double _r2(double v) => dbRoundMoney(v);
 
   static const List<({String code, String name, String type})> defaultAccounts = [
     (code: '1010', name: 'Cash on Hand', type: 'asset'),
@@ -90,8 +102,10 @@ class ErpLedgerService {
     (code: '4000', name: 'Rental & Sales Revenue', type: 'income'),
     (code: '4100', name: 'Other Operational Revenue', type: 'income'),
     (code: '5000', name: 'Cost of Goods Sold (COGS)', type: 'expense'),
+    (code: '5200', name: 'Hire-In Equipment Expense', type: 'expense'),
     (code: '6100', name: 'Operating Expenses & Repairs', type: 'expense'),
     (code: '6200', name: 'Bad Debt & Asset Loss Write-Offs', type: 'expense'),
+    (code: '9999', name: 'Unreconciled Suspense / Variance', type: 'equity'),
   ];
 
   /// Records an append-only audit trail entry silently (never throws to callers).
@@ -207,26 +221,45 @@ class ErpLedgerService {
 
     final cashBank = await db.financeDao.getCashBankBalances();
     double cashBal = _r2((cashBank['cash'] as num?)?.toDouble() ?? 0.0);
-    double bankBal = _r2((cashBank['bank'] as num?)?.toDouble() ?? 0.0);
+    double bankBal = _r2((cashBank['bankAndUpi'] as num?)?.toDouble() ?? (cashBank['bank'] as num?)?.toDouble() ?? 0.0);
+
+    final bizRow = await (db.select(db.businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
+    final openDateRaw = (bizRow?.openingBalanceDate ?? '').trim();
+    final openDay = openDateRaw.length >= 10 ? openDateRaw.substring(0, 10) : openDateRaw;
+    final allCashAccts = await db.select(db.cashAccounts).get();
+    final acctOpenDays = <int, String>{
+      for (final a in allCashAccts)
+        a.id: ((a.openingBalanceDate ?? '').trim().length >= 10
+            ? (a.openingBalanceDate ?? '').trim().substring(0, 10)
+            : (a.openingBalanceDate ?? '').trim()),
+    };
+    final acctBaseTypes = <int, String>{
+      for (final a in allCashAccts)
+        a.id: ((a.accountSubtype ?? '').trim().toLowerCase() == 'cash' ||
+                ((a.accountSubtype ?? '').trim().isEmpty && a.baseType.trim().toLowerCase() == 'cash'))
+            ? 'cash'
+            : 'bank',
+    };
+    bool inOpenWindow(String? iso, {int? acctId}) {
+      final acctDay = acctId != null ? (acctOpenDays[acctId] ?? '') : openDay;
+      if (acctDay.isEmpty) return true;
+      final t = (iso ?? '').trim();
+      if (t.isEmpty) return false;
+      final d = t.length >= 10 ? t.substring(0, 10) : t;
+      return d.compareTo(acctDay) >= 0;
+    }
 
     // If an explicit historical asOfDate cutoff is requested, back out post-cutoff cash/bank movements.
     if (asOfDate != null) {
-      final bizRow = await (db.select(db.businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
-      final openDateRaw = (bizRow?.openingBalanceDate ?? '').trim();
-      final openDay = openDateRaw.length >= 10 ? openDateRaw.substring(0, 10) : openDateRaw;
-      bool inOpenWindow(String? iso) {
-        if (openDay.isEmpty) return true;
-        final t = (iso ?? '').trim();
-        if (t.isEmpty) return false;
-        final d = t.length >= 10 ? t.substring(0, 10) : t;
-        return d.compareTo(openDay) >= 0;
-      }
       final arLogs = await db.select(db.paymentLogs).get();
       for (final p in arLogs) {
-        if (!inOpenWindow(p.paidAt) || onOrBeforeCutoff(p.paidAt)) continue;
+        if (!inOpenWindow(p.paidAt, acctId: p.cashAccountId) || onOrBeforeCutoff(p.paidAt)) continue;
         final m = (p.method ?? '').trim();
-        if (m == 'Credit Note' || m == 'Debit Note') continue;
-        if (DatabaseHelper.inferAccountType(m) == 'cash') {
+        if (dbIsNonCashNoteMethod(m)) continue;
+        final bucket = p.cashAccountId != null
+            ? (acctBaseTypes[p.cashAccountId!] ?? DatabaseHelper.inferAccountType(m))
+            : DatabaseHelper.inferAccountType(m);
+        if (bucket == 'cash') {
           cashBal -= p.amount;
         } else {
           bankBal -= p.amount;
@@ -234,10 +267,13 @@ class ErpLedgerService {
       }
       final apLogs = await db.select(db.vendorPaymentLogs).get();
       for (final v in apLogs) {
-        if (!inOpenWindow(v.paidAt) || onOrBeforeCutoff(v.paidAt)) continue;
+        if (!inOpenWindow(v.paidAt, acctId: v.cashAccountId) || onOrBeforeCutoff(v.paidAt)) continue;
         final m = v.method.trim();
-        if (m == 'Credit Note' || m == 'Debit Note') continue;
-        if (DatabaseHelper.inferAccountType(m) == 'cash') {
+        if (dbIsNonCashNoteMethod(m)) continue;
+        final bucket = v.cashAccountId != null
+            ? (acctBaseTypes[v.cashAccountId!] ?? DatabaseHelper.inferAccountType(m))
+            : DatabaseHelper.inferAccountType(m);
+        if (bucket == 'cash') {
           cashBal += v.amount;
         } else {
           bankBal += v.amount;
@@ -246,19 +282,25 @@ class ErpLedgerService {
       final expAll = await db.select(db.expenses).get();
       for (final e in expAll) {
         if (e.category == 'Asset Procurement (PO)') continue;
-        if (!inOpenWindow(e.date) || onOrBeforeCutoff(e.date)) continue;
+        if (onOrBeforeCutoff(e.date)) continue;
         final t = e.type ?? 'Expense';
-        final fromA = DatabaseHelper.normalizeAccountType(e.accountType ?? '', fallbackMethod: e.paymentMethod ?? '');
+        final fallbackFrom = DatabaseHelper.normalizeAccountType(e.accountType ?? '', fallbackMethod: e.paymentMethod ?? '');
+        final fromA = e.cashAccountId != null ? (acctBaseTypes[e.cashAccountId!] ?? fallbackFrom) : fallbackFrom;
         if (t == 'Transfer') {
           final toRaw = (e.toAccountType ?? '').trim().toLowerCase();
-          final toA = (toRaw == 'cash' || toRaw == 'bank') ? toRaw : (fromA == 'cash' ? 'bank' : 'cash');
-          if (fromA != toA) {
-            if (fromA == 'cash') { cashBal += e.amount; bankBal -= e.amount; }
-            else { bankBal += e.amount; cashBal -= e.amount; }
+          final fallbackTo = (toRaw == 'cash' || toRaw == 'bank') ? toRaw : (fromA == 'cash' ? 'bank' : 'cash');
+          final toA = e.toCashAccountId != null ? (acctBaseTypes[e.toCashAccountId!] ?? fallbackTo) : fallbackTo;
+          if (inOpenWindow(e.date, acctId: e.cashAccountId)) {
+            if (fromA == 'cash') { cashBal += e.amount; } else { bankBal += e.amount; }
+          }
+          if (inOpenWindow(e.date, acctId: e.toCashAccountId)) {
+            if (toA == 'cash') { cashBal -= e.amount; } else { bankBal -= e.amount; }
           }
         } else if (t == 'Revenue') {
+          if (!inOpenWindow(e.date, acctId: e.cashAccountId)) continue;
           if (fromA == 'cash') { cashBal -= e.amount; } else { bankBal -= e.amount; }
         } else {
+          if (!inOpenWindow(e.date, acctId: e.cashAccountId)) continue;
           final signed = (e.isReimbursement ?? 0) == 1 ? e.amount : -e.amount;
           if (fromA == 'cash') { cashBal -= signed; } else { bankBal -= signed; }
         }
@@ -275,17 +317,17 @@ class ErpLedgerService {
     if (asOfDate != null) {
       for (final p in arAllLogs) {
         if (onOrBeforeCutoff(p.paidAt)) continue;
-        final m = (p.method ?? '').trim().toLowerCase();
-        if (m == 'credit note' || m == 'debit note') continue;
+        if (dbIsNonCashNoteMethod(p.method)) continue;
         if (p.orderId != null) {
-          postCutoffArCash[p.orderId!] = _r2((postCutoffArCash[p.orderId!] ?? 0.0) + p.amount);
+          final settleEff = p.amount + (p.discount ?? 0.0) - (p.roundOff ?? 0.0);
+          postCutoffArCash[p.orderId!] = _r2((postCutoffArCash[p.orderId!] ?? 0.0) + settleEff);
         }
       }
       for (final v in apAllLogs) {
         if (onOrBeforeCutoff(v.paidAt)) continue;
-        final m = v.method.trim().toLowerCase();
-        if (m == 'credit note' || m == 'debit note') continue;
-        postCutoffApCash[v.poId] = _r2((postCutoffApCash[v.poId] ?? 0.0) + v.amount);
+        if (dbIsNonCashNoteMethod(v.method)) continue;
+        final settleEff = v.amount + (v.discount ?? 0.0) - (v.roundOff ?? 0.0);
+        postCutoffApCash[v.poId] = _r2((postCutoffApCash[v.poId] ?? 0.0) + settleEff);
       }
     }
 
@@ -321,7 +363,17 @@ class ErpLedgerService {
     double totalCogs = 0.0;
     double totalBadDebt = 0.0;
     for (final g in groups) {
-      if (g.isSale && !g.isFullyReturned) continue;
+      final allocCredit = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
+      final laterCash = g.orderId != null ? (postCutoffArCash[g.orderId!] ?? 0.0) : 0.0;
+      // Undelivered direct sales defer revenue/COGS, yet customer advances already received
+      // MUST sit in 2100 Customer Advance Deposits instead of inflating 3000 Owner's Equity.
+      if (g.isSale && !g.isFullyReturned) {
+        final netPaidOnPending = _r2((g.advance - laterCash) + allocCredit);
+        if (netPaidOnPending > 0.005) {
+          custAdvances += netPaidOnPending;
+        }
+        continue;
+      }
       final fin = g.calculateFinancialBreakdown();
       final base = _r2((fin['rentalBase'] as num?)?.toDouble() ?? 0.0);
       final pen = _r2((fin['penaltyBase'] as num?)?.toDouble() ?? 0.0);
@@ -335,8 +387,6 @@ class ErpLedgerService {
           if (unitCost > 0 && q > 0) totalCogs += unitCost * q;
         }
       }
-      final allocCredit = g.orderId != null ? (arAlloc[g.orderId!] ?? 0.0) : 0.0;
-      final laterCash = g.orderId != null ? (postCutoffArCash[g.orderId!] ?? 0.0) : 0.0;
       final bal = _r2(g.balance + laterCash - allocCredit);
       if (bal > 0.005) {
         arReceivable += bal;
@@ -414,8 +464,8 @@ class ErpLedgerService {
     final outputTax = _r2((taxMap['collected'] as num?)?.toDouble() ?? 0.0);
     final inputTax = _r2((taxMap['inputTax'] as num?)?.toDouble() ?? 0.0);
 
-    // Operating expenses & other revenues
-    final expRows = await db.financeDao.getExpenses();
+    // Operating expenses (excluding capitalized PO asset procurement), hire-in rentals & other revenues
+    final expRows = await db.reportsDao.getNonPoExpenses();
     double otherIncome = 0.0;
     double opex = 0.0;
     for (final e in expRows) {
@@ -430,18 +480,66 @@ class ErpLedgerService {
         opex += isReimb ? -amt : amt;
       }
     }
+    // Hire-in vendor rental accruals (aligned with DatabaseHelper.getProfitAndLoss)
+    final vendorRentalRows = await db.reportsDao.getVendorRentalAccrualRows();
+    double vendorRentalExp = 0.0;
+    for (final po in vendorRentalRows) {
+      final isRec = (po['isReceived'] as int? ?? 0) == 1;
+      final dtStr = isRec && (po['receivedDate'] as String? ?? '').trim().isNotEmpty
+          ? po['receivedDate'] as String?
+          : po['orderDate'] as String?;
+      if (!onOrBeforeCutoff(dtStr)) continue;
+      final eff = DatabaseHelper.effectivePOFinancials(po);
+      final penalty = isRec ? 0.0 : ((po['penaltyFee'] as num?)?.toDouble() ?? 0.0);
+      final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+      final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
+      vendorRentalExp += ((eff.subtotal + penalty - poDisc) + poRo).clamp(0.0, double.infinity);
+    }
     otherIncome = _r2(otherIncome);
     opex = _r2(opex);
+    vendorRentalExp = _r2(vendorRentalExp);
     totalCogs = _r2(totalCogs);
     totalBadDebt = _r2(totalBadDebt);
 
-    final netIncome = _r2((totalRevenue + otherIncome) - (totalCogs + opex + totalBadDebt));
-
-    // Asset / Liability side balances derive Opening Owner's Equity so Trial Balance always balances identically.
-    final totalDebitAssets = _r2(cashBal + bankBal + arReceivable + inventoryValue + inputTax);
-    final totalCreditLiab = _r2(apPayable + custAdvances + outputTax);
-    final totalEquityNeeded = _r2(totalDebitAssets - totalCreditLiab);
-    final openingEquity = _r2(totalEquityNeeded - netIncome);
+    // Derive Opening & Owner's Equity independently from configured opening cash/bank/custom accounts
+    // and un-PO'd opening stock contribution — NEVER as a blind plug absorbing sub-ledger errors!
+    final allCustomAccts = await db.select(db.cashAccounts).get();
+    final openingCustomTotal = allCustomAccts.fold<double>(
+      0.0,
+      (s, a) => s + (a.openingBalance ?? 0.0),
+    );
+    double netCapPoBase = 0.0;
+    for (final po in poRows) {
+      if ((po['isCancelled'] as int? ?? 0) == 1) continue;
+      if ((po['isReceived'] as int? ?? 1) != 1) continue;
+      if ((po['orderType'] as String? ?? 'purchase').toLowerCase() == 'rental') continue;
+      final dtStr = (po['receivedDate'] as String?)?.isNotEmpty == true
+          ? po['receivedDate'] as String?
+          : po['orderDate'] as String?;
+      if (!onOrBeforeCutoff(dtStr)) continue;
+      final eff = DatabaseHelper.effectivePOFinancials(po);
+      final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+      final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
+      netCapPoBase += ((eff.subtotal - poDisc) + poRo);
+    }
+    // Subtract issued A/P Debit Notes tied to capitalized 'purchase' POs
+    for (final n in issuedNotes) {
+      if (n['side'] != 'AP') continue;
+      final srcPoId = n['sourceDocId'] as int?;
+      if (srcPoId == null || hireInPoIds.contains(srcPoId)) continue;
+      final affectsTax = (n['affectsTax'] as num? ?? 1).toInt() == 1;
+      final amt = affectsTax
+          ? ((n['subtotal'] as num?)?.toDouble() ?? 0.0)
+          : ((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
+      netCapPoBase -= amt;
+    }
+    final openingStockEquity = _r2((inventoryValue + totalCogs - netCapPoBase).clamp(0.0, double.infinity));
+    final openingEquity = _r2(
+      (bizRow?.openingCashBalance ?? 0.0) +
+          (bizRow?.openingBankBalance ?? 0.0) +
+          openingCustomTotal +
+          openingStockEquity,
+    );
 
     final entryDate = cutoffDay;
 
@@ -462,9 +560,23 @@ class ErpLedgerService {
         (code: '4000', debit: totalRevenue < 0 ? -totalRevenue : 0, credit: totalRevenue >= 0 ? totalRevenue : 0, memo: 'Net Rental & Sales Revenue'),
         (code: '4100', debit: otherIncome < 0 ? -otherIncome : 0, credit: otherIncome >= 0 ? otherIncome : 0, memo: 'Other Operational Revenue'),
         (code: '5000', debit: totalCogs >= 0 ? totalCogs : 0, credit: totalCogs < 0 ? -totalCogs : 0, memo: 'Direct Sale COGS'),
+        (code: '5200', debit: vendorRentalExp >= 0 ? vendorRentalExp : 0, credit: vendorRentalExp < 0 ? -vendorRentalExp : 0, memo: 'Hire-In Vendor Rentals'),
         (code: '6100', debit: opex >= 0 ? opex : 0, credit: opex < 0 ? -opex : 0, memo: 'Operating Expenses & Repairs'),
         (code: '6200', debit: totalBadDebt >= 0 ? totalBadDebt : 0, credit: totalBadDebt < 0 ? -totalBadDebt : 0, memo: 'Bad Debt Write-Offs'),
       ];
+
+      final sumDr = _r2(lines.fold<double>(0.0, (s, l) => s + l.debit));
+      final sumCr = _r2(lines.fold<double>(0.0, (s, l) => s + l.credit));
+      final variance = _r2(sumDr - sumCr);
+      if (variance.abs() > 0.01) {
+        // Explicit variance line — never silently absorbed into 3000 Owner's Equity!
+        lines.add((
+          code: '9999',
+          debit: variance < 0 ? -variance : 0,
+          credit: variance > 0 ? variance : 0,
+          memo: 'Unreconciled Sub-Ledger Variance',
+        ));
+      }
 
       await _postEntry(
         db,

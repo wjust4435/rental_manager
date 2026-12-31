@@ -28,11 +28,16 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase>
     with _$PurchaseOrdersDaoMixin {
   PurchaseOrdersDao(super.attachedDatabase);
 
-  static const String _poItemsSummarySql = '''
-               (SELECT GROUP_CONCAT(COALESCE(i.name, 'Item #' || poi.itemId) || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, '') || '|' || COALESCE(i.itemType, 'goods'), '^') 
+  /// Shared 15-field PO items summary SQL expression (single source of truth across
+  /// PurchaseOrdersDao, PartiesDao, and ReportsDao). Sanitizes `|` and `^` inside
+  /// item names so delimiter collisions cannot shift parsed financial columns.
+  static const String poItemsSummarySql = '''
+               (SELECT GROUP_CONCAT(REPLACE(REPLACE(COALESCE(i.name, 'Item #' || poi.itemId), '|', '/'), '^', '/') || '|' || poi.qty || '|' || poi.unitCost || '|' || poi.lineTotal || '|' || COALESCE(poi.taxRate, 0) || '|' || COALESCE(poi.taxAmount, 0) || '|' || COALESCE(poi.taxCode, '') || '|' || COALESCE(poi.receivedQty, 0) || '|' || poi.id || '|' || poi.itemId || '|' || COALESCE(poi.damagedQty, 0) || '|' || COALESCE(poi.receivedDate, '') || '|' || COALESCE(poi.billingUnit, 'day') || '|' || COALESCE(i.unit, '') || '|' || COALESCE(i.itemType, 'goods'), '^') 
                 FROM purchase_order_items poi 
                 LEFT JOIN items i ON poi.itemId = i.id 
                 WHERE poi.poId = po.id) as itemsSummary''';
+
+  static const String _poItemsSummarySql = poItemsSummarySql;
 
   Future<Map<String, dynamic>?> getPurchaseOrderById(int poId) async {
     final row = await (select(purchaseOrders)..where((p) => p.id.equals(poId)))
@@ -204,7 +209,7 @@ $_poItemsSummarySql
       );
 
       final amtPaid = (poData['amountPaid'] as num?)?.toDouble() ?? 0.0;
-      if (amtPaid > 0) {
+      if (amtPaid.abs() > 0.0001) {
         await attachedDatabase.ensureVendorPaymentLogsTableExists();
         final voucherId = await attachedDatabase.ordersDao.generatePaymentVoucherId(
           isVendor: true,
@@ -305,8 +310,11 @@ $_poItemsSummarySql
         final acceptedQty = (r['acceptedQty'] as int?) ?? (r['receivingQty'] as int? ?? 0);
         final damagedQty = (r['damagedQty'] as int?) ?? 0;
         final deduction = (r['deduction'] as num?)?.toDouble() ?? 0.0;
+        if (acceptedQty < 0 || damagedQty < 0 || deduction < 0) {
+          throw Exception('Accepted qty, damaged qty, and deduction cannot be negative.');
+        }
 
-        if (acceptedQty <= 0 && damagedQty <= 0 && deduction <= 0) continue;
+        if (acceptedQty == 0 && damagedQty == 0 && deduction == 0) continue;
 
         final itemId = item['itemId'] as int;
         final poItemId = item['id'] as int;
@@ -411,7 +419,7 @@ $_poItemsSummarySql
           if (existingItem != null && (existingItem.itemType ?? 'goods').toLowerCase() != 'service') {
             final oldQty = (existingItem.total - (existingItem.lostQty ?? 0)).clamp(0, existingItem.total);
             final oldPrice = existingItem.purchasePrice ?? 0.0;
-            final unitCost = (item['unitCost'] as num?)?.toDouble() ?? (row.unitCost ?? 0.0);
+            final unitCost = row.unitCost ?? (item['unitCost'] as num?)?.toDouble() ?? 0.0;
             final newQtyTotal = oldQty + acceptedQty;
             final weightedCost = (oldQty > 0 && oldPrice > 0 && newQtyTotal > 0)
                 ? double.parse((((oldQty * oldPrice) + (acceptedQty * unitCost)) / newQtyTotal).toStringAsFixed(2))
@@ -719,6 +727,8 @@ $_poItemsSummarySql
             VendorPaymentLogsCompanion(
               amount: Value(firstTarget),
               method: Value(paymentMethod),
+              paidAt: Value(orderDateIso),
+              kind: Value(firstTarget < -0.0001 ? 'refund' : 'payment'),
             ),
           );
         }
@@ -735,6 +745,7 @@ $_poItemsSummarySql
             method: paymentMethod,
             paidAt: orderDateIso,
             batchId: Value(voucherId),
+            kind: Value(newAmountPaid < -0.0001 ? 'refund' : 'payment'),
           ),
         );
       }
