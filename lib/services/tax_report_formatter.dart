@@ -270,11 +270,14 @@ class TaxReportFormatter {
     }
   }
 
+  static double _vatStdThreshold(String countryCode) =>
+      countryCode == 'AU' ? 10.0 : (countryCode == 'SG' ? 9.0 : 10.01);
+
   static String _slabBucket(String regimeKey, double rate, {String countryCode = ''}) {
     if (rate <= 0.0) return 'Zero / Exempt';
     switch (regimeKey) {
       case 'VAT_GST':
-        final stdThreshold = countryCode == 'AU' ? 10.0 : (countryCode == 'SG' ? 9.0 : 10.01);
+        final stdThreshold = _vatStdThreshold(countryCode);
         if (rate < stdThreshold) return 'Reduced Rate';
         return 'Standard Rate';
       case 'US_CA_SALES_TAX':
@@ -416,9 +419,10 @@ class TaxReportFormatter {
       case 'VAT_GST':
         final isGst = countryCode == 'AU' || countryCode == 'NZ' || countryCode == 'SG' || rawTaxType.toLowerCase().contains('gst');
         taxTypeLabel = isGst ? 'GST' : 'VAT';
+        final stdThreshold = _vatStdThreshold(countryCode);
         final zeroOut = slabRows.where((r) => r.direction == 'Output' && r.rate <= 0).fold<double>(0.0, (s, r) => s + r.taxableBase);
-        final reducedOut = slabRows.where((r) => r.direction == 'Output' && r.rate > 0 && r.rate <= 10).fold<double>(0.0, (s, r) => s + r.taxAmount);
-        final stdOut = slabRows.where((r) => r.direction == 'Output' && r.rate > 10).fold<double>(0.0, (s, r) => s + r.taxAmount);
+        final reducedOut = slabRows.where((r) => r.direction == 'Output' && r.rate > 0 && r.rate < stdThreshold).fold<double>(0.0, (s, r) => s + r.taxAmount);
+        final stdOut = slabRows.where((r) => r.direction == 'Output' && r.rate >= stdThreshold).fold<double>(0.0, (s, r) => s + r.taxAmount);
         if (countryCode == 'GB') {
           title = 'UK MTD VAT Return Summary (Boxes 1–9)';
           summaryRows = [

@@ -735,6 +735,51 @@ void main() {
         expect(updatedNote.affectsTax, 0);
         expect(updatedNote.taxAmount, 0.0);
         expect(updatedNote.grandTotal, closeTo(200.0, 0.01));
+
+        // Audit #3 P1 #3: Singapore 9% GST must classify under Standard Rate, not Reduced Rate
+        final sgReport = TaxReportFormatter.format(
+          businessInfo: {'countryCode': 'SG', 'taxType': 'gst', 'currencySymbol': 'S\$'},
+          taxLiability: {
+            'base': 1000.0,
+            'collected': 90.0,
+            'inputBase': 0.0,
+            'inputTax': 0.0,
+            'slabs': [
+              {'type': 'gst', 'rate': 9.0, 'base': 1000.0, 'tax': 90.0},
+            ],
+          },
+        );
+        final sgStdRow = sgReport.summaryRows.firstWhere((r) => r.label.contains('Standard'));
+        expect(sgStdRow.taxAmount, closeTo(90.0, 0.01));
+
+        // Audit #3 P1 #4: returnMultiplePartial persists rental deduction even when totalReturnQty == 0
+        final oidDed = await db.ordersDao.createOrder(custId, 'Walk-in B2C', '2026-10-12', orderType: 'rental');
+        await db.ordersDao.createOrderRentals(oidDed, [
+          {'itemId': itemId, 'customerId': custId, 'contractor': 'Walk-in B2C', 'qty': 1, 'rate': 300.0, 'checkoutDate': '2026-10-12', 'taxType': 'gst', 'taxRate': 18.0, 'taxCode': '8474'},
+        ]);
+        final rDed = (await (db.select(db.rentals)..where((r) => r.orderId.equals(oidDed))).get()).first;
+        await db.ordersDao.returnMultiplePartial(
+          [{'rental': rDed.toJson(), 'goodQty': 0, 'damagedQty': 0, 'penalty': 0.0, 'deduction': 50.0}],
+          '2026-10-13',
+          isSettledFn: (_, __, ___) => false,
+        );
+        final rDedAfter = await (db.select(db.rentals)..where((r) => r.id.equals(rDed.id))).getSingle();
+        expect(rDedAfter.deduction, closeTo(50.0, 0.01));
+
+        // Audit #3 P1 #5: All-cancelled order never consumes a sequential INV number
+        final oidCan = await db.ordersDao.createOrder(custId, 'Walk-in B2C', '2026-10-14', orderType: 'rental');
+        await db.ordersDao.createOrderRentals(oidCan, [
+          {'itemId': itemId, 'customerId': custId, 'contractor': 'Walk-in B2C', 'qty': 1, 'rate': 300.0, 'checkoutDate': '2026-10-14', 'taxType': 'gst', 'taxRate': 18.0, 'taxCode': '8474'},
+        ]);
+        final rCan = (await (db.select(db.rentals)..where((r) => r.orderId.equals(oidCan))).get()).first;
+        await (db.update(db.rentals)..where((r) => r.id.equals(rCan.id))).write(const RentalsCompanion(isCancelled: Value(1)));
+        await db.ordersDao.returnMultiplePartial(
+          [{'rental': rCan.toJson(), 'goodQty': 1, 'damagedQty': 0, 'penalty': 0.0, 'deduction': 0.0}],
+          '2026-10-15',
+          isSettledFn: (_, __, ___) => false,
+        );
+        final oCanAfter = await (db.select(db.orders)..where((o) => o.id.equals(oidCan))).getSingle();
+        expect(oCanAfter.invoiceNumber ?? '', isEmpty);
       } finally {
         await DatabaseHelper.closeDatabase();
         if (await tmp.exists()) await tmp.delete(recursive: true);

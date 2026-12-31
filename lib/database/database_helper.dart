@@ -684,6 +684,7 @@ class DatabaseHelper {
     String method, {
     String? paidAt,
     String referenceNo = '',
+    int? cashAccountId,
   }) async {
     final db = await getDatabase();
     return db.financeDao.recoverBadDebt(
@@ -692,6 +693,7 @@ class DatabaseHelper {
       method,
       paidAt: paidAt,
       referenceNo: referenceNo,
+      cashAccountId: cashAccountId,
       isSettledFn: _isGroupSettled,
     );
   }

@@ -143,10 +143,12 @@ class ErpAdvancedSheets {
                   ctx,
                   selected: subtype,
                   expand: true,
-                  onChanged: (v) => setSt(() {
-                    subtype = v;
-                    if (subtype == 'cash') showOnPdf = false;
-                  }),
+                  onChanged: isEdit
+                      ? (_) {}
+                      : (v) => setSt(() {
+                            subtype = v;
+                            if (subtype == 'cash') showOnPdf = false;
+                          }),
                   options: const [
                     (value: 'cash', label: 'Cash', icon: Icons.payments_outlined, activeColor: Colors.green, tooltip: null),
                     (value: 'bank', label: 'Bank', icon: Icons.account_balance_outlined, activeColor: Colors.blueAccent, tooltip: null),
@@ -190,12 +192,17 @@ class ErpAdvancedSheets {
                       child: InkWell(
                         borderRadius: BorderRadius.circular(10),
                         onTap: () async {
-                          final initial = DateTime.tryParse(openDate) ?? DateTime.now();
+                          final now = DateTime.now();
+                          final minDt = DateTime(2000);
+                          final rawInit = DateTime.tryParse(openDate) ?? now;
+                          final initial = rawInit.isBefore(minDt)
+                              ? minDt
+                              : (rawInit.isAfter(now) ? now : rawInit);
                           final picked = await showDatePicker(
                             context: ctx,
                             initialDate: initial,
-                            firstDate: DateTime(2000),
-                            lastDate: DateTime.now(),
+                            firstDate: minDt,
+                            lastDate: now,
                           );
                           if (!ctx.mounted) return;
                           if (picked != null) {
@@ -484,7 +491,7 @@ class _SerializedUnitsSheetState extends State<_SerializedUnitsSheet> {
                                     ],
                                   ),
                                 );
-                                if (ok != true) return;
+                                if (ok != true || !mounted) return;
                                 await DatabaseHelper.deleteAssetUnit(id);
                               } else {
                                 await DatabaseHelper.updateAssetUnitStatus(id, val);
@@ -691,7 +698,7 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                                   ],
                                 ),
                               );
-                              if (ok != true) return;
+                              if (ok != true || !mounted) return;
                               await DatabaseHelper.deleteCashAccount(id);
                               await _load();
                             },

@@ -1379,6 +1379,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
     String method, {
     String? paidAt,
     String referenceNo = '',
+    int? cashAccountId,
     required bool Function(List<Map<String, dynamic>> lines, int? orderId, int? rentalId) isSettledFn,
   }) {
     return attachedDatabase.transaction(() async {
@@ -1407,6 +1408,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           paidAt: Value(effectivePaidAt),
           batchId: Value(voucherId),
           referenceNo: Value(referenceNo),
+          cashAccountId: Value(cashAccountId),
           isRecovery: const Value(1),
         ),
       );

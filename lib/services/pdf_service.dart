@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../database/db_utils.dart';
 import '../main.dart';
 import 'tax_report_formatter.dart';
 
@@ -2282,7 +2283,7 @@ class PdfService {
       final rf = (r['referenceNo'] as String? ?? '').trim();
       final acct = (r['cashAccountName'] as String? ?? '').trim();
       final nt = (r['notes'] as String? ?? '').trim();
-      final isNote = m == 'Credit Note' || m == 'Debit Note';
+      final isNote = dbIsNonCashNoteMethod(m);
       if (isNote) {
         sumCredits += a.abs();
       } else {
@@ -2501,7 +2502,7 @@ class PdfService {
             : (isRef ? 'NET CASH REFUNDED' : 'NET CASH RECEIVED'));
 
     final List<pw.Widget> totalsList = [
-      finRow('Gross Documents Allocated', formatMoney(grossApplied)),
+      finRow(isRef ? 'Gross Refund Settled' : 'Gross Documents Allocated', formatMoney(grossApplied)),
       if (sumCredits > 0.005)
         finRow(isVendor ? 'Less: Debit Notes (Non-Cash)' : 'Less: Credit Notes (Non-Cash)', '-${formatMoney(sumCredits)}'),
       if (sumDisc > 0.005)

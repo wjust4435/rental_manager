@@ -613,6 +613,10 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
     final orderRow = await (select(orders)..where((o) => o.id.equals(orderId)))
         .getSingleOrNull();
     if (orderRow == null) return;
+    final orderLines = await (select(rentals)..where((r) => r.orderId.equals(orderId))).get();
+    if (orderLines.isNotEmpty && orderLines.every((r) => (r.isCancelled ?? 0) == 1)) {
+      return; // Never burn a sequential INV number on an all-cancelled order.
+    }
 
     String? newInv;
     if ((orderRow.invoiceNumber ?? '').isEmpty) {
@@ -783,8 +787,20 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
             'sale';
 
         if (totalReturnQty <= 0) {
-          if (isSale && deduction > 0) {
-            commercialSaleDiscount += deduction;
+          if (deduction > 0) {
+            if (isSale) {
+              commercialSaleDiscount += deduction;
+            } else {
+              final existingRental = await (select(rentals)..where((t) => t.id.equals(rentalId)))
+                  .getSingleOrNull();
+              if (existingRental != null) {
+                await (update(rentals)..where((t) => t.id.equals(rentalId))).write(
+                  RentalsCompanion(
+                    deduction: Value((existingRental.deduction ?? 0.0) + deduction),
+                  ),
+                );
+              }
+            }
           }
           continue;
         }
