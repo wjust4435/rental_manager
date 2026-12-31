@@ -49,7 +49,7 @@ import 'services/tax_report_formatter.dart';
 import 'widgets/erp_advanced_sheets.dart';
 
 // ========Rental Manager App========
-const String kAppVersion = '3.5.0';
+const String kAppVersion = '3.6.0';
 const String kBuildFlavor = String.fromEnvironment('FLAVOR', defaultValue: 'github');
 bool get kIsFdroidBuild => kBuildFlavor.toLowerCase() == 'fdroid';
 bool get kIsPlayBuild => kBuildFlavor.toLowerCase() == 'play';

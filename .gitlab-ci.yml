@@ -78,6 +78,8 @@ release_job:
           url: "${PACKAGE_URL}/Rental_ERP_${CI_COMMIT_TAG}_armeabi-v7a_Older-Phones.apk"
         - name: "Rental_ERP_${CI_COMMIT_TAG}_x86_64_Emulators.apk"
           url: "${PACKAGE_URL}/Rental_ERP_${CI_COMMIT_TAG}_x86_64_Emulators.apk"
+        - name: "Rental_ERP_${CI_COMMIT_TAG}_Windows_x64_Setup.exe"
+          url: "https://github.com/wjust4435/rental_manager/releases/download/${CI_COMMIT_TAG}/Rental_ERP_${CI_COMMIT_TAG}_Windows_x64_Setup.exe"
   rules:
     - if: $CI_COMMIT_TAG
 

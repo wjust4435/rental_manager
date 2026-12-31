@@ -1,9 +1,9 @@
 ; Rental ERP — Single 64-bit Windows Setup Installer (Inno Setup 6+)
 ; Build after `flutter build windows --release`:
-;   iscc /DMyAppVersion=3.5.0 windows\installer\rental_erp.iss
+;   iscc /DMyAppVersion=3.6.0 windows\installer\rental_erp.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.5.0"
+  #define MyAppVersion "3.6.0"
 #endif
 
 #define MyAppName "Rental ERP"

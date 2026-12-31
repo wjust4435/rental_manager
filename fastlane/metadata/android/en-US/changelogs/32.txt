@@ -1,0 +1,6 @@
+Rental ERP v3.6.0 (DB v63):
+- Unified Cash, Bank & UPI accounts with per-account opening dates and exclusive PDF toggles (max 1 Bank + 1 UPI)
+- 1-row in-place currency symbol input and smart last-used account defaults
+- GSTR-2/2B Inward Supplies (ITC) and GSTR-9 Annual Summary in tax filing exports
+- Upgraded Advanced Search & Filters, fictional demo data & cleaned E&R balance chips
+- CPA, GL, tax-rate (JP/CH/TH/TW/SG/AU), stock & UI parity fixes (0 P0s)
