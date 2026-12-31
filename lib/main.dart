@@ -2277,17 +2277,40 @@ class _MainShellState extends State<MainShell> {
     showCommandPaletteDialog(context, items: paletteItems);
   }
 
-  Widget _buildTabExportAction() {
+  ({String title, List<ExportReportType> reports, ExportReportType? initialReport})? _coreTabExportConfig() {
     if (_idx == 1) {
-      return AppUI.exportIconButton(context, title: 'Export Inventory', reports: const [ExportReportType.stockList, ExportReportType.inventoryValuation]);
+      return (
+        title: 'Export Inventory',
+        reports: const [ExportReportType.stockList, ExportReportType.inventoryValuation],
+        initialReport: null,
+      );
     }
     if (_idx == 2) {
-      return AppUI.exportIconButton(context, title: 'Export Orders', reports: const [ExportReportType.arProformas], initialReport: ExportReportType.arProformas);
+      return (
+        title: 'Export Orders',
+        reports: const [ExportReportType.arProformas],
+        initialReport: ExportReportType.arProformas,
+      );
     }
     if (_idx == 3) {
-      return AppUI.exportIconButton(context, title: 'Export Invoices', reports: const [ExportReportType.arOpenInvoices, ExportReportType.arAllInvoices], initialReport: ExportReportType.arOpenInvoices);
+      return (
+        title: 'Export Invoices',
+        reports: const [ExportReportType.arOpenInvoices, ExportReportType.arAllInvoices],
+        initialReport: ExportReportType.arOpenInvoices,
+      );
     }
-    return const SizedBox.shrink();
+    return null;
+  }
+
+  Widget _buildTabExportAction() {
+    final cfg = _coreTabExportConfig();
+    if (cfg == null) return const SizedBox.shrink();
+    return AppUI.exportIconButton(
+      context,
+      title: cfg.title,
+      reports: cfg.reports,
+      initialReport: cfg.initialReport,
+    );
   }
 
   @override
@@ -2463,19 +2486,15 @@ class _MainShellState extends State<MainShell> {
                   showCommandPalette: adaptive.isDesktop || adaptive.isTabletLandscape,
                   showSandboxBadge: _isDemoDb,
                   onOpenExports: () {
-                    if (_activeModuleId == null) {
-                      if (_idx == 1) {
-                        ExportSheet.show(context, sheetTitle: 'Export Inventory', allowedReports: const [ExportReportType.stockList, ExportReportType.inventoryValuation]);
-                        return;
-                      }
-                      if (_idx == 2) {
-                        ExportSheet.show(context, sheetTitle: 'Export Orders', allowedReports: const [ExportReportType.arProformas], initialReport: ExportReportType.arProformas);
-                        return;
-                      }
-                      if (_idx == 3) {
-                        ExportSheet.show(context, sheetTitle: 'Export Invoices', allowedReports: const [ExportReportType.arOpenInvoices, ExportReportType.arAllInvoices], initialReport: ExportReportType.arOpenInvoices);
-                        return;
-                      }
+                    final cfg = _activeModuleId == null ? _coreTabExportConfig() : null;
+                    if (cfg != null) {
+                      ExportSheet.show(
+                        context,
+                        sheetTitle: cfg.title,
+                        allowedReports: cfg.reports,
+                        initialReport: cfg.initialReport,
+                      );
+                      return;
                     }
                     ExportSheet.show(context);
                   },
@@ -7665,6 +7684,7 @@ class AppUI {
     required ValueChanged<T> onChanged,
     bool expand = false,
     bool compact = false,
+    bool enabled = true,
   }) {
     final cs = Theme.of(context).colorScheme;
     final s = AppProvider.of(context);
@@ -7675,12 +7695,14 @@ class AppUI {
       final isSel = opt.value == selected;
       final accent = opt.activeColor ?? cs.primary;
       final pill = InkWell(
-        onTap: () {
-          if (!isSel) {
-            HapticFeedback.selectionClick();
-            onChanged(opt.value);
-          }
-        },
+        onTap: enabled
+            ? () {
+                if (!isSel) {
+                  HapticFeedback.selectionClick();
+                  onChanged(opt.value);
+                }
+              }
+            : null,
         borderRadius: BorderRadius.circular(8),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
@@ -7691,9 +7713,9 @@ class AppUI {
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(8),
-            color: isSel ? accent.withValues(alpha: 0.18) : Colors.transparent,
+            color: isSel ? accent.withValues(alpha: enabled ? 0.18 : 0.10) : Colors.transparent,
             border: Border.all(
-              color: isSel ? accent.withValues(alpha: 0.55) : Colors.transparent,
+              color: isSel ? accent.withValues(alpha: enabled ? 0.55 : 0.30) : Colors.transparent,
               width: 1,
             ),
           ),
@@ -7730,7 +7752,7 @@ class AppUI {
       return expand ? Expanded(child: wrapped) : wrapped;
     }
 
-    return Container(
+    final bar = Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
@@ -7742,6 +7764,7 @@ class AppUI {
         children: options.map(buildOption).toList(),
       ),
     );
+    return enabled ? bar : Opacity(opacity: 0.55, child: bar);
   }
 
   static Widget arApToggle(
@@ -14394,7 +14417,7 @@ class _BusinessInfoScreenState extends State<BusinessInfoScreen> {
                                             ],
                                           ),
                                         );
-                                        if (ok != true) return;
+                                        if (ok != true || !mounted) return;
                                         await DatabaseHelper.deleteCashAccount(id);
                                         await _reloadAccounts();
                                       },

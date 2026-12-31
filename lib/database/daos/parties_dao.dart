@@ -323,7 +323,7 @@ class PartiesDao extends DatabaseAccessor<AppDatabase> with _$PartiesDaoMixin {
                COALESCE((SELECT SUM(vpl.discount) FROM vendor_payment_logs vpl WHERE vpl.poId = po.id), 0) as settlementDiscount,
 $_poItemsSummarySql
         FROM purchase_orders po 
-        LEFT JOIN customers c ON po.supplierId = c.id 
+        LEFT JOIN customers c ON po.supplierId = c.id AND c.partyType = 'Supplier' 
         WHERE po.supplierId = ? OR c.name = ? OR po.supplierId IN (SELECT s.id FROM suppliers s WHERE s.name = ?)
         ORDER BY po.id DESC
       ''',

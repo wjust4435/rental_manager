@@ -1556,8 +1556,12 @@ class PdfService {
 
     final biz = await DatabaseHelper.getBusinessInfo();
     final countryCode = (biz['countryCode'] as String? ?? appSettingsNotifier.activeCountryCode).trim();
+    final srcTaxType = (note['sourceTaxType'] as String? ?? '').trim();
+    final effectiveSrcTaxType = srcTaxType.isNotEmpty && srcTaxType.toLowerCase() != 'none'
+        ? srcTaxType
+        : (biz['taxType'] as String? ?? 'none');
     final Map<String, dynamic> tax = DatabaseHelper.buildTaxSettings(
-      (biz['taxType'] as String? ?? 'none'),
+      effectiveSrcTaxType,
       (biz['taxMode'] as String? ?? 'exclusive'),
       (note['taxRate'] as num?)?.toDouble() ?? 0.0,
       (biz['taxRegNo'] as String? ?? ''),
@@ -1641,8 +1645,12 @@ class PdfService {
           taxRegNo: partyTaxRegNo,
           countryCode: countryCode,
         );
-        final bool isInterState = bizState.isNotEmpty && partyState.isNotEmpty && bizState != partyState;
-        if (isInterState) {
+        final bool hasBothStates = bizState.isNotEmpty && partyState.isNotEmpty;
+        final bool isInterState = hasBothStates && bizState != partyState;
+        if (!hasBothStates) {
+          final lbl = effectiveTaxType == 'igst' ? 'IGST' : 'GST';
+          taxRows.add(finRow('$lbl (${_fmtPct(taxRate)}):', '+ ${formatMoney(_r2(taxAmount))}'));
+        } else if (isInterState || effectiveTaxType == 'igst') {
           taxRows.add(finRow('IGST (${_fmtPct(taxRate)}):', '+ ${formatMoney(_r2(taxAmount))}'));
         } else {
           final halfRateStr = _fmtPct(taxRate / 2.0);

@@ -780,6 +780,57 @@ void main() {
         );
         final oCanAfter = await (db.select(db.orders)..where((o) => o.id.equals(oidCan))).getSingle();
         expect(oCanAfter.invoiceNumber ?? '', isEmpty);
+
+        // Round 4 P1 #3: Japan 10%, Switzerland 8.1%, Thailand 7%, Taiwan 5% classify as Standard Rate
+        for (final entry in [('JP', 10.0), ('CH', 8.1), ('TH', 7.0), ('TW', 5.0)]) {
+          final rep = TaxReportFormatter.format(
+            businessInfo: {'countryCode': entry.$1, 'taxType': 'vat', 'currencySymbol': '\$'},
+            taxLiability: {
+              'base': 1000.0,
+              'collected': entry.$2 * 10,
+              'inputBase': 0.0,
+              'inputTax': 0.0,
+              'slabs': [
+                {'type': 'vat', 'rate': entry.$2, 'base': 1000.0, 'tax': entry.$2 * 10},
+              ],
+            },
+          );
+          final stdRow = rep.summaryRows.firstWhere((r) => r.label.contains('Standard'));
+          expect(stdRow.taxAmount, closeTo(entry.$2 * 10, 0.01), reason: 'Failed for ${entry.$1}');
+        }
+
+        // Round 4 P2: addAssetUnit enforces freeSlots when inserting directly in repair/lost
+        final capItem = await db.itemsDao.insertItem('Cap Drill', 1, 'Tools', '', purchasePrice: 500.0);
+        await db.itemsDao.addAssetUnit(itemId: capItem, serialNo: 'CD-01', status: 'repair');
+        await expectLater(
+          () => db.itemsDao.addAssetUnit(itemId: capItem, serialNo: 'CD-02', status: 'lost'),
+          throwsException,
+        );
+
+        // Round 4 P2: CN/DN getCreditDebitNoteById projects sourceTaxType from source order header
+        final oidSrc = await db.ordersDao.createOrder(custId, 'Walk-in B2C', '2026-10-16', orderType: 'rental');
+        await (db.update(db.orders)..where((o) => o.id.equals(oidSrc))).write(const OrdersCompanion(taxType: Value('igst')));
+        final noteIgstId = await db.financeDao.createCreditDebitNote(
+          side: 'AR',
+          sourceDocType: 'order',
+          sourceDocId: oidSrc,
+          partyId: custId,
+          partyName: 'Walk-in B2C',
+          issueDate: '2026-10-17',
+          affectsTax: true,
+          subtotal: 100.0,
+          taxRate: 18.0,
+          taxAmount: 18.0,
+          lineItems: const [],
+        );
+        final noteDetail = await db.financeDao.getCreditDebitNoteById(noteId);
+        expect(noteDetail?['sourceTaxType'], 'cgst_sgst');
+        final noteIgstDetail = await db.financeDao.getCreditDebitNoteById(noteIgstId);
+        expect(noteIgstDetail?['sourceTaxType'], 'igst');
+
+        // Round 4 P2: getSupplierPurchaseOrderRows filters partyType='Supplier'
+        final supPoRows = await db.partiesDao.getSupplierPurchaseOrderRows(supId, 'Demo Vendor');
+        expect(supPoRows, isEmpty);
       } finally {
         await DatabaseHelper.closeDatabase();
         if (await tmp.exists()) await tmp.delete(recursive: true);

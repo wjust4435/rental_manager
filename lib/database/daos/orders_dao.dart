@@ -799,6 +799,11 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
                     deduction: Value((existingRental.deduction ?? 0.0) + deduction),
                   ),
                 );
+                if (lineOrderId == null) {
+                  touchedStandaloneIds.add(rentalId);
+                } else {
+                  touchedOrderIds.add(lineOrderId);
+                }
               }
             }
           }

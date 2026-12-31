@@ -354,6 +354,16 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
       throw Exception('Serial number "$trimmed" already exists for this item.');
     }
     return attachedDatabase.transaction(() async {
+      final curLost = item.lostQty ?? 0;
+      final curRep = item.underRepairQty ?? 0;
+      if (status == 'repair' || status == 'lost') {
+        final freeSlots = (item.total - (item.rented ?? 0) - curLost - curRep).clamp(0, item.total);
+        if (freeSlots <= 0) {
+          throw Exception(
+            'Cannot add serialized unit as $status: all ${item.total} units are already rented, lost, or under repair.',
+          );
+        }
+      }
       final id = await into(assetUnits).insert(
         AssetUnitsCompanion.insert(
           itemId: itemId,
@@ -365,8 +375,6 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
         ),
       );
       if (status == 'repair' || status == 'lost') {
-        final curLost = item.lostQty ?? 0;
-        final curRep = item.underRepairQty ?? 0;
         await (update(items)..where((i) => i.id.equals(itemId))).write(
           ItemsCompanion(
             lostQty: status == 'lost' ? Value((curLost + 1).clamp(0, item.total)) : const Value.absent(),

@@ -143,12 +143,11 @@ class ErpAdvancedSheets {
                   ctx,
                   selected: subtype,
                   expand: true,
-                  onChanged: isEdit
-                      ? (_) {}
-                      : (v) => setSt(() {
-                            subtype = v;
-                            if (subtype == 'cash') showOnPdf = false;
-                          }),
+                  enabled: !isEdit,
+                  onChanged: (v) => setSt(() {
+                    subtype = v;
+                    if (subtype == 'cash') showOnPdf = false;
+                  }),
                   options: const [
                     (value: 'cash', label: 'Cash', icon: Icons.payments_outlined, activeColor: Colors.green, tooltip: null),
                     (value: 'bank', label: 'Bank', icon: Icons.account_balance_outlined, activeColor: Colors.blueAccent, tooltip: null),
@@ -641,67 +640,83 @@ class _CashAccountsSheetState extends State<_CashAccountsSheet> {
                       if (openDate.isNotEmpty) 'As of ${DatabaseHelper.formatDateString(openDate)}' else 'All history',
                       if ((a['notes'] as String? ?? '').trim().isNotEmpty) (a['notes'] as String).trim(),
                     ];
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 6,
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(a['name'] as String? ?? '', style: const TextStyle(fontWeight: FontWeight.w700)),
-                          AppUI.tag(subLabel, cs.onSurfaceVariant, fontSize: 9.5, radius: 5),
-                          if (subtype != 'cash' && showOnPdf)
-                            AppUI.tag('PDF', cs.primary, fontSize: 9.5, radius: 5),
-                        ],
-                      ),
-                      subtitle: Text(
-                        metaParts.join(' • '),
-                        style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(formatMoney(bal), style: kTabularStyle.copyWith(fontWeight: FontWeight.w700)),
-                          if (subtype != 'cash')
-                            Tooltip(
-                              message: showOnPdf ? 'Shown on PDFs' : 'Show on PDFs',
-                              child: IconButton(
-                                icon: Icon(
-                                  showOnPdf ? Icons.picture_as_pdf : Icons.picture_as_pdf_outlined,
-                                  size: 18,
-                                  color: showOnPdf ? cs.primary : cs.onSurfaceVariant,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(a['name'] as String? ?? '', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                    AppUI.tag(subLabel, cs.onSurfaceVariant, fontSize: 9.5, radius: 5),
+                                    if (subtype != 'cash' && showOnPdf)
+                                      AppUI.tag('PDF', cs.primary, fontSize: 9.5, radius: 5),
+                                  ],
                                 ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(formatMoney(bal), style: kTabularStyle.copyWith(fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  metaParts.join(' • '),
+                                  style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (subtype != 'cash')
+                                Tooltip(
+                                  message: showOnPdf ? 'Shown on PDFs' : 'Show on PDFs',
+                                  child: IconButton(
+                                    icon: Icon(
+                                      showOnPdf ? Icons.picture_as_pdf : Icons.picture_as_pdf_outlined,
+                                      size: 18,
+                                      color: showOnPdf ? cs.primary : cs.onSurfaceVariant,
+                                    ),
+                                    onPressed: () async {
+                                      await DatabaseHelper.setAccountShowOnPdf(id, !showOnPdf);
+                                      await _load();
+                                    },
+                                  ),
+                                ),
+                              IconButton(
+                                tooltip: 'Edit account',
+                                icon: const Icon(Icons.edit_outlined, size: 18),
+                                onPressed: () => _showAccountDialog(existing: a),
+                              ),
+                              IconButton(
+                                tooltip: 'Delete account',
+                                icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
                                 onPressed: () async {
-                                  await DatabaseHelper.setAccountShowOnPdf(id, !showOnPdf);
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (dCtx) => AlertDialog(
+                                      title: const Text('Delete Account?'),
+                                      content: Text('Remove "${a['name'] ?? ''}"? Historical transactions remain in Cash/Bank totals.'),
+                                      actions: [
+                                        TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
+                                        FilledButton(onPressed: () => Navigator.pop(dCtx, true), child: const Text('Delete')),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok != true || !mounted) return;
+                                  await DatabaseHelper.deleteCashAccount(id);
                                   await _load();
                                 },
                               ),
-                            ),
-                          IconButton(
-                            tooltip: 'Edit account',
-                            icon: const Icon(Icons.edit_outlined, size: 18),
-                            onPressed: () => _showAccountDialog(existing: a),
-                          ),
-                          IconButton(
-                            tooltip: 'Delete account',
-                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
-                            onPressed: () async {
-                              final ok = await showDialog<bool>(
-                                context: context,
-                                builder: (dCtx) => AlertDialog(
-                                  title: const Text('Delete Account?'),
-                                  content: Text('Remove "${a['name'] ?? ''}"? Historical transactions remain in Cash/Bank totals.'),
-                                  actions: [
-                                    TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
-                                    FilledButton(onPressed: () => Navigator.pop(dCtx, true), child: const Text('Delete')),
-                                  ],
-                                ),
-                              );
-                              if (ok != true || !mounted) return;
-                              await DatabaseHelper.deleteCashAccount(id);
-                              await _load();
-                            },
+                            ],
                           ),
                         ],
                       ),

@@ -2700,6 +2700,10 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
                WHEN n.sourceDocType = 'purchase_order' THEN (SELECT COALESCE(p.receivedDate, p.orderDate, '') FROM purchase_orders p WHERE p.id = n.sourceDocId)
                ELSE (SELECT COALESCE(o.createdDate, '') FROM orders o WHERE o.id = n.sourceDocId)
              END AS sourceDocDate,
+             CASE
+               WHEN n.sourceDocType = 'purchase_order' THEN (SELECT COALESCE(p.taxType, '') FROM purchase_orders p WHERE p.id = n.sourceDocId)
+               ELSE (SELECT COALESCE(o.taxType, '') FROM orders o WHERE o.id = n.sourceDocId)
+             END AS sourceTaxType,
              COALESCE((SELECT COUNT(*) FROM attachments att WHERE att.entityType = 'credit_debit_note' AND att.entityId = n.id), 0) AS attachmentCount
       FROM credit_debit_notes n
       LEFT JOIN customers c ON c.id = n.partyId

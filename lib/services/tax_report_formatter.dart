@@ -270,8 +270,17 @@ class TaxReportFormatter {
     }
   }
 
+  static const Map<String, double> _vatStdThresholds = {
+    'AU': 10.0,
+    'SG': 9.0,
+    'JP': 10.0,
+    'CH': 8.1,
+    'TH': 7.0,
+    'TW': 5.0,
+  };
+
   static double _vatStdThreshold(String countryCode) =>
-      countryCode == 'AU' ? 10.0 : (countryCode == 'SG' ? 9.0 : 10.01);
+      _vatStdThresholds[countryCode.toUpperCase()] ?? 10.01;
 
   static String _slabBucket(String regimeKey, double rate, {String countryCode = ''}) {
     if (rate <= 0.0) return 'Zero / Exempt';

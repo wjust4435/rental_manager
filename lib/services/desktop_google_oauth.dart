@@ -294,7 +294,15 @@ class DesktopGoogleOAuth {
         final code = req.uri.queryParameters['code'];
 
         req.response.headers.contentType = ContentType.html;
-        if (recvState != state) {
+        bool constTimeEquals(String? a, String b) {
+          if (a == null || a.length != b.length) return false;
+          var diff = 0;
+          for (var i = 0; i < b.length; i++) {
+            diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+          }
+          return diff == 0;
+        }
+        if (!constTimeEquals(recvState, state)) {
           // Reject stray/spoofed local callbacks without aborting the active sign-in.
           req.response.statusCode = HttpStatus.badRequest;
           req.response.write(_statusHtml('Verification failed', 'Invalid OAuth state. Please try connecting again in Rental ERP.'));
