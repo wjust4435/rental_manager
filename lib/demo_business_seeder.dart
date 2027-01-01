@@ -260,7 +260,10 @@ class DemoBusinessSeeder {
         (15, 'S0006', 'Sample Artisan Demo Co-op', '5550100015', '', 'supply@artisan-demo.example.com', 'Cluster 6, Craft Park, Demo City', 'Tax-exempt cooperative supplier (fictional)', dateOnlyAt(-180), 0, 'Supplier', '', 30, '', '', '', '', '', '', '', ''),
       ];
       for (final p in parties) {
-        final demoState = p.$1 == 5 ? '06' : (p.$1 == 4 || p.$1 == 6 || p.$1 == 14 || p.$1 == 15 ? '07' : '');
+        final gstPrefix = p.$12.length >= 2 && RegExp(r'^\d{2}').hasMatch(p.$12) ? p.$12.substring(0, 2) : '';
+        final demoState = gstPrefix.isNotEmpty
+            ? gstPrefix
+            : (p.$1 == 5 ? '06' : (p.$1 == 4 || p.$1 == 6 || p.$1 == 14 || p.$1 == 15 ? '07' : ''));
         final isExempt = p.$1 == 14 || p.$1 == 15;
         final certNo = p.$1 == 14 ? 'EX-IND-$currFy-01' : (p.$1 == 15 ? 'EX-SUP-$currFy-02' : '');
         await txn.insertRow('customers', {
@@ -291,8 +294,8 @@ class DemoBusinessSeeder {
         });
       }
 
-      // v63 Unified Cash / Bank / UPI Accounts (strictly fictional demo entities,
-      // per-account openingBalanceDate, and exclusive max-1 Bank + max-1 UPI PDF toggles).
+      // v63 Unified Cash / Bank Accounts (strictly 3 fictional sample accounts:
+      // 2 Bank Current Accounts with linked UPI IDs + 1 Petty Cash account).
       final cashAccounts = [
         {
           'id': 1,
@@ -306,59 +309,39 @@ class DemoBusinessSeeder {
           'bankAccountNo': '000000000001',
           'bankCode': 'DEMO0000001',
           'bankExtra': 'Sample Main Branch, Demo City',
+          'upiId': 'demo.current@example',
+          'upiName': displayName,
+          'paymentLink': 'https://example.com/demo-pay',
           'showOnPdf': 1,
-          'notes': 'Primary fictional operating bank account (shown on PDFs)',
+          'notes': 'Primary fictional operating bank account with linked UPI (shown on PDFs)',
         },
         {
           'id': 2,
           'name': 'Demo Reserve Bank',
           'baseType': 'bank',
           'accountSubtype': 'bank',
-          'openingBalance': 30000.0,
+          'openingBalance': 55000.0,
           'openingBalanceDate': '$prevFy-04-01',
           'bankName': 'Demo Reserve Bank',
           'bankAccountName': 'DEMO BUSINESS RESERVE',
           'bankAccountNo': '000000000002',
           'bankCode': 'DRBL0000002',
           'bankExtra': 'Sample Park Branch, Demo City',
+          'upiId': 'demo.reserve@example',
+          'upiName': 'DEMO BUSINESS RESERVE',
+          'paymentLink': 'https://example.com/demo-reserve',
           'showOnPdf': 0,
-          'notes': 'Secondary fictional bank account (toggle Show on PDFs to swap)',
+          'notes': 'Secondary fictional bank account with linked UPI (toggle Show on PDFs to swap)',
         },
         {
           'id': 3,
-          'name': 'Demo Pay QR',
-          'baseType': 'bank',
-          'accountSubtype': 'upi',
-          'openingBalance': 25000.0,
-          'openingBalanceDate': '$prevFy-04-01',
-          'upiId': 'demo@example',
-          'upiName': displayName,
-          'paymentLink': 'https://example.com/demo-pay',
-          'showOnPdf': 1,
-          'notes': 'Primary fictional UPI / QR account (shown on PDFs)',
-        },
-        {
-          'id': 4,
-          'name': 'Demo Secondary Wallet',
-          'baseType': 'bank',
-          'accountSubtype': 'upi',
-          'openingBalance': 5000.0,
-          'openingBalanceDate': dateOnlyAt(-15),
-          'upiId': 'demo.wallet2@example',
-          'upiName': 'DEMO BUSINESS ALT',
-          'paymentLink': 'https://example.com/demo-pay-alt',
-          'showOnPdf': 0,
-          'notes': 'Secondary fictional wallet with its own opening date',
-        },
-        {
-          'id': 5,
-          'name': 'Main Cash Box',
+          'name': 'Petty Cash',
           'baseType': 'cash',
           'accountSubtype': 'cash',
-          'openingBalance': 40000.0,
+          'openingBalance': 45000.0,
           'openingBalanceDate': '$prevFy-04-01',
           'showOnPdf': 0,
-          'notes': 'Fictional yard cash drawer for fuel & minor repairs',
+          'notes': 'Fictional petty cash drawer for fuel & minor repairs',
         },
       ];
       for (final a in cashAccounts) {
@@ -1257,10 +1240,9 @@ class DemoBusinessSeeder {
         (14, thisMonthIso(2), 'Other Expense', '', 350.0, 'Cash', 'Local Tea & Snacks', 'Crew refreshments (no sub-category)', 'Expense', 'cash', '', 0),
         // Expense Reimbursement (reduces operating expense, never inflates revenue)
         (15, thisMonthIso(0), 'Fuel & Transport', 'Toll & Parking', 320.0, 'UPI', 'Alpha Demo Builders', 'Toll refund from customer site delivery', 'Expense', 'bank', '', 1),
-        // Cash -> Bank, Bank -> Bank, and UPI -> UPI Transfers (excluded from P&L)
-        (16, thisMonthIso(1), 'Main Cash Box → Demo Current Bank', '', 5000.0, 'Transfer', '', 'Daily cash counter deposit to bank', 'Transfer', 'cash', 'bank', 0),
+        // Cash -> Bank and Bank -> Bank Transfers (excluded from P&L)
+        (16, thisMonthIso(1), 'Petty Cash → Demo Current Bank', '', 5000.0, 'Transfer', '', 'Daily cash counter deposit to bank', 'Transfer', 'cash', 'bank', 0),
         (nextFyExpId, thisMonthIso(0), 'Demo Current Bank → Demo Reserve Bank', '', 2500.0, 'Transfer', '', 'Reserve fund transfer between bank accounts', 'Transfer', 'bank', 'bank', 0),
-        (nextFyExpId + 1, thisMonthIso(0), 'Demo Pay QR → Demo Secondary Wallet', '', 1000.0, 'Transfer', '', 'Float transfer to secondary demo wallet', 'Transfer', 'bank', 'bank', 0),
         ...pendingFyExpenses,
       ];
       final sortedExpenses = List.of(expenses)
@@ -1280,17 +1262,14 @@ class DemoBusinessSeeder {
         int? toCashAcctId;
         if (eType == 'Transfer') {
           if (e.$1 == 16) {
-            cashAcctId = 5;
+            cashAcctId = 3;
             toCashAcctId = 1;
-          } else if (e.$1 == nextFyExpId) {
+          } else {
             cashAcctId = 1;
             toCashAcctId = 2;
-          } else {
-            cashAcctId = 3;
-            toCashAcctId = 4;
           }
         } else {
-          cashAcctId = lm.contains('cash') ? 5 : (lm.contains('upi') ? 3 : 1);
+          cashAcctId = lm.contains('cash') ? 3 : (lm.contains('upi') && e.$1 % 2 == 0 ? 2 : 1);
           toCashAcctId = null;
         }
         await txn.insertRow('expenses', {
@@ -1523,11 +1502,12 @@ class DemoBusinessSeeder {
       }
 
       // Flush buffered payment/refund logs in chronological order so voucher IDs increase with date.
-      // v63: assign fictional cashAccountId (1=Demo Current Bank, 3=Demo Pay QR, 5=Main Cash Box).
-      int accountForMethod(String m) {
+      // v63: assign fictional cashAccountId (1=Demo Current Bank, 2=Demo Reserve Bank, 3=Petty Cash).
+      // UPI settlements post directly into Bank Current/Reserve accounts.
+      int accountForMethod(String m, {int seed = 0}) {
         final lm = m.toLowerCase();
-        if (lm.contains('cash')) return 5;
-        if (lm.contains('upi')) return 3;
+        if (lm.contains('cash')) return 3;
+        if (lm.contains('upi')) return (seed % 3 == 0) ? 2 : 1;
         return 1;
       }
 
@@ -1540,12 +1520,13 @@ class DemoBusinessSeeder {
         final amt = (row['amount'] as num).toDouble();
         final paidAt = row['paidAt'] as String;
         final method = (row['method'] as String? ?? '').trim();
+        final seedId = (row['id'] as int?) ?? 0;
         row['batchId'] = rawBatch.isNotEmpty
             ? rawBatch
             : (amt < -0.0001
                 ? nextVoucherId(crefSeq, 'CREF', paidAt)
                 : nextVoucherId(cpaySeq, 'CPAY', paidAt));
-        row['cashAccountId'] = accountForMethod(method);
+        row['cashAccountId'] = accountForMethod(method, seed: seedId);
         row.remove('id'); // Let SQLite assign id after noteAllocs inserts
         await txn.insertRow('payment_logs', row);
       }
@@ -1559,23 +1540,22 @@ class DemoBusinessSeeder {
         final amt = (row['amount'] as num).toDouble();
         final paidAt = row['paidAt'] as String;
         final method = (row['method'] as String? ?? '').trim();
+        final seedId = (row['id'] as int?) ?? 0;
         row['batchId'] = rawBatch.isNotEmpty
             ? rawBatch
             : (amt < -0.0001
                 ? nextVoucherId(srefSeq, 'SREF', paidAt)
                 : nextVoucherId(spaySeq, 'SPAY', paidAt));
-        row['cashAccountId'] = accountForMethod(method);
+        row['cashAccountId'] = accountForMethod(method, seed: seedId);
         row.remove('id'); // Let SQLite assign id after noteAllocs inserts
         await txn.insertRow('vendor_payment_logs', row);
       }
 
       // v63 Silent Audit Trail sample entries (strictly fictional demo entities)
       final auditEntries = [
-        ('account', 1, 'create', 'Created bank account "Demo Current Bank" (PDF default)', isoAt(-20)),
-        ('account', 2, 'create', 'Created bank account "Demo Reserve Bank"', isoAt(-20)),
-        ('account', 3, 'create', 'Created upi account "Demo Pay QR" (PDF default)', isoAt(-20)),
-        ('account', 4, 'create', 'Created upi account "Demo Secondary Wallet"', isoAt(-15)),
-        ('account', 5, 'create', 'Created cash account "Main Cash Box"', isoAt(-20)),
+        ('account', 1, 'create', 'Created bank account "Demo Current Bank" with linked UPI (PDF default)', isoAt(-20)),
+        ('account', 2, 'create', 'Created bank account "Demo Reserve Bank" with linked UPI', isoAt(-20)),
+        ('account', 3, 'create', 'Created cash account "Petty Cash"', isoAt(-20)),
         ('item', 7, 'update', 'Enabled serial tracking & marked 1 unit under repair', isoAt(-4)),
         ('item', 8, 'update', 'Enabled serial tracking & logged AVR repair (1 unit out of service)', isoAt(-2)),
         ('order', 28, 'create', 'Created Reverse Charge (RCM) rental for Eta Demo Projects', isoAt(-5)),

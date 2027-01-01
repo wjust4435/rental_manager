@@ -264,6 +264,10 @@ class ItemsDao extends DatabaseAccessor<AppDatabase> with _$ItemsDaoMixin {
   }) async {
     await attachedDatabase.ensureMaintenanceTableExists();
     await attachedDatabase.transaction(() async {
+      final targetItem = await (select(items)..where((i) => i.id.equals(itemId))).getSingleOrNull();
+      if (targetItem != null && (targetItem.itemType ?? 'goods').toLowerCase() == 'service') {
+        throw ArgumentError('Cannot log repair/maintenance on a service item.');
+      }
       await into(maintenanceLogs).insert(
         MaintenanceLogsCompanion.insert(
           itemId: itemId,

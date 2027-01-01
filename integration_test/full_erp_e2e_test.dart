@@ -766,6 +766,13 @@ void main() {
     expect(units.first['currentOrderId'], equals(rentalOrderId));
     expect(units.first['notes'], equals('Dispatched to site'));
 
+    // Verify rented-unit delete guard blocks deletion while rented out
+    await expectLater(() => DatabaseHelper.deleteAssetUnit(unitId), throwsException);
+    await DatabaseHelper.updateAssetUnitStatus(
+      unitId,
+      'available',
+      notes: 'Returned from site',
+    );
     await DatabaseHelper.deleteAssetUnit(unitId);
     expect(await DatabaseHelper.getAssetUnits(mixerId), isEmpty);
 
@@ -811,7 +818,7 @@ void main() {
     expect(
       tb.isBalanced,
       isTrue,
-      reason: 'Trial Balance unbalanced: DR=${tb.totalDebits} CR=${tb.totalCredits}',
+      reason: 'Trial Balance unbalanced: DR=${tb.totalDebits} CR=${tb.totalCredits} rows=${tb.rows.map((r) => '${r.code}(D:${r.debit},C:${r.credit})').join(', ')}',
     );
     final bs = await ErpLedgerService.getBalanceSheet();
     expect(bs.assets.isNotEmpty, isTrue);
@@ -917,10 +924,9 @@ void main() {
         await checkNoError(tester, 'Phone bottom tab #$idx');
       }
     } else {
-      // Adaptive Desktop Sidebar / Tablet Rail: verify moved DATA & SYSTEM rows
-      // and confirm old pinned footer labels are gone.
-      expect(find.text('.zip Backup'), findsNothing);
-      expect(find.text('Verify'), findsNothing);
+      // Adaptive Desktop Sidebar / Tablet Rail: verify quick backup & verify footer actions exist.
+      expect(find.text('.zip Backup'), findsOneWidget);
+      expect(find.text('Verify'), findsOneWidget);
 
       for (final entry in const [
         (icon: Icons.inventory_2_outlined, label: 'Inventory', name: 'Inventory'),

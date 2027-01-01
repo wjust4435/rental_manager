@@ -807,10 +807,7 @@ class PdfService {
         : noteAllocs.fold<double>(0.0, (s, na) => s + ((na['amount'] as num?)?.toDouble() ?? 0.0));
 
     // Exclude non-cash CN/DN offset rows so they are never misclassified as cash refunds
-    final cashLogs = logs.where((p) {
-      final m = (p['method'] as String? ?? '').trim().toLowerCase();
-      return m != 'credit note' && m != 'debit note';
-    }).toList();
+    final cashLogs = logs.where((p) => !dbIsNonCashNoteMethod(p['method'] as String?)).toList();
     final firstPosCashId = cashLogs
         .where((p) => ((p['amount'] as num?)?.toDouble() ?? 0.0) > 0)
         .map((p) => p['id'])
@@ -1117,10 +1114,7 @@ class PdfService {
         : (eff.balance - dnApplied).clamp(0.0, double.infinity);
 
     final paymentLogs = await db.financeDao.getVendorPaymentLogsForPo(poId);
-    final cashPoLogs = paymentLogs.where((p) {
-      final m = (p['method'] as String? ?? '').trim().toLowerCase();
-      return m != 'debit note' && m != 'credit note';
-    }).toList();
+    final cashPoLogs = paymentLogs.where((p) => !dbIsNonCashNoteMethod(p['method'] as String?)).toList();
     final firstPosPoCashId = cashPoLogs
         .where((p) => ((p['amount'] as num?)?.toDouble() ?? 0.0) > 0)
         .map((p) => p['id'])
@@ -2308,14 +2302,16 @@ class PdfService {
     final bool isCreditOnly = sumCash.abs() <= 0.0001 && sumCredits > 0.0001;
     final bool isRef = !isCreditOnly && sumCash < -0.0001;
     final bool isDiscOnly = sumCash.abs() <= 0.0001 && sumCredits <= 0.0001 && sumDisc > 0.0001;
+    final bool isMixedNetRefund = isRef && (sumCredits > 0.005 || sumDisc > 0.005);
 
     final String titleLabel = isVendor
         ? (isRef ? 'REFUND RECEIPT' : 'REMITTANCE ADVICE')
         : (isRef ? 'REFUND VOUCHER' : 'PAYMENT RECEIPT');
     final String partyLabel = isVendor ? 'SUPPLIER' : 'RECEIVED FROM';
-    final double grossApplied = isRef
-        ? (sumCash.abs() + sumCredits + sumDisc - sumRo)
-        : (sumCash + sumCredits + sumDisc - sumRo);
+    final double signedGross = sumCash + sumCredits + sumDisc - sumRo;
+    final double grossApplied = isMixedNetRefund
+        ? signedGross.abs()
+        : (isRef ? sumCash.abs() - sumRo : (sumCash + sumCredits + sumDisc - sumRo));
     final double netCash = isCreditOnly || isDiscOnly ? 0.0 : sumCash.abs();
 
     final theme = await _preparePdfTheme(biz, tax, is57mm ? 7.5 : 10.0, is57mm, showTaxReg: false);
@@ -2349,10 +2345,27 @@ class PdfService {
         : (realMethods.isEmpty ? (isDiscOnly ? 'Settlement Discount' : '—') : realMethods.join(' + '));
     final String refStr = refs.join(', ');
 
+    String docKeyForRow(Map<String, dynamic> r) {
+      if (isVendor) {
+        final poId = r['poId'];
+        if (poId != null) return 'po:$poId';
+        final bn = (r['billNumber'] as String? ?? '').trim();
+        final pn = (r['poNumber'] as String? ?? '').trim();
+        return bn.isNotEmpty ? 'b:$bn' : 'p:$pn';
+      }
+      final oId = r['orderId'];
+      if (oId != null) return 'o:$oId';
+      final fId = r['fallbackRentalId'];
+      if (fId != null) return 'f:$fId';
+      final inv = (r['invoiceNumber'] as String? ?? '').trim();
+      final pf = (r['proformaNumber'] as String? ?? '').trim();
+      return inv.isNotEmpty ? 'i:$inv' : 'pf:$pf';
+    }
+
     String rowDocLabel(Map<String, dynamic> r) {
       final m = (r['method'] as String? ?? '').trim();
       final rf = (r['referenceNo'] as String? ?? '').trim();
-      if (m == 'Credit Note' || m == 'Debit Note') {
+      if (dbIsNonCashNoteMethod(m)) {
         return rf.isNotEmpty ? rf : (isVendor ? 'Debit Note' : 'Credit Note');
       }
       if (isVendor) {
@@ -2366,26 +2379,90 @@ class PdfService {
     }
 
     String rowSoLabel(Map<String, dynamic> r) {
-      final m = (r['method'] as String? ?? '').trim();
-      if (m == 'Credit Note' || m == 'Debit Note') return '';
       if (isVendor) return (r['vendorOrderRef'] as String? ?? '').trim();
       return (r['proformaNumber'] as String? ?? '').trim();
     }
 
     String rowPoLabel(Map<String, dynamic> r) {
-      final m = (r['method'] as String? ?? '').trim();
-      if (m == 'Credit Note' || m == 'Debit Note') return '';
       if (isVendor) return (r['poNumber'] as String? ?? '').trim();
       return (r['customerRefNo'] as String? ?? '').trim();
     }
 
+    // Group non-cash CN/DN offsets by target document so invoice/bill rows display
+    // GROSS settled amounts matching the in-app BREAKOUT card (making the Applied
+    // column strictly foot to NET CASH), and so CN/DN rows carry their target PO/SO refs.
+    final creditByDocKey = <String, double>{};
+    final metaByDocKey = <String, ({String so, String po})>{};
+    final cashRows = <Map<String, dynamic>>[];
+    final noteRows = <Map<String, dynamic>>[];
+    for (final r in rows) {
+      final key = docKeyForRow(r);
+      final so = rowSoLabel(r);
+      final po = rowPoLabel(r);
+      if (so.isNotEmpty || po.isNotEmpty) {
+        final prev = metaByDocKey[key];
+        metaByDocKey[key] = (
+          so: (prev?.so.isNotEmpty ?? false) ? prev!.so : so,
+          po: (prev?.po.isNotEmpty ?? false) ? prev!.po : po,
+        );
+      }
+      final m = (r['method'] as String? ?? '').trim();
+      if (dbIsNonCashNoteMethod(m)) {
+        final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
+        creditByDocKey[key] = (creditByDocKey[key] ?? 0.0) + a.abs();
+        noteRows.add(r);
+      } else {
+        cashRows.add(r);
+      }
+    }
+    final coveredDocKeys = cashRows.map(docKeyForRow).toSet();
+    final syntheticDocRows = <Map<String, dynamic>>[];
+    for (final nr in noteRows) {
+      final key = docKeyForRow(nr);
+      if (coveredDocKeys.add(key)) {
+        syntheticDocRows.add({
+          ...nr,
+          'amount': 0.0,
+          'method': '',
+          'referenceNo': '',
+          'discount': 0.0,
+          'roundOff': 0.0,
+          '_isSyntheticDoc': true,
+        });
+      }
+    }
+    final displayRows = <Map<String, dynamic>>[...cashRows, ...syntheticDocRows, ...noteRows];
+    final appliedGrossDocKeys = <String>{};
+
     String rowDocSubLabel(Map<String, dynamic> r) {
       final m = (r['method'] as String? ?? '').trim();
-      if (m == 'Credit Note') return 'Credit Note • Non-Cash';
-      if (m == 'Debit Note') return 'Debit Note • Non-Cash';
+      if (dbIsCreditNoteMethod(m)) return 'Credit Note • Non-Cash Offset';
+      if (dbIsDebitNoteMethod(m)) return 'Debit Note • Non-Cash Offset';
+      if (r['_isSyntheticDoc'] == true) return 'Settled via Non-Cash Offset';
       final a = (r['amount'] as num?)?.toDouble() ?? 0.0;
       if (a < -0.0001) return isVendor ? 'Refund Received' : 'Refund Issued';
       return '';
+    }
+
+    ({String so, String po}) refsForRow(Map<String, dynamic> r) {
+      final key = docKeyForRow(r);
+      final ownSo = rowSoLabel(r);
+      final ownPo = rowPoLabel(r);
+      final fallback = metaByDocKey[key];
+      return (
+        so: ownSo.isNotEmpty ? ownSo : (fallback?.so ?? ''),
+        po: ownPo.isNotEmpty ? ownPo : (fallback?.po ?? ''),
+      );
+    }
+
+    double displayAppliedForRow(Map<String, dynamic> r) {
+      final m = (r['method'] as String? ?? '').trim();
+      final isNote = dbIsNonCashNoteMethod(m);
+      final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+      if (isNote) return -amt.abs();
+      final key = docKeyForRow(r);
+      final addCredit = appliedGrossDocKeys.add(key) ? (creditByDocKey[key] ?? 0.0) : 0.0;
+      return amt + addCredit;
     }
 
     final tableWidgets = <pw.Widget>[];
@@ -2416,21 +2493,24 @@ class PdfService {
                 pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text('Applied', style: ts(d: -0.6, bold: true)))),
               ],
             ),
-            for (final r in rows)
+            for (final r in displayRows)
               (() {
                 final m = (r['method'] as String? ?? '').trim();
-                final isNote = m == 'Credit Note' || m == 'Debit Note';
-                final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+                final isNote = dbIsNonCashNoteMethod(m);
                 final disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
                 final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
                 final dtRaw = (r['paidAt'] as String? ?? r['baseDate'] as String? ?? '').trim();
                 final dt = dtRaw.isNotEmpty ? DatabaseHelper.formatDateString(dtRaw) : '-';
-                final amtTxt = isNote ? '-${formatMoney(amt.abs())}' : formatMoney(amt.abs());
-                final soVal = rowSoLabel(r);
-                final poVal = rowPoLabel(r);
+                final dispAmt = displayAppliedForRow(r);
+                final amtTxt = isNote
+                    ? '-${formatMoney(dispAmt.abs())}'
+                    : (isMixedNetRefund
+                        ? formatMoney(dispAmt)
+                        : formatMoney(dispAmt.abs()));
+                final refs = refsForRow(r);
                 final sub = rowDocSubLabel(r);
-                final col1 = isVendor ? (poVal.isEmpty ? '—' : poVal) : (soVal.isEmpty ? '—' : soVal);
-                final col2 = isVendor ? (soVal.isEmpty ? '—' : soVal) : (poVal.isEmpty ? '—' : poVal);
+                final col1 = isVendor ? (refs.po.isEmpty ? '—' : refs.po) : (refs.so.isEmpty ? '—' : refs.so);
+                final col2 = isVendor ? (refs.so.isEmpty ? '—' : refs.so) : (refs.po.isEmpty ? '—' : refs.po);
                 return pw.TableRow(
                   children: [
                     pw.Padding(
@@ -2456,32 +2536,35 @@ class PdfService {
             pw.TableRow(
               decoration: const pw.BoxDecoration(color: PdfColors.grey100),
               children: [
-                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(isCreditOnly ? 'TOTAL OFFSET' : (sumCredits > 0.005 ? 'NET CASH' : 'TOTAL'), style: ts(d: -0.6, bold: true))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(isCreditOnly ? 'NET CASH (OFFSET)' : (sumCredits > 0.005 ? 'NET CASH' : 'TOTAL'), style: ts(d: -0.6, bold: true))),
                 pw.SizedBox(),
                 pw.SizedBox(),
                 pw.SizedBox(),
                 pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(sumDisc > 0.005 ? '-${formatMoney(sumDisc)}' : '—', style: ts(d: -0.8, bold: true)))),
                 pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(sumRo.abs() > 0.005 ? '${sumRo > 0 ? '+' : '-'}${formatMoney(sumRo.abs())}' : '—', style: ts(d: -0.8, bold: true)))),
-                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(isCreditOnly ? '-${formatMoney(sumCredits)}' : formatMoney(netCash), style: ts(d: -0.5, bold: true)))),
+                pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(formatMoney(isCreditOnly ? 0.0 : (isMixedNetRefund ? -netCash : netCash)), style: ts(d: -0.5, bold: true)))),
               ],
             ),
           ],
         ),
       );
     } else {
-      for (final r in rows) {
+      for (final r in displayRows) {
         final m = (r['method'] as String? ?? '').trim();
-        final isNote = m == 'Credit Note' || m == 'Debit Note';
-        final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+        final isNote = dbIsNonCashNoteMethod(m);
         final disc = (r['discount'] as num?)?.toDouble() ?? 0.0;
         final ro = (r['roundOff'] as num?)?.toDouble() ?? 0.0;
-        final amtTxt = isNote ? '-${formatMoney(amt.abs())}' : formatMoney(amt.abs());
-        final soVal = rowSoLabel(r);
-        final poVal = rowPoLabel(r);
+        final dispAmt = displayAppliedForRow(r);
+        final amtTxt = isNote
+            ? '-${formatMoney(dispAmt.abs())}'
+            : (isMixedNetRefund
+                ? formatMoney(dispAmt)
+                : formatMoney(dispAmt.abs()));
+        final refs = refsForRow(r);
         final sub = rowDocSubLabel(r);
         final refLine = [
-          if (soVal.isNotEmpty) 'SO: $soVal',
-          if (poVal.isNotEmpty) 'PO: $poVal',
+          if (refs.so.isNotEmpty) 'SO: ${refs.so}',
+          if (refs.po.isNotEmpty) 'PO: ${refs.po}',
           if (sub.isNotEmpty) sub,
         ].join(' | ');
         tableWidgets.add(
@@ -2510,13 +2593,23 @@ class PdfService {
             : (isRef ? 'NET CASH REFUNDED' : 'NET CASH RECEIVED'));
 
     final List<pw.Widget> totalsList = [
-      finRow(isRef ? 'Gross Refund Settled' : 'Gross Documents Allocated', formatMoney(grossApplied)),
-      if (sumCredits > 0.005)
-        finRow(isVendor ? 'Less: Debit Notes (Non-Cash)' : 'Less: Credit Notes (Non-Cash)', '-${formatMoney(sumCredits)}'),
-      if (sumDisc > 0.005)
-        finRow('Less: Settlement Discounts', '-${formatMoney(sumDisc)}'),
-      if (sumRo.abs() > 0.005)
-        finRow('Payment Round-Off / Tolerance', '${sumRo > 0 ? '+' : '-'}${formatMoney(sumRo.abs())}'),
+      if (isMixedNetRefund) ...[
+        finRow('Net Document Position (Refund Due)', formatMoney(grossApplied)),
+        if (sumCredits > 0.005)
+          finRow(isVendor ? 'Add: Debit Notes on Bills (Non-Cash)' : 'Add: Credit Notes on Invoices (Non-Cash)', '+${formatMoney(sumCredits)}'),
+        if (sumDisc > 0.005)
+          finRow('Add: Settlement Discounts Allowed', '+${formatMoney(sumDisc)}'),
+        if (sumRo.abs() > 0.005)
+          finRow('Payment Round-Off / Tolerance', '${(-sumRo) > 0 ? '+' : '-'}${formatMoney(sumRo.abs())}'),
+      ] else ...[
+        finRow(isRef ? 'Gross Refund Settled' : 'Gross Documents Allocated', formatMoney(isCreditOnly ? sumCredits : grossApplied)),
+        if (sumCredits > 0.005)
+          finRow(isVendor ? 'Less: Debit Notes (Non-Cash)' : 'Less: Credit Notes (Non-Cash)', '-${formatMoney(sumCredits)}'),
+        if (sumDisc > 0.005)
+          finRow('Less: Settlement Discounts', '-${formatMoney(sumDisc)}'),
+        if (sumRo.abs() > 0.005)
+          finRow('Payment Round-Off / Tolerance', '${sumRo > 0 ? '+' : '-'}${formatMoney(sumRo.abs())}'),
+      ],
       pw.SizedBox(height: 3),
       pw.Container(
         padding: pw.EdgeInsets.symmetric(vertical: is57mm ? 3 : 5, horizontal: is57mm ? 3 : 6),
@@ -2765,6 +2858,17 @@ class PdfService {
         }
       } catch (_) {}
 
+      // Map asset purchasePrice for Rule 55 transit declared value on rental goods
+      final itemPurchaseById = <int, double>{};
+      try {
+        final itemRows = await db.rawQuery('SELECT id, purchasePrice FROM items');
+        for (final it in itemRows) {
+          final id = it['id'] as int?;
+          final pp = (it['purchasePrice'] as num?)?.toDouble() ?? 0.0;
+          if (id != null && pp > 0) itemPurchaseById[id] = pp;
+        }
+      } catch (_) {}
+
       for (final r in rows) {
         if ((r['itemType'] as String? ?? 'goods').toLowerCase() == 'service') continue;
         final q = (r['qty'] as num?)?.toInt() ?? 0;
@@ -2773,7 +2877,12 @@ class PdfService {
         final dmg = (r['damagedQty'] as num?)?.toInt() ?? 0;
         final unitRate = (r['rentalRate'] as num?)?.toDouble() ?? 0.0;
         final costBasis = (r['costBasis'] as num?)?.toDouble() ?? 0.0;
-        final transitVal = grp.isSale ? (q * unitRate) : (costBasis > 0 ? (q * costBasis) : (q * unitRate));
+        final purchasePrice = itemId != null ? (itemPurchaseById[itemId] ?? 0.0) : 0.0;
+        final transitVal = grp.isSale
+            ? (q * unitRate)
+            : (costBasis > 0
+                ? (q * costBasis)
+                : (purchasePrice > 0 ? (q * purchasePrice) : (q * unitRate)));
         final serialList = itemId != null ? (serialByItem[itemId] ?? const <String>[]) : const <String>[];
         final rawUnit = (r['unit'] as String? ?? '').trim();
         final billingUnit = (r['billingUnit'] as String? ?? '').trim();
@@ -2949,7 +3058,7 @@ class PdfService {
                 pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('Qty', style: ts(d: -0.8, bold: true)))),
                 pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text(isVendor ? 'Rec\'d' : 'Ret\'d', style: ts(d: -0.8, bold: true)))),
                 if (hasAnyValue)
-                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(isRentalMovement ? 'Est. Value' : 'Value', style: ts(d: -0.8, bold: true)))),
+                  pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.centerRight, child: pw.Text(isRentalMovement ? 'Declared Val*' : 'Value', style: ts(d: -0.8, bold: true)))),
                 pw.Padding(padding: const pw.EdgeInsets.all(4), child: pw.Align(alignment: pw.Alignment.center, child: pw.Text('Status', style: ts(d: -0.8, bold: true)))),
               ],
             ),
@@ -3034,7 +3143,7 @@ class PdfService {
           isVendor
               ? 'Declaration: Goods received above are subject to physical inspection & verification against Purchase Order terms. Discrepancies/damages are noted under Status.'
               : (isRentalMovement
-                  ? 'Declaration: 1. Goods above are moving strictly for temporary rental/site use and do not involve transfer of ownership. 2. Tax invoice for rental charges will be raised separately as per agreed terms.'
+                  ? 'Declaration: 1. Goods above are moving strictly for temporary rental/site use and do not involve transfer of ownership. 2. *Declared Val is estimated asset value for transit/E-Way Bill under Rule 55 (not rental billing). 3. Tax invoice for rental charges will be raised separately as per agreed terms.'
                   : 'Declaration: Certified that particulars above are true and goods were dispatched in good working condition.'),
           style: ts(d: is57mm ? -1.2 : -1.8, color: PdfColors.grey700),
         ),

@@ -662,6 +662,15 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
           ..where((a) => a.showOnPdf.equals(1))
           ..limit(1))
         .getSingleOrNull();
+    final effUpiId = (upiPdf?.upiId ?? '').trim().isNotEmpty
+        ? upiPdf!.upiId!
+        : (bankPdf?.upiId ?? '');
+    final effUpiName = (upiPdf?.upiName ?? '').trim().isNotEmpty
+        ? upiPdf!.upiName!
+        : (bankPdf?.upiName ?? '');
+    final effPayLink = (upiPdf?.paymentLink ?? '').trim().isNotEmpty
+        ? upiPdf!.paymentLink!
+        : (bankPdf?.paymentLink ?? '');
     await (update(businessInfos)..where((b) => b.id.equals(1))).write(
       BusinessInfosCompanion(
         bankName: Value(bankPdf?.bankName ?? ''),
@@ -669,15 +678,16 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         bankAccountNo: Value(bankPdf?.bankAccountNo ?? ''),
         bankCode: Value(bankPdf?.bankCode ?? ''),
         bankExtra: Value(bankPdf?.bankExtra ?? ''),
-        upiId: Value(upiPdf?.upiId ?? ''),
-        upiName: Value(upiPdf?.upiName ?? ''),
-        paymentLink: Value(upiPdf?.paymentLink ?? ''),
+        upiId: Value(effUpiId),
+        upiName: Value(effUpiName),
+        paymentLink: Value(effPayLink),
       ),
     );
   }
 
   /// Returns strictly the 1 active PDF Bank account fields and 1 active PDF UPI QR
-  /// account fields (falling back to legacy `business_info` only when no account exists).
+  /// account fields (falling back to the PDF Bank account's linked UPI ID when no
+  /// standalone UPI wallet is enabled for PDFs, or legacy `business_info` if no accounts exist).
   Future<Map<String, String>> getPdfPaymentDetails() async {
     final all = await select(cashAccounts).get();
     final active = all.where((a) => (a.isActive ?? 1) == 1).toList();
@@ -688,15 +698,24 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         .where((a) => _normAccountSubtype(a.accountSubtype, a.baseType) == 'upi' && (a.showOnPdf ?? 0) == 1)
         .firstOrNull;
     if (all.isNotEmpty) {
+      final effUpiId = (upiPdf?.upiId ?? '').trim().isNotEmpty
+          ? (upiPdf!.upiId ?? '').trim()
+          : (bankPdf?.upiId ?? '').trim();
+      final effUpiName = (upiPdf?.upiName ?? '').trim().isNotEmpty
+          ? (upiPdf!.upiName ?? '').trim()
+          : (bankPdf?.upiName ?? '').trim();
+      final effPayLink = (upiPdf?.paymentLink ?? '').trim().isNotEmpty
+          ? (upiPdf!.paymentLink ?? '').trim()
+          : (bankPdf?.paymentLink ?? '').trim();
       return {
         'bankName': (bankPdf?.bankName ?? '').trim(),
         'bankAccountName': (bankPdf?.bankAccountName ?? '').trim(),
         'bankAccountNo': (bankPdf?.bankAccountNo ?? '').trim(),
         'bankCode': (bankPdf?.bankCode ?? '').trim(),
         'bankExtra': (bankPdf?.bankExtra ?? '').trim(),
-        'upiId': (upiPdf?.upiId ?? '').trim(),
-        'upiName': (upiPdf?.upiName ?? '').trim(),
-        'paymentLink': (upiPdf?.paymentLink ?? '').trim(),
+        'upiId': effUpiId,
+        'upiName': effUpiName,
+        'paymentLink': effPayLink,
       };
     }
     final biz = await (select(businessInfos)..where((b) => b.id.equals(1))).getSingleOrNull();
@@ -1200,8 +1219,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       final Map<String, ({int? orderId, int? fallbackId, double sumAmt, double sumDisc, double sumRoundOff, double sumRecovery})> affected = {};
       final Set<int> touchedCnOrderIds = {};
       for (final row in logsToDelete) {
-        final methodStr = (row.method ?? '').trim();
-        final isCreditNoteRow = methodStr == 'Credit Note' || methodStr == 'Debit Note';
+        final isCreditNoteRow = dbIsNonCashNoteMethod(row.method);
         if (isCreditNoteRow) {
           // Reverse the matching non-cash note_allocations entry without touching advanceDeposit
           final noteNo = (row.referenceNo ?? '').trim();
@@ -1292,20 +1310,14 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
         if (headId == null) continue;
 
         final remLog = entry.orderId != null
-            ? await (select(paymentLogs)
-                  ..where((p) =>
-                      p.orderId.equals(entry.orderId!) &
-                      (p.method.isNull() | p.method.isNotIn(const ['Credit Note', 'Debit Note'])))
-                  ..orderBy([(p) => OrderingTerm.desc(p.id)])
-                  ..limit(1))
-                .getSingleOrNull()
-            : await (select(paymentLogs)
-                  ..where((p) =>
-                      p.fallbackRentalId.equals(headId!) &
-                      (p.method.isNull() | p.method.isNotIn(const ['Credit Note', 'Debit Note'])))
-                  ..orderBy([(p) => OrderingTerm.desc(p.id)])
-                  ..limit(1))
-                .getSingleOrNull();
+            ? (await (select(paymentLogs)
+                  ..where((p) => p.orderId.equals(entry.orderId!))
+                  ..orderBy([(p) => OrderingTerm.desc(p.id)]))
+                .get()).where((p) => !dbIsNonCashNoteMethod(p.method)).firstOrNull
+            : (await (select(paymentLogs)
+                  ..where((p) => p.fallbackRentalId.equals(headId!))
+                  ..orderBy([(p) => OrderingTerm.desc(p.id)]))
+                .get()).where((p) => !dbIsNonCashNoteMethod(p.method)).firstOrNull;
         final lastMethod = remLog?.method ?? '';
 
         final headRow = await (select(rentals)..where((r) => r.id.equals(headId!)))
@@ -1710,8 +1722,7 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
 
       final Map<int, ({double amt, double disc, double ro})> byPo = {};
       for (final row in logsToDelete) {
-        final methodStr = row.method.trim();
-        final isDebitNoteRow = methodStr == 'Debit Note' || methodStr == 'Credit Note';
+        final isDebitNoteRow = dbIsNonCashNoteMethod(row.method);
         if (isDebitNoteRow) {
           // Reverse the matching non-cash note_allocations entry without touching amountPaid
           final noteNo = (row.referenceNo ?? '').trim();
@@ -2299,19 +2310,21 @@ class FinanceDao extends DatabaseAccessor<AppDatabase> with _$FinanceDaoMixin {
       if (noteNo.isNotEmpty && affectedDocIds.isNotEmpty) {
         if (row.side == 'AP') {
           await attachedDatabase.ensureVendorPaymentLogsTableExists();
-          await (delete(vendorPaymentLogs)
-                ..where((v) =>
-                    v.poId.isIn(affectedDocIds.toList()) &
-                    v.method.equals('Debit Note') &
-                    v.referenceNo.equals(noteNo)))
-              .go();
+          final vCandidates = await (select(vendorPaymentLogs)
+                ..where((v) => v.poId.isIn(affectedDocIds.toList()) & v.referenceNo.equals(noteNo)))
+              .get();
+          final vIds = vCandidates.where((v) => dbIsDebitNoteMethod(v.method)).map((v) => v.id).toList();
+          if (vIds.isNotEmpty) {
+            await (delete(vendorPaymentLogs)..where((v) => v.id.isIn(vIds))).go();
+          }
         } else {
-          await (delete(paymentLogs)
-                ..where((p) =>
-                    p.orderId.isIn(affectedDocIds.toList()) &
-                    p.method.equals('Credit Note') &
-                    p.referenceNo.equals(noteNo)))
-              .go();
+          final pCandidates = await (select(paymentLogs)
+                ..where((p) => p.orderId.isIn(affectedDocIds.toList()) & p.referenceNo.equals(noteNo)))
+              .get();
+          final pIds = pCandidates.where((p) => dbIsCreditNoteMethod(p.method)).map((p) => p.id).toList();
+          if (pIds.isNotEmpty) {
+            await (delete(paymentLogs)..where((p) => p.id.isIn(pIds))).go();
+          }
         }
       }
       final updatedNotes = [

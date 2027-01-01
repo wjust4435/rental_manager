@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rental_manager/database/app_database.dart';
 import 'package:rental_manager/database/database_helper.dart';
 import 'package:rental_manager/database/db_utils.dart';
+import 'package:rental_manager/main.dart' show AppSettingsNotifier;
 import 'package:rental_manager/services/erp_ledger_service.dart';
 import 'package:rental_manager/services/export_service.dart';
 import 'package:rental_manager/services/tax_report_formatter.dart';
@@ -831,6 +832,275 @@ void main() {
         // Round 4 P2: getSupplierPurchaseOrderRows filters partyType='Supplier'
         final supPoRows = await db.partiesDao.getSupplierPurchaseOrderRows(supId, 'Demo Vendor');
         expect(supPoRows, isEmpty);
+      } finally {
+        await DatabaseHelper.closeDatabase();
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      }
+    });
+
+    test('Full end-to-end read/write ERP suite (v3.7 todos: notes helper, logo default, service repair guard, Bank+UPI, ledger sort, Challan & mixed refund PDF)', () async {
+      final tmp = await _initTempDb();
+      try {
+        final db = await DatabaseHelper.getDatabase();
+
+        // #1 Unified CN/DN note checks (case-insensitive & canonical labels)
+        expect(dbIsNonCashNoteMethod('  credit NOTE '), isTrue);
+        expect(dbIsNonCashNoteMethod('Debit Note'), isTrue);
+        expect(dbIsNonCashNoteMethod('UPI'), isFalse);
+        expect(dbIsCreditNoteMethod('CREDIT NOTE'), isTrue);
+        expect(dbIsDebitNoteMethod('debit note'), isTrue);
+        expect(dbNoteMethodLabel(isVendor: false), 'Credit Note');
+        expect(dbNoteMethodLabel(isVendor: true), 'Debit Note');
+
+        // #2 Logo on PDF default = ON (including 57mm thermal)
+        expect(AppSettingsNotifier().showLogoOnThermal, isTrue);
+
+        // Setup business info
+        await db.into(db.businessInfos).insertOnConflictUpdate(BusinessInfosCompanion.insert(
+          id: const Value(1),
+          name: const Value('Apex Demo Rentals'),
+          countryCode: const Value('IN'),
+          taxType: const Value('cgst_sgst'),
+          taxRate: const Value(18.0),
+          taxMode: const Value('exclusive'),
+          taxRegNo: const Value('27AABCU9603R1ZM'),
+          stateCode: const Value('27'),
+          fyStartMonth: const Value(4),
+          openingCashBalance: const Value(0.0),
+          openingBankBalance: const Value(0.0),
+        ));
+
+        // #12/#13/#14 Accounts: Cash + Bank Current Account WITH linked UPI ID
+        final cashId = await db.financeDao.insertCashAccount(
+          name: 'Counter Cash',
+          baseType: 'cash',
+          accountSubtype: 'cash',
+          openingBalance: 2000.0,
+        );
+        final bankId = await db.financeDao.insertCashAccount(
+          name: 'Main Current A/C',
+          baseType: 'bank',
+          accountSubtype: 'bank',
+          openingBalance: 10000.0,
+          bankName: 'Demo National Bank',
+          bankAccountNo: '000012345678',
+          bankCode: 'DEMO0000001',
+          upiId: 'apexdemo@demobank',
+          upiName: 'Apex Demo Rentals',
+          showOnPdf: true,
+        );
+        final pdfPay = await db.financeDao.getPdfPaymentDetails();
+        expect(pdfPay['bankName'], 'Demo National Bank');
+        expect(pdfPay['upiId'], 'apexdemo@demobank');
+
+        // Create Goods (with purchasePrice & serial) + Service (with SAC) + Parties
+        final goodsId = await db.itemsDao.insertItem(
+          'Vibrator Plate',
+          10,
+          'Compaction',
+          '',
+          purchasePrice: 25000.0,
+          defaultRentalRate: 500.0,
+          defaultSalePrice: 28000.0,
+          taxCode: '8474',
+          itemType: 'goods',
+        );
+        final serviceId = await db.itemsDao.insertItem(
+          'Own-Vehicle Delivery',
+          0,
+          'Services',
+          '',
+          defaultRentalRate: 1200.0,
+          rentalTaxCode: '9967',
+          itemType: 'service',
+          unit: 'trip',
+        );
+        await db.itemsDao.addAssetUnit(itemId: goodsId, serialNo: 'VP-001', status: 'available');
+
+        // #3 Service item rejects logMaintenance
+        await expectLater(
+          () => db.itemsDao.logMaintenance(serviceId, 'Own-Vehicle Delivery', 'Oil change', 200.0, '2026-10-01'),
+          throwsArgumentError,
+        );
+        await db.itemsDao.logMaintenance(goodsId, 'Vibrator Plate', 'Belt tune-up', 350.0, '2026-10-01');
+
+        final custId = await db.partiesDao.insertCustomer('Alpha E2E Corp', '9999900001', '', '', 'Site A', partyType: 'Customer', stateCode: '27');
+        final supId = await db.partiesDao.insertCustomer('Bravo E2E Supply', '9999900002', '', '', 'Yard B', partyType: 'Supplier', stateCode: '27');
+
+        // Create 2 Rental Orders (different dates & amounts) + UPI advance settling straight to Bank Current A/C
+        final oOld = await db.ordersDao.createOrder(custId, 'Alpha E2E Corp', '2026-09-01', orderType: 'rental');
+        await db.ordersDao.createOrderRentals(oOld, [
+          {
+            'itemId': goodsId,
+            'customerId': custId,
+            'contractor': 'Alpha E2E Corp',
+            'qty': 1,
+            'rate': 500.0,
+            'advanceDeposit': 400.0,
+            'paymentMethod': 'UPI',
+            'cashAccountId': bankId,
+            'checkoutDate': '2026-09-01',
+            'taxType': 'gst',
+            'taxRate': 18.0,
+            'taxCode': '8474',
+          },
+          {
+            'itemId': serviceId,
+            'customerId': custId,
+            'contractor': 'Alpha E2E Corp',
+            'qty': 1,
+            'rate': 1200.0,
+            'checkoutDate': '2026-09-01',
+            'taxType': 'gst',
+            'taxRate': 18.0,
+            'taxCode': '9967',
+            'itemType': 'service',
+            'unit': 'trip',
+          },
+        ]);
+        final oNew = await db.ordersDao.createOrder(custId, 'Alpha E2E Corp', '2026-10-15', orderType: 'sale');
+        await db.ordersDao.createOrderRentals(
+          oNew,
+          [
+            {
+              'itemId': goodsId,
+              'customerId': custId,
+              'contractor': 'Alpha E2E Corp',
+              'qty': 1,
+              'rate': 28000.0,
+              'checkoutDate': '2026-10-15',
+              'taxType': 'gst',
+              'taxRate': 18.0,
+              'taxCode': '8474',
+            },
+          ],
+          orderType: 'sale',
+        );
+
+        // Return old rental & deliver new sale so both hit Ledger
+        final oldLines = await DatabaseHelper.getRentalsByOrder(oOld);
+        await DatabaseHelper.returnOrderGroup(oldLines, '2026-09-03');
+        final newLines = await DatabaseHelper.getRentalsByOrder(oNew);
+        await DatabaseHelper.returnOrderGroup(newLines, '2026-10-16');
+
+        // #8 Ledger sorting (Date Oldest / Newest / Highest Due / Lowest Due)
+        final oldest = await DatabaseHelper.getPaginatedLedgerGroups(
+          offset: 0, limit: 20, filterMode: 'Amount Due', search: '', sortMode: 'Date (Oldest)',
+        );
+        final newest = await DatabaseHelper.getPaginatedLedgerGroups(
+          offset: 0, limit: 20, filterMode: 'Amount Due', search: '', sortMode: 'Date (Newest)',
+        );
+        final highest = await DatabaseHelper.getPaginatedLedgerGroups(
+          offset: 0, limit: 20, filterMode: 'Amount Due', search: '', sortMode: 'Highest Due',
+        );
+        final lowest = await DatabaseHelper.getPaginatedLedgerGroups(
+          offset: 0, limit: 20, filterMode: 'Amount Due', search: '', sortMode: 'Lowest Due',
+        );
+        expect(oldest.first.orderId, oOld);
+        expect(newest.first.orderId, oNew);
+        expect(highest.first.balance, greaterThanOrEqualTo(lowest.first.balance));
+
+        // Verify UPI advance landed in Bank account balance (10000 + 400 - 0 = 10400)
+        // and maintenance expense (350) exists
+        var balances = await db.financeDao.getCashBankBalances();
+        var acctList = List<Map<String, dynamic>>.from(balances['accounts'] as List);
+        expect((acctList.firstWhere((a) => a['id'] == bankId)['balance'] as num).toDouble(), closeTo(10400.0, 0.01));
+
+        // #14 Expense + Revenue + Transfer (Bank -> Cash via Transfer)
+        await DatabaseHelper.insertExpenseRevenue(
+          '2026-10-18', 'Transfer', 'Main Current A/C → Counter Cash', 1500.0, 'Transfer', '', '',
+          accountType: 'bank', toAccountType: 'cash', cashAccountId: bankId, toCashAccountId: cashId,
+        );
+        balances = await db.financeDao.getCashBankBalances();
+        acctList = List<Map<String, dynamic>>.from(balances['accounts'] as List);
+        expect((acctList.firstWhere((a) => a['id'] == bankId)['balance'] as num).toDouble(), closeTo(8900.0, 0.01));
+        expect((acctList.firstWhere((a) => a['id'] == cashId)['balance'] as num).toDouble(), closeTo(3500.0, 0.01));
+
+        // Create PO (goods + service) & receive -> GRN PDF
+        final poId = await db.purchaseOrdersDao.createPurchaseOrder(
+          {
+            'supplierId': supId,
+            'orderDate': '2026-10-05',
+            'poNumber': 'PO-E2E-1',
+            'subtotal': 25800.0,
+            'taxAmount': 4644.0,
+            'grandTotal': 30444.0,
+            'amountPaid': 0.0,
+            'isReceived': false,
+            'taxType': 'cgst_sgst',
+            'taxMode': 'exclusive',
+          },
+          [
+            {'itemId': goodsId, 'qty': 1, 'unitCost': 25000.0, 'lineTotal': 25000.0, 'taxRate': 18.0, 'taxCode': '8474'},
+            {'itemId': serviceId, 'qty': 1, 'unitCost': 800.0, 'lineTotal': 800.0, 'taxRate': 18.0, 'taxCode': '9967', 'itemType': 'service'},
+          ],
+        );
+        final poItems = await db.purchaseOrdersDao.getPurchaseOrderItemsWithName(poId);
+        await db.purchaseOrdersDao.receivePOItemsPartial(
+          poId,
+          [
+            for (final pi in poItems)
+              {'item': pi, 'acceptedQty': pi['qty'], 'damagedQty': 0, 'deduction': 0.0},
+          ],
+          '2026-10-06',
+          billNumber: 'BILL-E2E-1',
+        );
+
+        // A/R CN + A/P DN + Bulk Settle with non-cash offsets
+        final cnId = await db.financeDao.createCreditDebitNote(
+          side: 'AR', sourceDocType: 'order', sourceDocId: oOld, partyId: custId, partyName: 'Alpha E2E Corp',
+          issueDate: '2026-09-05', affectsTax: true, subtotal: 200.0, taxRate: 18.0, taxAmount: 36.0, lineItems: const [],
+        );
+        final dnId = await db.financeDao.createCreditDebitNote(
+          side: 'AP', sourceDocType: 'purchase_order', sourceDocId: poId, partyId: supId, partyName: 'Bravo E2E Supply',
+          issueDate: '2026-10-07', affectsTax: false, subtotal: 500.0, taxRate: 0.0, taxAmount: 0.0, lineItems: const [],
+        );
+        expect(cnId, greaterThan(0));
+        expect(dnId, greaterThan(0));
+
+        // Bad debt write-off + recovery into Bank account
+        await db.financeDao.writeOffBadDebt(newLines.first['id'] as int, 100.0, [], maxAllowedBalance: 5000.0);
+        await db.financeDao.recoverBadDebt(
+          newLines.first['id'] as int, 60.0, 'UPI',
+          paidAt: '2026-10-20', cashAccountId: bankId, isSettledFn: (_, __, ___) => false,
+        );
+        balances = await db.financeDao.getCashBankBalances();
+        acctList = List<Map<String, dynamic>>.from(balances['accounts'] as List);
+        expect((acctList.firstWhere((a) => a['id'] == bankId)['balance'] as num).toDouble(), closeTo(8960.0, 0.01));
+
+        // #11 Rule 55 Delivery Challan + GRN PDFs & #15 Mixed Net-Refund Voucher PDF
+        final challanPdf = await DatabaseHelper.generatePdfDispatchOrReceiptNote(docId: oOld, isVendor: false, pageSize: 'A4');
+        final grnPdf = await DatabaseHelper.generatePdfDispatchOrReceiptNote(docId: poId, isVendor: true, pageSize: 'A4');
+        final mixedRefundPdf = await DatabaseHelper.generatePdfPaymentVoucher(
+          rows: [
+            {'batchId': 'CPAY-MIX-1', 'customerName': 'Alpha E2E Corp', 'paidAt': '2026-10-21', 'method': 'UPI', 'amount': 30.0, 'discount': 10.0, 'roundOff': 0.0, 'invoiceNumber': 'INV-1'},
+            {'batchId': 'CPAY-MIX-1', 'customerName': 'Alpha E2E Corp', 'paidAt': '2026-10-21', 'method': 'credit note', 'amount': 20.0, 'discount': 0.0, 'roundOff': 0.0, 'referenceNo': 'CN-1'},
+            {'batchId': 'CPAY-MIX-1', 'customerName': 'Alpha E2E Corp', 'paidAt': '2026-10-21', 'method': 'Bank', 'amount': -130.0, 'discount': 0.0, 'roundOff': 0.0, 'invoiceNumber': 'INV-2'},
+          ],
+          isVendor: false,
+          pageSize: 'A4',
+        );
+        for (final pdf in [challanPdf, grnPdf, mixedRefundPdf]) {
+          expect(pdf.length, greaterThan(500));
+          expect(String.fromCharCodes(pdf.sublist(0, 4)), '%PDF');
+        }
+
+        // General Ledger Trial Balance & Balance Sheet reconciliation
+        final tb = await ErpLedgerService.rebuildGeneralLedger();
+        expect(
+          tb.isBalanced,
+          isTrue,
+          reason: 'TB unbalanced: DR=${tb.totalDebits} CR=${tb.totalCredits} rows=${tb.rows.map((r) => '${r.code}(D:${r.debit},C:${r.credit})').join(', ')}',
+        );
+        final bs = await ErpLedgerService.getBalanceSheet();
+        expect(bs.isBalanced, isTrue, reason: 'BS unbalanced: A=${bs.totalAssets} L=${bs.totalLiabilities} E=${bs.totalEquity}');
+
+        // XLSX tax filing export sanity
+        final taxXlsx = await ExportService.generateReport(
+          reportType: ExportReportType.taxFiling, format: ExportFormat.xlsx, period: 'All Time',
+        );
+        expect(taxXlsx.bytes[0], 0x50);
+        expect(taxXlsx.bytes[1], 0x4B);
       } finally {
         await DatabaseHelper.closeDatabase();
         if (await tmp.exists()) await tmp.delete(recursive: true);

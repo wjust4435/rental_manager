@@ -100,9 +100,9 @@ class ErpAdvancedSheets {
             bankAccountNo: subtype == 'bank' ? bankAcctNoC.text.trim() : '',
             bankCode: subtype == 'bank' ? bankCodeC.text.trim() : '',
             bankExtra: subtype == 'bank' ? bankExtraC.text.trim() : '',
-            upiId: subtype == 'upi' ? upiIdC.text.trim() : '',
-            upiName: subtype == 'upi' ? upiNameC.text.trim() : '',
-            paymentLink: subtype == 'upi' ? paymentLinkC.text.trim() : '',
+            upiId: (subtype == 'upi' || subtype == 'bank') ? upiIdC.text.trim() : '',
+            upiName: (subtype == 'upi' || subtype == 'bank') ? upiNameC.text.trim() : '',
+            paymentLink: (subtype == 'upi' || subtype == 'bank') ? paymentLinkC.text.trim() : '',
             showOnPdf: effPdf,
             notes: notesC.text.trim(),
           );
@@ -119,9 +119,9 @@ class ErpAdvancedSheets {
             bankAccountNo: subtype == 'bank' ? bankAcctNoC.text.trim() : '',
             bankCode: subtype == 'bank' ? bankCodeC.text.trim() : '',
             bankExtra: subtype == 'bank' ? bankExtraC.text.trim() : '',
-            upiId: subtype == 'upi' ? upiIdC.text.trim() : '',
-            upiName: subtype == 'upi' ? upiNameC.text.trim() : '',
-            paymentLink: subtype == 'upi' ? paymentLinkC.text.trim() : '',
+            upiId: (subtype == 'upi' || subtype == 'bank') ? upiIdC.text.trim() : '',
+            upiName: (subtype == 'upi' || subtype == 'bank') ? upiNameC.text.trim() : '',
+            paymentLink: (subtype == 'upi' || subtype == 'bank') ? paymentLinkC.text.trim() : '',
             showOnPdf: effPdf,
             notes: notesC.text.trim(),
           );
@@ -151,7 +151,7 @@ class ErpAdvancedSheets {
                   options: const [
                     (value: 'cash', label: 'Cash', icon: Icons.payments_outlined, activeColor: Colors.green, tooltip: null),
                     (value: 'bank', label: 'Bank', icon: Icons.account_balance_outlined, activeColor: Colors.blueAccent, tooltip: null),
-                    (value: 'upi', label: 'UPI / Wallet', icon: Icons.qr_code_2, activeColor: Colors.deepPurpleAccent, tooltip: null),
+                    (value: 'upi', label: 'Wallet / UPI', icon: Icons.qr_code_2, activeColor: Colors.deepPurpleAccent, tooltip: null),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -247,6 +247,24 @@ class ErpAdvancedSheets {
                         child: AppUI.buildTextField(controller: bankExtraC, label: rMeta['bankExtraLabel'] as String, icon: Icons.info_outline),
                       ),
                     ],
+                  ),
+                  if (supportsUpi) ...[
+                    AppUI.buildTextField(
+                      controller: upiIdC,
+                      label: 'Linked UPI ID (Optional — settles to this bank)',
+                      icon: Icons.qr_code_2,
+                    ),
+                    AppUI.buildTextField(
+                      controller: upiNameC,
+                      label: 'UPI Display Name (Optional)',
+                      icon: Icons.person_outline,
+                    ),
+                  ],
+                  AppUI.buildTextField(
+                    controller: paymentLinkC,
+                    label: 'Payment Link / QR URL (Optional)',
+                    icon: Icons.link_outlined,
+                    type: TextInputType.url,
                   ),
                 ],
                 if (subtype == 'upi') ...[

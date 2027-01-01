@@ -547,8 +547,7 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
               .toSet()
           : const <String>{};
       final logs = allLogs.where((l) {
-        final m = (l.method ?? '').trim();
-        if (m == 'Credit Note' || m == 'Debit Note') return false;
+        if (dbIsNonCashNoteMethod(l.method)) return false;
         final ref = (l.referenceNo ?? '').trim();
         if (l.amount < -0.009 && ref.isNotEmpty && issuedCnNos.contains(ref)) return false;
         return true;
@@ -1062,9 +1061,17 @@ class OrdersDao extends DatabaseAccessor<AppDatabase> with _$OrdersDaoMixin {
           );
         }
         await (attachedDatabase.delete(attachedDatabase.noteAllocations)..where((a) => a.targetDocType.equals('order') & a.targetDocId.equals(oid))).go();
-        await (attachedDatabase.delete(attachedDatabase.paymentLogs)
-              ..where((p) => p.orderId.equals(oid) & p.method.equals('Credit Note')))
-            .go();
+        final cnRows = (await (attachedDatabase.select(attachedDatabase.paymentLogs)
+              ..where((p) => p.orderId.equals(oid)))
+            .get())
+            .where((p) => dbIsCreditNoteMethod(p.method))
+            .map((p) => p.id)
+            .toList();
+        if (cnRows.isNotEmpty) {
+          await (attachedDatabase.delete(attachedDatabase.paymentLogs)
+                ..where((p) => p.id.isIn(cnRows)))
+              .go();
+        }
         final payLogs = await (attachedDatabase.select(attachedDatabase.paymentLogs)
               ..where((p) => p.orderId.equals(oid)))
             .get();

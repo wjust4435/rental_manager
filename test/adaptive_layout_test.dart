@@ -121,7 +121,7 @@ void main() {
   });
 
   group('AdaptiveMasterDetail', () {
-    testWidgets('renders 8-col table + 4-col inspector across light/dark and switches selection', (tester) async {
+    testWidgets('renders full-width table and opens centered popup inspector on tap across light/dark', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -156,12 +156,73 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Inspector: ORD-2026-20'), findsOneWidget);
+        // No docked right-side inspector card on wide screens
+        expect(find.text('Inspector: ORD-2026-20'), findsNothing);
+        // Tap row -> opens centered popup dialog matching Tablet Portrait
         await tester.tap(find.text('ORD-2026-23'));
         await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
         expect(find.text('Inspector: ORD-2026-23'), findsOneWidget);
+        // Close popup -> back to full-width table
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.text('Inspector: ORD-2026-23'), findsNothing);
         expect(tester.takeException(), isNull);
       }
+    });
+
+    testWidgets('open popup dialog updates live when parent list refreshes the tracked item', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late StateSetter outerSetState;
+      var items = [
+        {'id': 1, 'label': 'Before Edit'},
+        {'id': 2, 'label': 'Other Row'},
+      ];
+      int selected = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (_, setSt) {
+                outerSetState = setSt;
+                return AdaptiveMasterDetail<Map<String, dynamic>>(
+                  items: items,
+                  selectedIndex: selected,
+                  onSelect: (i) => setSt(() => selected = i),
+                  rowKeyEquals: (a, b) => a['id'] == b['id'],
+                  columns: const [AdaptiveTableColumn('Name', flex: 2)],
+                  rowCellsBuilder: (_, it, __) => [Text(it['label'] as String)],
+                  inspectorBuilder: (_, it) => Text('Popup: ${it['label']}'),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Before Edit'));
+      await tester.pumpAndSettle();
+      expect(find.text('Popup: Before Edit'), findsOneWidget);
+
+      outerSetState(() {
+        items = [
+          {'id': 1, 'label': 'After Edit'},
+          {'id': 2, 'label': 'Other Row'},
+        ];
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Popup: After Edit'), findsOneWidget);
+      expect(find.text('Popup: Before Edit'), findsNothing);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -430,7 +491,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Tablet Landscape 900 dp keeps AdaptiveMasterDetail split inspector visible inside 835 dp body', (tester) async {
+    testWidgets('Tablet Landscape 900 dp uses full-width table and popup inspector inside 835 dp body', (tester) async {
       tester.view.physicalSize = const Size(900, 700);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -465,7 +526,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('SPLIT_INSPECTOR_ORD-1'), findsNothing);
+      await tester.tap(find.text('ORD-1'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
       expect(find.text('SPLIT_INSPECTOR_ORD-1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('SPLIT_INSPECTOR_ORD-1'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

@@ -38,6 +38,18 @@ bool dbIsNonCashNoteMethod(String? method) {
   return m == 'credit note' || m == 'debit note';
 }
 
+/// Case-insensitive check for Credit Note settlement method.
+bool dbIsCreditNoteMethod(String? method) =>
+    (method ?? '').trim().toLowerCase() == 'credit note';
+
+/// Case-insensitive check for Debit Note settlement method.
+bool dbIsDebitNoteMethod(String? method) =>
+    (method ?? '').trim().toLowerCase() == 'debit note';
+
+/// Canonical note method string stored in payment_logs / vendor_payment_logs.
+String dbNoteMethodLabel({required bool isVendor}) =>
+    isVendor ? 'Debit Note' : 'Credit Note';
+
 /// Decimal-safe half-away-from-zero rounding to 2 decimal places (currency minor units).
 /// Guards against IEEE-754 drift (e.g. `1.005 * 100 == 100.49999999999999`) and suppresses `-0.00`.
 double dbRoundMoney(num value) {

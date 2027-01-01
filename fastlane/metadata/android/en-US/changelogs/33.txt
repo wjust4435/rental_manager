@@ -1,0 +1,6 @@
+Rental ERP v3.7.0 (DB v63):
+- Unified Account & Method selector with Bank-linked UPI support
+- Full-width tables on Tablet/Windows with live-refreshing popup dialogs
+- A/R & A/P ledger sorting, mirrored layouts & scoped top-bar Export
+- Payment voucher PDF CN/DN grouping, Rule 55 Declared Val & GL fixes
+- Service item guards, taskbar safe-area fixes & 3-account demo data

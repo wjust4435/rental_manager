@@ -58,6 +58,7 @@ class ExportSheet extends StatefulWidget {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 640),
       builder: (_) => ExportSheet(
         initialReport: initialReport,
         allowedReports: allowedReports,
@@ -209,7 +210,7 @@ class _ExportSheetState extends State<ExportSheet> {
   Widget build(BuildContext context) {
     final s = AppProvider.of(context);
     final cs = Theme.of(context).colorScheme;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final headerTitle = widget.sheetTitle ??
         (_isSingleReport
             ? (widget.partyName?.isNotEmpty == true
@@ -221,8 +222,10 @@ class _ExportSheetState extends State<ExportSheet> {
         ? _availableReports.where((r) => r.category == _selectedCategory).toList()
         : _availableReports;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 16 + bottomInset),
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 16 + bottomInset),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -247,35 +250,31 @@ class _ExportSheetState extends State<ExportSheet> {
             // Category pills (only in full Drawer Export Center)
             if (_showCategoryTabs) ...[
               SizedBox(height: s.gapSm),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final cat in _categoryOrder)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text(cat),
-                          selected: _selectedCategory == cat,
-                          onSelected: _busy
-                              ? null
-                              : (_) {
-                                  final matches = _availableReports.where((r) => r.category == cat).toList();
-                                  if (matches.isEmpty) return;
-                                  setState(() {
-                                    _selectedCategory = cat;
-                                    if (!matches.contains(_reportType)) {
-                                      _reportType = matches.first;
-                                      if (!_periodManuallyChanged) {
-                                        _period = _reportType.defaultPeriod;
-                                      }
-                                    }
-                                  });
-                                },
-                        ),
-                      ),
-                  ],
-                ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final cat in _categoryOrder)
+                    ChoiceChip(
+                      label: Text(cat),
+                      selected: _selectedCategory == cat,
+                      onSelected: _busy
+                          ? null
+                          : (_) {
+                              final matches = _availableReports.where((r) => r.category == cat).toList();
+                              if (matches.isEmpty) return;
+                              setState(() {
+                                _selectedCategory = cat;
+                                if (!matches.contains(_reportType)) {
+                                  _reportType = matches.first;
+                                  if (!_periodManuallyChanged) {
+                                    _period = _reportType.defaultPeriod;
+                                  }
+                                }
+                              });
+                            },
+                    ),
+                ],
               ),
             ],
 
@@ -325,32 +324,28 @@ class _ExportSheetState extends State<ExportSheet> {
               ],
             ),
             const SizedBox(height: 6),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final p in _periods)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Text(_periodChipLabel(p)),
-                        selected: _period == p,
-                        onSelected: _busy
-                            ? null
-                            : (_) {
-                                if (p == 'Custom Range') {
-                                  _pickCustomRange();
-                                } else {
-                                  setState(() {
-                                    _period = p;
-                                    _periodManuallyChanged = true;
-                                  });
-                                }
-                              },
-                      ),
-                    ),
-                ],
-              ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final p in _periods)
+                  ChoiceChip(
+                    label: Text(_periodChipLabel(p)),
+                    selected: _period == p,
+                    onSelected: _busy
+                        ? null
+                        : (_) {
+                            if (p == 'Custom Range') {
+                              _pickCustomRange();
+                            } else {
+                              setState(() {
+                                _period = p;
+                                _periodManuallyChanged = true;
+                              });
+                            }
+                          },
+                  ),
+              ],
             ),
 
             if (_period == 'Custom Range' && _customStart != null && _customEnd != null) ...[
@@ -430,6 +425,7 @@ class _ExportSheetState extends State<ExportSheet> {
           ],
         ),
       ),
+    ),
     );
   }
 }

@@ -408,26 +408,41 @@ class ErpLedgerService {
         .toSet();
     final issuedNotes = asOfDate == null
         ? await db.rawQuery(
-            "SELECT side, sourceDocId, COALESCE(affectsTax, 1) AS affectsTax, COALESCE(subtotal, 0) AS subtotal, COALESCE(grandTotal, 0) AS grandTotal FROM credit_debit_notes WHERE status = 'issued'",
+            "SELECT n.side, n.sourceDocId, COALESCE(n.affectsTax, 1) AS affectsTax, COALESCE(n.subtotal, 0) AS subtotal, COALESCE(n.grandTotal, 0) AS grandTotal, "
+            "COALESCE((SELECT SUM(a.amount) FROM note_allocations a WHERE a.noteId = n.id), 0) AS allocatedAmount, "
+            "COALESCE(n.refundedAmount, 0) AS refundedAmount "
+            "FROM credit_debit_notes n WHERE n.status = 'issued'",
           )
         : await db.rawQuery(
-            "SELECT side, sourceDocId, COALESCE(affectsTax, 1) AS affectsTax, COALESCE(subtotal, 0) AS subtotal, COALESCE(grandTotal, 0) AS grandTotal FROM credit_debit_notes WHERE status = 'issued' AND substr(COALESCE(issueDate, ''), 1, 10) <= ?",
-            [cutoffDay],
+            "SELECT n.side, n.sourceDocId, COALESCE(n.affectsTax, 1) AS affectsTax, COALESCE(n.subtotal, 0) AS subtotal, COALESCE(n.grandTotal, 0) AS grandTotal, "
+            "COALESCE((SELECT SUM(a.amount) FROM note_allocations a WHERE a.noteId = n.id AND substr(COALESCE(a.allocatedAt, ''), 1, 10) <= ?), 0) AS allocatedAmount, "
+            "COALESCE(n.refundedAmount, 0) AS refundedAmount "
+            "FROM credit_debit_notes n WHERE n.status = 'issued' AND substr(COALESCE(n.issueDate, ''), 1, 10) <= ?",
+            [cutoffDay, cutoffDay],
           );
+    double unappliedApDebitNotes = 0.0;
     for (final n in issuedNotes) {
       final affectsTax = (n['affectsTax'] as num? ?? 1).toInt() == 1;
       final amt = affectsTax
           ? ((n['subtotal'] as num?)?.toDouble() ?? 0.0)
           : ((n['grandTotal'] as num?)?.toDouble() ?? 0.0);
+      final openNoteBal = _r2(
+        ((n['grandTotal'] as num?)?.toDouble() ?? 0.0) -
+            ((n['allocatedAmount'] as num?)?.toDouble() ?? 0.0) -
+            ((n['refundedAmount'] as num?)?.toDouble() ?? 0.0),
+      );
       if (n['side'] == 'AP') {
         final srcPoId = n['sourceDocId'] as int?;
         if (srcPoId == null || hireInPoIds.contains(srcPoId)) {
           totalRevenue += amt;
         }
+        if (openNoteBal > 0.005) unappliedApDebitNotes += openNoteBal;
       } else {
         totalRevenue -= amt;
+        if (openNoteBal > 0.005) custAdvances += openNoteBal;
       }
     }
+    custAdvances = _r2(custAdvances);
     totalRevenue = _r2(totalRevenue);
 
     // Authoritative A/P payable (received bills only, net of allocated Debit Notes)
@@ -443,7 +458,7 @@ class ErpLedgerService {
       final bal = _r2(DatabaseHelper.poBalance(po) + laterCash - allocCredit);
       if (bal > 0.005) apPayable += bal;
     }
-    apPayable = _r2(apPayable);
+    apPayable = _r2(apPayable - unappliedApDebitNotes);
 
     // Inventory net book value (cost * serviceable qty)
     final itemRows = (await db.reportsDao.getAllItemsRows())
@@ -494,8 +509,9 @@ class ErpLedgerService {
       final eff = DatabaseHelper.effectivePOFinancials(po);
       final penalty = isRec ? 0.0 : ((po['penaltyFee'] as num?)?.toDouble() ?? 0.0);
       final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+      final poSetDisc = (po['settlementDiscount'] as num?)?.toDouble() ?? 0.0;
       final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
-      vendorRentalExp += ((eff.subtotal + penalty - poDisc) + poRo).clamp(0.0, double.infinity);
+      vendorRentalExp += ((eff.subtotal + penalty - poDisc - poSetDisc) + poRo).clamp(0.0, double.infinity);
     }
     otherIncome = _r2(otherIncome);
     opex = _r2(opex);
@@ -521,8 +537,9 @@ class ErpLedgerService {
       if (!onOrBeforeCutoff(dtStr)) continue;
       final eff = DatabaseHelper.effectivePOFinancials(po);
       final poDisc = (po['discount'] as num?)?.toDouble() ?? 0.0;
+      final poSetDisc = (po['settlementDiscount'] as num?)?.toDouble() ?? 0.0;
       final poRo = (po['roundOff'] as num?)?.toDouble() ?? 0.0;
-      netCapPoBase += ((eff.subtotal - poDisc) + poRo);
+      netCapPoBase += ((eff.subtotal - poDisc - poSetDisc) + poRo);
     }
     // Subtract issued A/P Debit Notes tied to capitalized 'purchase' POs
     for (final n in issuedNotes) {
@@ -555,7 +572,7 @@ class ErpLedgerService {
         (code: '1200', debit: arReceivable, credit: 0, memo: 'Open Customer Receivables'),
         (code: '1400', debit: inventoryValue, credit: 0, memo: 'Serviceable Inventory Cost'),
         (code: '1500', debit: inputTax >= 0 ? inputTax : 0, credit: inputTax < 0 ? -inputTax : 0, memo: 'Input Tax Credit'),
-        (code: '2000', debit: 0, credit: apPayable, memo: 'Open Supplier Payables'),
+        (code: '2000', debit: apPayable < 0 ? -apPayable : 0, credit: apPayable >= 0 ? apPayable : 0, memo: 'Open Supplier Payables'),
         (code: '2100', debit: 0, credit: custAdvances, memo: 'Customer Credit / Advances'),
         (code: '2200', debit: outputTax < 0 ? -outputTax : 0, credit: outputTax >= 0 ? outputTax : 0, memo: 'Output Tax Liability'),
         (code: '3000', debit: openingEquity < 0 ? -openingEquity : 0, credit: openingEquity >= 0 ? openingEquity : 0, memo: 'Opening & Owner\'s Equity'),

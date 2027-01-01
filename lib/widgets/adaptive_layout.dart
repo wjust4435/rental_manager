@@ -359,9 +359,10 @@ class AdaptiveDataTable<T> extends StatelessWidget {
   }
 }
 
-/// Reusable **8-col compact table (left) + 4-col phone-authentic inspector
-/// card (right)** pattern shared across **Orders**, **Invoices**, **POs & Bills**,
-/// and **Credit & Debit Notes** on Tablet Landscape & Windows (`>= 900 dp`).
+/// Reusable **full-width compact table + tap-to-inspect centered card popup**
+/// pattern shared across **Inventory**, **Orders**, **History**, **Parties**,
+/// **POs & Bills**, **Credit & Debit Notes**, and **Document Center** on
+/// Tablet Portrait, Tablet Landscape, and Windows Desktop (`>= 680 dp`).
 class AdaptiveMasterDetail<T> extends StatefulWidget {
   final List<T> items;
   final int selectedIndex;
@@ -374,6 +375,7 @@ class AdaptiveMasterDetail<T> extends StatefulWidget {
   final Widget? bottomFooter;
   final ScrollController? scrollController;
   final bool Function(T a, T b)? rowKeyEquals;
+  final bool shrinkWrap;
 
   const AdaptiveMasterDetail({
     super.key,
@@ -388,6 +390,7 @@ class AdaptiveMasterDetail<T> extends StatefulWidget {
     this.bottomFooter,
     this.scrollController,
     this.rowKeyEquals,
+    this.shrinkWrap = false,
   });
 
   @override
@@ -397,6 +400,14 @@ class AdaptiveMasterDetail<T> extends StatefulWidget {
 class _AdaptiveMasterDetailState<T> extends State<AdaptiveMasterDetail<T>> {
   T? _trackedItem;
   bool _hasTracked = false;
+  final ValueNotifier<int> _dialogRev = ValueNotifier<int>(0);
+  bool _dialogOpen = false;
+
+  @override
+  void dispose() {
+    _dialogRev.dispose();
+    super.dispose();
+  }
 
   bool _sameItem(T a, T b) {
     final fn = widget.rowKeyEquals;
@@ -419,6 +430,11 @@ class _AdaptiveMasterDetailState<T> extends State<AdaptiveMasterDetail<T>> {
       final safe = widget.selectedIndex.clamp(0, widget.items.length - 1);
       _trackedItem = widget.items[safe];
       _hasTracked = true;
+    }
+    if (_dialogOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _dialogOpen) _dialogRev.value++;
+      });
     }
   }
 
@@ -463,6 +479,75 @@ class _AdaptiveMasterDetailState<T> extends State<AdaptiveMasterDetail<T>> {
     return clamped;
   }
 
+  void _openInspectorDialog(BuildContext rowCtx, T initialItem) {
+    T latestItem = initialItem;
+    _dialogOpen = true;
+    final cs = Theme.of(rowCtx).colorScheme;
+    showDialog<void>(
+      context: rowCtx,
+      builder: (dialogRouteCtx) => Dialog(
+        insetPadding: const EdgeInsets.all(20),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: cs.outlineVariant),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
+                  border: Border(bottom: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.7))),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      'Details',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 19),
+                      tooltip: 'Close',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                      onPressed: () => Navigator.pop(dialogRouteCtx),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(14),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _dialogRev,
+                    builder: (dCtx, _, __) {
+                      if (mounted && widget.items.isNotEmpty) {
+                        final idx = widget.items.indexWhere((it) => _sameItem(it, latestItem));
+                        if (idx >= 0) latestItem = widget.items[idx];
+                      }
+                      return widget.inspectorBuilder(dCtx, latestItem);
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ).whenComplete(() => _dialogOpen = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -473,24 +558,84 @@ class _AdaptiveMasterDetailState<T> extends State<AdaptiveMasterDetail<T>> {
     final bottomFooter = widget.bottomFooter;
     final scrollController = widget.scrollController;
     final rowCellsBuilder = widget.rowCellsBuilder;
-    final inspectorBuilder = widget.inspectorBuilder;
     final safeIdx = _resolveSafeIndex();
 
-    final tablePane = Column(
+    final listContent = ListView.separated(
+      controller: widget.shrinkWrap ? null : scrollController,
+      shrinkWrap: widget.shrinkWrap,
+      physics: widget.shrinkWrap ? const NeverScrollableScrollPhysics() : null,
+      itemCount: items.length,
+      separatorBuilder: (_, __) => Divider(
+        height: 1,
+        thickness: 1,
+        color: cs.outlineVariant.withValues(alpha: 0.65),
+      ),
+      itemBuilder: (rowCtx, idx) {
+        final item = items[idx];
+        final isSel = idx == safeIdx;
+        final cells = rowCellsBuilder(rowCtx, item, isSel);
+        return Material(
+          color: isSel ? cs.primary.withValues(alpha: 0.08) : Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              _trackedItem = item;
+              _hasTracked = true;
+              widget.onSelect(idx);
+              _openInspectorDialog(rowCtx, item);
+            },
+            hoverColor: cs.onSurface.withValues(alpha: 0.04),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 50),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  for (int i = 0; i < columns.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 12),
+                    Expanded(
+                      flex: columns[i].flex,
+                      child: Align(
+                        alignment: columns[i].alignment,
+                        child: i < cells.length ? cells[i] : const SizedBox.shrink(),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    final emptyContent = emptyState ??
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'No records found.',
+              style: TextStyle(color: cs.onSurfaceVariant),
+            ),
+          ),
+        );
+
+    // Full-width compact table on Tablet Portrait, Tablet Landscape, Phone Landscape,
+    // and Windows Desktop with tap-to-inspect centered card popup (no docked right pane).
+    return Column(
+      mainAxisSize: widget.shrinkWrap ? MainAxisSize.min : MainAxisSize.max,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (topBar != null) topBar,
         if (items.isEmpty)
-          Expanded(child: emptyState ?? const Center(child: Text('No records found.')))
+          widget.shrinkWrap ? emptyContent : Expanded(child: emptyContent)
         else ...[
-          // Crisp sticky table header
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             decoration: BoxDecoration(
-              color: cs.surfaceContainerHighest.withValues(alpha: 0.65),
+              color: cs.surfaceContainerHighest.withValues(alpha: 0.72),
               border: Border(
-                top: BorderSide(color: cs.outlineVariant, width: 1),
-                bottom: BorderSide(color: cs.outlineVariant, width: 1),
+                top: BorderSide(color: cs.outlineVariant),
+                bottom: BorderSide(color: cs.outlineVariant),
               ),
             ),
             child: Row(
@@ -518,235 +663,17 @@ class _AdaptiveMasterDetailState<T> extends State<AdaptiveMasterDetail<T>> {
               ],
             ),
           ),
-          Expanded(
-            child: Scrollbar(
-              controller: scrollController,
-              child: ListView.separated(
-                controller: scrollController,
-                itemCount: items.length,
-                separatorBuilder: (_, __) => Divider(height: 1, thickness: 1, color: cs.outlineVariant.withValues(alpha: 0.65)),
-                itemBuilder: (ctx, idx) {
-                  final item = items[idx];
-                  final isSel = idx == safeIdx;
-                  final cells = rowCellsBuilder(ctx, item, isSel);
-                  return Material(
-                    color: isSel
-                        ? cs.primary.withValues(alpha: 0.12)
-                        : Colors.transparent,
-                    child: InkWell(
-                      onTap: () {
-                        _trackedItem = item;
-                        _hasTracked = true;
-                        widget.onSelect(idx);
-                      },
-                      hoverColor: cs.onSurface.withValues(alpha: 0.04),
-                      child: Container(
-                        constraints: const BoxConstraints(minHeight: 50),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                        decoration: BoxDecoration(
-                          border: Border(
-                            left: BorderSide(
-                              width: 3,
-                              color: isSel ? cs.primary : Colors.transparent,
-                            ),
-                          ),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            for (int i = 0; i < columns.length; i++) ...[
-                              if (i > 0) const SizedBox(width: 12),
-                              Expanded(
-                                flex: columns[i].flex,
-                                child: Align(
-                                  alignment: columns[i].alignment,
-                                  child: i < cells.length ? cells[i] : const SizedBox.shrink(),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
+          widget.shrinkWrap
+              ? listContent
+              : Expanded(
+                  child: Scrollbar(
+                    controller: scrollController,
+                    child: listContent,
+                  ),
+                ),
           if (bottomFooter != null) bottomFooter,
         ],
       ],
-    );
-
-    final inspectorPane = Container(
-      color: cs.surface.withValues(alpha: 0.55),
-      child: safeIdx >= 0
-          ? Scrollbar(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(14),
-                child: inspectorBuilder(context, items[safeIdx]),
-              ),
-            )
-          : Center(
-              child: Text(
-                'Select a row to inspect details',
-                style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
-              ),
-            ),
-    );
-
-    return LayoutBuilder(
-      builder: (ctx, constraints) {
-        final adaptive = AdaptiveLayout.of(ctx);
-        // Use centered pop-up on Tablet Portrait and short Phone Landscape;
-        // reserve side-by-side right inspector for Tablet Landscape & Windows.
-        final split = adaptive.isWide && !adaptive.isPhoneLandscape && constraints.maxWidth >= 780;
-        if (split) {
-          return AdaptiveTwoPane(
-            breakpoint: 780,
-            leftFlex: 8,
-            rightFlex: 4,
-            left: tablePane,
-            right: inspectorPane,
-            showDivider: true,
-          );
-        }
-
-        // Tablet Portrait (680–899 dp): crisp full-width compact table with
-        // tap-to-inspect centered card dialog (no stretched 720px phone cards!).
-        Widget buildPortraitTable() => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (topBar != null) topBar,
-            if (items.isEmpty)
-              Expanded(
-                child: emptyState ??
-                    Center(
-                      child: Text(
-                        'No records found.',
-                        style: TextStyle(color: cs.onSurfaceVariant),
-                      ),
-                    ),
-              )
-            else ...[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerHighest.withValues(alpha: 0.72),
-                  border: Border(
-                    top: BorderSide(color: cs.outlineVariant),
-                    bottom: BorderSide(color: cs.outlineVariant),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    for (int i = 0; i < columns.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 12),
-                      Expanded(
-                        flex: columns[i].flex,
-                        child: Align(
-                          alignment: columns[i].alignment,
-                          child: Text(
-                            columns[i].label.toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.5,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Scrollbar(
-                  controller: scrollController,
-                  child: ListView.separated(
-                    controller: scrollController,
-                    itemCount: items.length,
-                    separatorBuilder: (_, __) => Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: cs.outlineVariant.withValues(alpha: 0.65),
-                    ),
-                    itemBuilder: (rowCtx, idx) {
-                      final item = items[idx];
-                      final isSel = idx == safeIdx;
-                      final cells = rowCellsBuilder(rowCtx, item, isSel);
-                      return Material(
-                        color: isSel ? cs.primary.withValues(alpha: 0.08) : Colors.transparent,
-                        child: InkWell(
-                          onTap: () {
-                            _trackedItem = item;
-                            _hasTracked = true;
-                            widget.onSelect(idx);
-                            showDialog<void>(
-                              context: rowCtx,
-                              builder: (dCtx) => Dialog(
-                                insetPadding: const EdgeInsets.all(20),
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 520),
-                                  child: SingleChildScrollView(
-                                    padding: const EdgeInsets.all(12),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                                      children: [
-                                        Align(
-                                          alignment: Alignment.centerRight,
-                                          child: IconButton(
-                                            icon: const Icon(Icons.close, size: 19),
-                                            tooltip: 'Close',
-                                            visualDensity: VisualDensity.compact,
-                                            onPressed: () => Navigator.pop(dCtx),
-                                          ),
-                                        ),
-                                        inspectorBuilder(dCtx, item),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                          hoverColor: cs.onSurface.withValues(alpha: 0.04),
-                          child: Container(
-                            constraints: const BoxConstraints(minHeight: 50),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                for (int i = 0; i < columns.length; i++) ...[
-                                  if (i > 0) const SizedBox(width: 12),
-                                  Expanded(
-                                    flex: columns[i].flex,
-                                    child: Align(
-                                      alignment: columns[i].alignment,
-                                      child: i < cells.length ? cells[i] : const SizedBox.shrink(),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              if (bottomFooter != null) bottomFooter,
-            ],
-          ],
-        );
-
-        return buildPortraitTable();
-      },
     );
   }
 }

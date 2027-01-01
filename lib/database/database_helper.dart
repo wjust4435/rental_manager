@@ -1545,15 +1545,34 @@ class DatabaseHelper {
     required int limit,
     required String filterMode,
     required String search,
+    String sortMode = 'Date (Newest)',
     int? orderId,
     int? fallbackRentalId,
   }) async {
-    final groups = await getFilteredLedgerGroups(
-      filterMode: filterMode,
-      search: search,
-      orderId: orderId,
-      fallbackRentalId: fallbackRentalId,
+    final groups = List<RentalGroup>.from(
+      await getFilteredLedgerGroups(
+        filterMode: filterMode,
+        search: search,
+        orderId: orderId,
+        fallbackRentalId: fallbackRentalId,
+      ),
     );
+    switch (sortMode) {
+      case 'Date (Oldest)':
+        groups.sort((a, b) => a.checkoutDate.compareTo(b.checkoutDate));
+        break;
+      case 'Highest Due':
+      case 'Highest Balance':
+        groups.sort((a, b) => b.balance.abs().compareTo(a.balance.abs()));
+        break;
+      case 'Lowest Due':
+        groups.sort((a, b) => a.balance.abs().compareTo(b.balance.abs()));
+        break;
+      case 'Date (Newest)':
+      default:
+        groups.sort((a, b) => b.checkoutDate.compareTo(a.checkoutDate));
+        break;
+    }
     if (offset >= groups.length || limit <= 0) return [];
     final end = (offset + limit) > groups.length ? groups.length : (offset + limit);
     return groups.sublist(offset, end);

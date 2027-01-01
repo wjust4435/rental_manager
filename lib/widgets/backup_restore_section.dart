@@ -666,10 +666,17 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
       builder: (sheetCtx) {
         final s = AppProvider.of(sheetCtx);
         final cs = Theme.of(sheetCtx).colorScheme;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(s.pagePadding.left, 0, s.pagePadding.right, 16),
-          child: ListView(
-            shrinkWrap: true,
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              s.pagePadding.left,
+              0,
+              s.pagePadding.right,
+              16 + MediaQuery.viewInsetsOf(sheetCtx).bottom,
+            ),
+            child: ListView(
+              shrinkWrap: true,
             children: [
               Row(
                 children: [
@@ -767,6 +774,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                   ),
             ],
           ),
+        ),
         );
       },
     );

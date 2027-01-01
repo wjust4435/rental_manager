@@ -9,7 +9,7 @@ GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICEN
 ---
 ## Current Version
 
-- **App Version:** `3.6.0`
+- **App Version:** `3.7.0`
 - **Database Schema:** `v63`
 - **Languages:** English, Español, Français, Português, Deutsch, Bahasa Indonesia *(auto-follows device language; falls back to English)*
 - **Platform:** Android (Phone & Tablet) & Windows Desktop x64 (Flutter)

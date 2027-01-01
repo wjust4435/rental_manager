@@ -693,8 +693,7 @@ $_poItemsSummarySql
           .where((s) => s.isNotEmpty)
           .toSet();
       final logs = allLogs.where((l) {
-        final m = l.method.trim();
-        if (m == 'Debit Note' || m == 'Credit Note') return false;
+        if (dbIsNonCashNoteMethod(l.method)) return false;
         final ref = (l.referenceNo ?? '').trim();
         if (l.amount < -0.009 && ref.isNotEmpty && issuedDnNos.contains(ref)) return false;
         return true;
@@ -817,9 +816,17 @@ $_poItemsSummarySql
         }
         await (attachedDatabase.delete(attachedDatabase.noteAllocations)..where((a) => a.targetDocType.equals('purchase_order') & a.targetDocId.equals(poId))).go();
         await attachedDatabase.ensureVendorPaymentLogsTableExists();
-        await (attachedDatabase.delete(vendorPaymentLogs)
-              ..where((v) => v.poId.equals(poId) & v.method.equals('Debit Note')))
-            .go();
+        final dnRows = (await (attachedDatabase.select(vendorPaymentLogs)
+              ..where((v) => v.poId.equals(poId)))
+            .get())
+            .where((v) => dbIsDebitNoteMethod(v.method))
+            .map((v) => v.id)
+            .toList();
+        if (dnRows.isNotEmpty) {
+          await (attachedDatabase.delete(vendorPaymentLogs)
+                ..where((v) => v.id.isIn(dnRows)))
+              .go();
+        }
         await (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
           const PurchaseOrdersCompanion(isCancelled: Value(1)),
         );
